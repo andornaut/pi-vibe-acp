@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-16
+
 - Require `@juanbenjumea/pi-agent-runtime` 0.2.0 and read ACP frames through
   its `readFrames`, replacing the client's own byte accumulator. A forced stop
   now interrupts a graceful shutdown already in progress instead of waiting out
