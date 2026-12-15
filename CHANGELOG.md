@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-15
+
 - Key warm provider sessions by Pi session within a workspace. Two Pi sessions
   in the same directory used to alternate on one pool slot, rebuilding each
   other's ACP session and losing its prompt cache; each now keeps its own
