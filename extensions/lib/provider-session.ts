@@ -44,6 +44,8 @@ export interface ConversationSyncState {
 
 export interface VibeProviderTurnOptions {
   cwd: string;
+  /** Pi session this turn belongs to; keeps concurrent sessions in one workspace apart. */
+  sessionId?: string;
   messages: readonly Message[];
   systemPrompt?: string;
   model: string;
@@ -126,6 +128,8 @@ export type SessionDecisionReason =
   | "resumed"
   /** The transcript continued the warm conversation; only the delta was sent. */
   | "reused"
+  /** Pi's system prompt changed; the new instructions rode along with the delta. */
+  | "instructions-updated"
   /** A prewarmed agent that had never been prompted was adopted as-is. */
   | "adopted"
   /** Nothing was warm for this workspace, so the agent had to be opened. */
@@ -171,8 +175,30 @@ interface ActiveTurnCallbacks {
   onPermission: (request: AcpPermissionRequest) => Promise<AcpPermissionOutcome>;
 }
 
+/**
+ * The persisted model and thinking level a workspace had before any live worker
+ * changed them, shared by those workers.
+ *
+ * Vibe has no session-scoped model option: applying one rewrites the user's
+ * `~/.vibe/config.toml`, which every worker in the workspace shares. Two live
+ * workers that each snapshot what they read would put back each other's values
+ * — the second worker reads the first worker's write, and whichever closes last
+ * restores a value the user never chose. One baseline per workspace, restored
+ * when its last worker closes, cannot.
+ */
+interface WorkspaceSettings {
+  /** Values as persisted before the first claimant touched the file. */
+  initial: { model?: string; thinking?: string };
+  /** Values the file holds now, from whichever workers wrote it. */
+  applied: { model?: string; thinking?: string };
+  /** Live workers whose close must keep the baseline alive. */
+  live: number;
+}
+
 interface WarmSession {
   client: AcpClient;
+  /** Pool key: cwd, or [cwd, Pi session id] when Pi supplied one. */
+  key: string;
   sessionId: string;
   cwd: string;
   closeSupported: boolean;
@@ -180,12 +206,13 @@ interface WarmSession {
   configOptions: AcpConfigOption[];
   modes: AcpSessionMode[];
   /**
-   * Model and thinking levels as persisted before this session touched them.
-   * Vibe has no session-scoped model option, so applying one rewrites
-   * `~/.vibe/config.toml`; this snapshot is restored on close.
+   * Model and thinking levels this session currently has written, as far as it
+   * knows. The value to put back on close belongs to the workspace, not to this
+   * session: see `WorkspaceSettings`.
    */
-  initial?: { model?: string; thinking?: string };
   applied: { mode?: string; model?: string; thinking?: string };
+  /** Set once this worker's claim on the workspace settings was released. */
+  settingsReleased?: boolean;
   cumulativeUsage?: AcpUsage;
   sync?: ConversationSyncState;
   active?: ActiveTurnCallbacks;
@@ -269,18 +296,26 @@ const PARKED_CALL_TIMEOUT_MS = 30 * 60_000;
  */
 const DEFAULT_IDLE_REAP_MS = 15 * 60_000;
 
+/** Pool key: one warm worker per Pi session within a workspace. */
+function sessionKey(cwd: string, sessionId?: string): string {
+  return sessionId === undefined ? cwd : JSON.stringify([cwd, sessionId]);
+}
+
 /** How a turn ended: an answer, or actions handed to Pi. */
 type TurnBoundary =
   | { kind: "done"; stopReason: string; cancelled: boolean; usage?: AcpUsage }
   | { kind: "parked"; parks: ParkedCall[] };
 
 /**
- * Manages warm `vibe-acp` sessions keyed by working directory so multi-turn Pi
- * conversations reuse Vibe's live session and only send incremental deltas.
+ * Manages warm `vibe-acp` sessions keyed by working directory and Pi session so
+ * multi-turn Pi conversations reuse Vibe's live session and only send
+ * incremental deltas. Two Pi sessions in the same directory get separate warm
+ * workers instead of replacing each other's conversation and prompt cache.
  */
 export class VibeSessionPool {
   /**
-   * Warm sessions, one per workspace, with no cap on how many are retained.
+   * Warm sessions, one per Pi session in a workspace, with no cap on how many
+   * are retained.
    *
    * The idle reaper only closes a worker that owns no work. A count cap would
    * also need to choose among recently used workers without racing a new turn.
@@ -288,12 +323,12 @@ export class VibeSessionPool {
    * the same Vibe configuration (including workers in other Pi processes).
    */
   private readonly sessions = new Map<string, WarmSession>();
-  /** Per-workspace turn chain: one ACP session cannot serve two prompts at once. */
+  /** Per-key turn chain: one ACP session cannot serve two prompts at once. */
   private readonly queues = new Map<string, Promise<unknown>>();
-  /** Agents being opened ahead of a turn, so a request for the same cwd waits. */
-  private readonly prewarming = new Map<string, { abort: AbortController; task: Promise<void> }>();
-  /** Why the last turn in each workspace kept or rebuilt its session. */
-  private readonly decisions = new Map<string, SessionDecision>();
+  /** Agents being opened ahead of a turn, so a request for the same key waits. */
+  private readonly prewarming = new Map<string, { abort: AbortController; task: Promise<void>; cwd: string }>();
+  /** Why the last turn for each key kept or rebuilt its session. */
+  private readonly decisions = new Map<string, { cwd: string; decision: SessionDecision }>();
   /**
    * Teardowns in flight, keyed by workspace.
    *
@@ -306,6 +341,8 @@ export class VibeSessionPool {
    * removes the session from the pool while the agent is still closing.
    */
   private readonly teardowns = new Map<string, Promise<void>>();
+  /** Persisted settings baseline per workspace, shared by its live workers. */
+  private readonly settings = new Map<string, WorkspaceSettings>();
   /** How long a resident worker may sit idle before it is closed. 0 disables. */
   private readonly idleReapMs: number;
 
@@ -313,8 +350,8 @@ export class VibeSessionPool {
     this.idleReapMs = options.idleReapMs ?? DEFAULT_IDLE_REAP_MS;
   }
 
-  getStatus(cwd: string): WarmSessionInfo | undefined {
-    const session = this.sessions.get(cwd);
+  getStatus(cwd: string, sessionId?: string): WarmSessionInfo | undefined {
+    const session = this.sessions.get(sessionKey(cwd, sessionId));
     if (!session) return undefined;
     return {
       sessionId: session.sessionId,
@@ -325,34 +362,41 @@ export class VibeSessionPool {
   }
 
   /**
-   * Why the last turn in this workspace reused or rebuilt its session.
-   *
-   * Kept per workspace rather than per session: the interesting case is usually
-   * a rebuild, which leaves no warm session to ask.
+   * Why the last turn for this workspace and Pi session reused or rebuilt its
+   * session. Kept per key rather than per live worker: the interesting case is
+   * usually a rebuild, which leaves no warm session to ask.
    */
-  getLastDecision(cwd: string): SessionDecision | undefined {
-    const decision = this.decisions.get(cwd);
-    if (!decision) return undefined;
-    return { ...decision };
+  getLastDecision(cwd: string, sessionId?: string): SessionDecision | undefined {
+    const stored = this.decisions.get(sessionKey(cwd, sessionId));
+    if (!stored) return undefined;
+    return { ...stored.decision };
   }
 
-  async reset(cwd?: string): Promise<void> {
-    const warming = cwd === undefined ? [...this.prewarming.values()] : [this.prewarming.get(cwd)];
-    const sessions = cwd === undefined ? [...this.sessions.values()] : [this.sessions.get(cwd)];
-    if (cwd === undefined) {
-      this.sessions.clear();
-      this.decisions.clear();
-    } else {
-      this.sessions.delete(cwd);
-      this.decisions.delete(cwd);
+  async reset(cwd?: string, sessionId?: string): Promise<void> {
+    const scoped = cwd !== undefined && sessionId !== undefined;
+    const key = cwd === undefined ? undefined : sessionKey(cwd, sessionId);
+    const inScope = (candidateKey: string, entryCwd: string): boolean =>
+      cwd === undefined || (scoped ? candidateKey === key : entryCwd === cwd);
+
+    const warming = [...this.prewarming.entries()]
+      .filter(([candidateKey, entry]) => inScope(candidateKey, entry.cwd))
+      .map(([, entry]) => entry);
+    const sessions = [...this.sessions.entries()]
+      .filter(([candidateKey, session]) => inScope(candidateKey, session.cwd))
+      .map(([, session]) => session);
+    for (const [candidateKey, session] of [...this.sessions.entries()]) {
+      if (inScope(candidateKey, session.cwd)) this.sessions.delete(candidateKey);
+    }
+    for (const [candidateKey, stored] of [...this.decisions.entries()]) {
+      if (inScope(candidateKey, stored.cwd)) this.decisions.delete(candidateKey);
     }
 
     // Abort the handshake instead of leaving a child alive until its deadline.
     // Keep it tracked until teardown so a later turn cannot race its cleanup.
-    for (const entry of warming) entry?.abort.abort();
+    for (const entry of warming) entry.abort.abort();
     await Promise.all([
-      ...warming.map((entry) => entry?.task),
-      ...sessions.map((session) => session && this.teardown(session.cwd, session)),
+      ...warming.map((entry) => entry.task),
+      ...sessions.map((session) => this.teardown(session.cwd, session)),
     ]);
     // Background teardowns are not in `sessions` any more, but they still own the
     // persisted settings this workspace shares.
@@ -367,13 +411,72 @@ export class VibeSessionPool {
     const previous = this.teardowns.get(cwd) ?? Promise.resolve();
     const task = previous
       .catch(() => undefined)
-      .then(() => disposeSession(session))
+      .then(() => this.disposeSession(session))
       .catch(() => undefined);
     this.teardowns.set(cwd, task);
     void task.then(() => {
       if (this.teardowns.get(cwd) === task) this.teardowns.delete(cwd);
     });
     return task;
+  }
+
+  /**
+   * Close one worker, restoring the workspace's settings only when it is the
+   * last live worker there.
+   *
+   * A worker owns exactly one claim. Two close paths racing on the same session
+   * would release it twice and consume the other workers' claims, so the last
+   * real worker's close would find `live` at zero and put the file back while a
+   * worker was still running.
+   */
+  private async disposeSession(session: WarmSession): Promise<void> {
+    const baseline = session.settingsReleased ? undefined : this.releaseSettings(session.cwd);
+    session.settingsReleased = true;
+    await closeSession(session, baseline);
+  }
+
+  /**
+   * Join the workspace's settings baseline, or start it from what this worker
+   * read before it changed anything.
+   *
+   * Reading the file here is only correct for the first live worker: a later one
+   * reads whatever that worker wrote, not the user's value.
+   */
+  private claimSettings(cwd: string, observed: { model?: string; thinking?: string }): void {
+    const existing = this.settings.get(cwd);
+    if (existing) {
+      existing.live += 1;
+      return;
+    }
+    this.settings.set(cwd, {
+      initial: { model: observed.model, thinking: observed.thinking },
+      applied: { model: observed.model, thinking: observed.thinking },
+      live: 1,
+    });
+  }
+
+  /** Record what the workspace's config file now holds, whichever worker wrote it. */
+  private noteApplied(cwd: string, applied: { model?: string; thinking?: string }): void {
+    const record = this.settings.get(cwd);
+    if (!record) return;
+    for (const id of ["model", "thinking"] as const) {
+      const value = applied[id];
+      if (value !== undefined) record.applied[id] = value;
+    }
+  }
+
+  /**
+   * Drop one worker's claim. Returns the baseline when this was the last live
+   * worker in the workspace, which is the only close that has anything to put
+   * back.
+   */
+  private releaseSettings(cwd: string): WorkspaceSettings | undefined {
+    const record = this.settings.get(cwd);
+    if (!record) return undefined;
+    record.live -= 1;
+    if (record.live > 0) return undefined;
+    this.settings.delete(cwd);
+    return record;
   }
 
   /** Wait for teardowns still finishing: they restore the settings an open reads. */
@@ -393,24 +496,24 @@ export class VibeSessionPool {
    * worker that becomes idle in the middle of a turn's life is still caught; a
    * check that finds work in flight re-arms instead of reaping.
    */
-  private armIdleReap(cwd: string, session: WarmSession): void {
+  private armIdleReap(key: string, session: WarmSession): void {
     clearIdleReap(session);
     if (this.idleReapMs <= 0) return;
     session.idleReap = setTimeout(() => {
       session.idleReap = undefined;
-      // Reset, or replaced by another session for this workspace.
-      if (this.sessions.get(cwd) !== session) return;
-      if (this.ownsWork(cwd, session)) {
-        this.armIdleReap(cwd, session);
+      // Reset, or replaced by another session for this key.
+      if (this.sessions.get(key) !== session) return;
+      if (this.ownsWork(key, session)) {
+        this.armIdleReap(key, session);
         return;
       }
-      debugLog("session.idle-reap", { cwd, sessionId: session.sessionId, idleMs: this.idleReapMs });
-      this.recordDecision(cwd, {
+      debugLog("session.idle-reap", { cwd: session.cwd, sessionId: session.sessionId, idleMs: this.idleReapMs });
+      this.recordDecision(key, session.cwd, {
         reason: "idle-expiry",
         detail: "the previous worker reached its idle limit",
         reused: false,
       });
-      void this.dropSession(cwd, session);
+      void this.dropSession(key, session);
     }, this.idleReapMs);
     session.idleReap.unref?.();
   }
@@ -422,12 +525,12 @@ export class VibeSessionPool {
    * would drop the request Pi is about to answer. So does a queued turn or an
    * open handshake.
    */
-  private ownsWork(cwd: string, session: WarmSession): boolean {
+  private ownsWork(key: string, session: WarmSession): boolean {
     return (
       session.pending !== undefined ||
       session.active !== undefined ||
-      this.queues.has(cwd) ||
-      this.prewarming.has(cwd)
+      this.queues.has(key) ||
+      this.prewarming.has(key)
     );
   }
 
@@ -444,19 +547,20 @@ export class VibeSessionPool {
    */
   prewarm(options: VibeProviderTurnOptions): Promise<void> {
     const cwd = options.cwd;
+    const key = sessionKey(cwd, options.sessionId);
     const launchKey = describeLaunch(options);
-    const existing = this.sessions.get(cwd);
+    const existing = this.sessions.get(key);
     if (existing?.launchKey === launchKey) {
       debugLog("prewarm.skipped", { cwd, reason: "session-exists", model: options.model });
       return Promise.resolve();
     }
-    // A queued or parked turn still owns this workspace. In particular, a
-    // parked prompt is waiting on Pi even after its turn leaves the queue.
-    if (this.queues.has(cwd) || existing?.pending) {
+    // A queued or parked turn still owns this key. In particular, a parked
+    // prompt is waiting on Pi even after its turn leaves the queue.
+    if (this.queues.has(key) || existing?.pending) {
       debugLog("prewarm.skipped", { cwd, reason: "turn-in-flight", model: options.model });
       return Promise.resolve();
     }
-    const inflight = this.prewarming.get(cwd);
+    const inflight = this.prewarming.get(key);
     if (inflight) return inflight.task;
 
     const abort = new AbortController();
@@ -466,23 +570,24 @@ export class VibeSessionPool {
     const task = this.prewarmNow(options, signal)
       .catch(() => undefined)
       .finally(() => {
-        if (this.prewarming.get(cwd)?.task === task) this.prewarming.delete(cwd);
+        if (this.prewarming.get(key)?.task === task) this.prewarming.delete(key);
       });
-    this.prewarming.set(cwd, { abort, task });
+    this.prewarming.set(key, { abort, task, cwd });
     return task;
   }
 
   private async prewarmNow(options: VibeProviderTurnOptions, signal: AbortSignal): Promise<void> {
     if (signal.aborted) return;
     assertDirectory(options.cwd);
+    const key = sessionKey(options.cwd, options.sessionId);
     // A worker closing in the background is still putting the persisted model
     // back; reading it now would snapshot the value it is replacing.
     await this.awaitTeardowns(options.cwd);
     if (signal.aborted) return;
     // Nothing is using it and it was launched differently: it can never serve
-    // this workspace's turns, so replace it instead of warming beside it.
-    const stale = this.sessions.get(options.cwd);
-    if (stale) await this.dropSession(options.cwd, stale);
+    // this key's turns, so replace it instead of warming beside it.
+    const stale = this.sessions.get(key);
+    if (stale) await this.dropSession(key, stale);
     if (signal.aborted) return;
 
     const startedAt = Date.now();
@@ -490,22 +595,23 @@ export class VibeSessionPool {
     debugLog("prewarm.ready", { cwd: options.cwd, ms: Date.now() - startedAt });
     // A reset, or a turn that opened its own agent while this one was starting,
     // means this session is surplus. Dispose it rather than leak a process.
-    if (signal.aborted || this.sessions.has(options.cwd)) {
+    if (signal.aborted || this.sessions.has(key)) {
       debugLog("prewarm.discarded", {
         cwd: options.cwd,
         cancelled: signal.aborted,
-        sessionTaken: this.sessions.has(options.cwd),
+        sessionTaken: this.sessions.has(key),
       });
-      await disposeSession(session);
+      await this.disposeSession(session);
       return;
     }
-    this.sessions.set(options.cwd, session);
-    this.armIdleReap(options.cwd, session);
+    this.sessions.set(key, session);
+    this.armIdleReap(key, session);
   }
 
   async runTurn(options: VibeProviderTurnOptions): Promise<VibeProviderTurnResult> {
     const { cwd, signal } = options;
     if (signal?.aborted) throw new AcpAbortError("prompt");
+    const key = sessionKey(cwd, options.sessionId);
 
     let stopListening: (() => void) | undefined;
     const cancelledWhileQueued = signal && new Promise<never>((_, reject) => {
@@ -516,19 +622,19 @@ export class VibeSessionPool {
 
     // Only one turn can own the ACP session. Keep the internal chain intact
     // even if a queued caller cancels and stops waiting for its slot.
-    const previous = this.queues.get(cwd) ?? Promise.resolve();
+    const previous = this.queues.get(key) ?? Promise.resolve();
     const turn = previous
       // Adopt an agent that was opened ahead of this turn instead of paying the
       // handshake a second time.
-      .then(() => this.prewarming.get(cwd)?.task)
+      .then(() => this.prewarming.get(key)?.task)
       .then(() => {
         stopListening?.();
         return this.runTurnNow(options);
       });
     const settled = turn.catch(() => undefined);
-    this.queues.set(cwd, settled);
+    this.queues.set(key, settled);
     void settled.then(() => {
-      if (this.queues.get(cwd) === settled) this.queues.delete(cwd);
+      if (this.queues.get(key) === settled) this.queues.delete(key);
     });
     return cancelledWhileQueued ? Promise.race([turn, cancelledWhileQueued]) : turn;
   }
@@ -536,6 +642,7 @@ export class VibeSessionPool {
   private async runTurnNow(options: VibeProviderTurnOptions): Promise<VibeProviderTurnResult> {
     assertDirectory(options.cwd);
     if (options.signal?.aborted) throw new AcpAbortError("prompt");
+    const key = sessionKey(options.cwd, options.sessionId);
     // Same reason as prewarm: a replacement worker must read the settings the
     // previous one has finished restoring, not the ones it is mid-way through.
     await this.awaitTeardowns(options.cwd);
@@ -556,7 +663,7 @@ export class VibeSessionPool {
 
     // Mid-turn resume: Pi ran the action Vibe is waiting on, so answer the parked
     // request and pick the same Vibe turn back up instead of starting a new one.
-    const waiting = this.sessions.get(options.cwd);
+    const waiting = this.sessions.get(key);
     if (waiting?.pending) {
       deliveries = matchDeliveries(options.messages, waiting.parks);
       // A resumed turn still runs under the capabilities negotiated at
@@ -587,12 +694,12 @@ export class VibeSessionPool {
         // Pi's transcript moved on without delivering (abort, retry, or a new
         // user turn). Cancel the suspended turn: leaving it running would wedge
         // the workspace behind a prompt nobody is left to answer.
-        await this.abandonPending(options.cwd, waiting);
+        await this.abandonPending(key, waiting);
       }
     }
 
     if (!session) {
-      const current = this.sessions.get(options.cwd);
+      const current = this.sessions.get(key);
       // A different tool set means a different delegation contract, which can
       // only be negotiated at `initialize`; a different launch means a different
       // program, which no amount of negotiation can turn into this one.
@@ -602,7 +709,11 @@ export class VibeSessionPool {
       // conversation to reconcile, so adopt the running agent and send a cold
       // prompt. Disposing it here would throw away the handshake we prewarmed.
       const idle = compatible && current.pending === undefined && current.sync === undefined;
-      const canReuse = compatible && canContinueSession(current, systemPrompt, options.messages);
+      const canReuse = compatible && canContinueSession(current, options.messages);
+      // Reusing with a new system prompt means re-stating it inside the same
+      // conversation: the agent is already running, and its earlier prompt text
+      // cannot be replaced retroactively.
+      const instructionsChanged = canReuse && current.sync?.systemPrompt !== systemPrompt;
 
       if (idle && current) {
         debugLog("session.adopt", { cwd: options.cwd, sessionId: current.sessionId });
@@ -617,11 +728,18 @@ export class VibeSessionPool {
         session = current;
         reusedSession = true;
         const deltaMessages = options.messages.slice(current.sync.syncedInputCount + 1);
-        promptText = renderDeltaPrompt(deltaMessages);
-        selection ??= {
-          reason: "reused",
-          detail: "the transcript continued the warm session, so only the delta was sent",
-        };
+        promptText = instructionsChanged
+          ? renderInstructionsUpdatePrompt(systemPrompt, deltaMessages)
+          : renderDeltaPrompt(deltaMessages);
+        selection ??= instructionsChanged
+          ? {
+              reason: "instructions-updated",
+              detail: "Pi's system prompt changed, so the new instructions were sent with the delta",
+            }
+          : {
+              reason: "reused",
+              detail: "the transcript continued the warm session, so only the delta was sent",
+            };
       } else {
         // Diagnostics only: this names the rebuild the branch above decided on,
         // and never decides anything itself.
@@ -630,9 +748,9 @@ export class VibeSessionPool {
           bridgeChanged: current !== undefined && current.bridgeKey !== bridgeKey,
           launchChanged: current !== undefined && current.launchKey !== launchKey,
           divergence: current
-            ? describeDivergence(current, systemPrompt, options.messages)
+            ? describeTranscriptChange(current, options.messages)
             : undefined,
-          priorDecision: this.decisions.get(options.cwd),
+          priorDecision: this.decisions.get(key)?.decision,
         });
         if (current) {
           debugLog("session.replaced", {
@@ -641,13 +759,13 @@ export class VibeSessionPool {
             bridgeChanged: current.bridgeKey !== bridgeKey,
             launchChanged: current.launchKey !== launchKey,
           });
-          await this.dropSession(options.cwd, current);
+          await this.dropSession(key, current);
         }
         try {
           session = await this.createSession(options, bridgeKey);
         } catch (error) {
           if (!options.signal?.aborted) {
-            this.recordDecision(options.cwd, {
+            this.recordDecision(key, options.cwd, {
               reason: "open-failed",
               detail: "could not open a new ACP session",
               reused: false,
@@ -655,8 +773,8 @@ export class VibeSessionPool {
           }
           throw error;
         }
-        this.sessions.set(options.cwd, session);
-        this.armIdleReap(options.cwd, session);
+        this.sessions.set(key, session);
+        this.armIdleReap(key, session);
         promptText = renderColdPrompt(systemPrompt, options.messages);
       }
     }
@@ -776,6 +894,7 @@ export class VibeSessionPool {
             { signal: options.signal },
           );
           session.applied = { ...session.applied, ...applied };
+          this.noteApplied(session.cwd, applied);
         }
       }
 
@@ -843,7 +962,7 @@ export class VibeSessionPool {
       if (cancelled) {
         // An aborted turn leaves Vibe's internal conversation state uncertain;
         // drop the warm session so the next turn starts cleanly.
-        await this.dropSession(options.cwd, session);
+        await this.dropSession(key, session);
         dropNote = "cancelled";
       }
 
@@ -862,7 +981,7 @@ export class VibeSessionPool {
         cumulativeUsage: latestUsage,
         applied: { ...session.applied },
         commitSync: (assistantMessage) => {
-          if (cancelled || this.sessions.get(options.cwd) !== session) return;
+          if (cancelled || this.sessions.get(key) !== session) return;
           session.sync = {
             systemPrompt,
             syncedInputCount: inputCount,
@@ -873,7 +992,7 @@ export class VibeSessionPool {
       };
     } catch (error) {
       if (session.parkedExpiry) await this.awaitTeardowns(options.cwd);
-      else await this.dropSession(options.cwd, session);
+      else await this.dropSession(key, session);
       // A turn that failed or timed out took its session with it; naming which
       // one is what explains the rebuild the next turn has to pay for. The error
       // text itself is not kept: `/vibe` reports fixed reasons only.
@@ -892,7 +1011,7 @@ export class VibeSessionPool {
       // A resident worker always has a reaper; a session that is still parked
       // keeps one that finds work in flight and re-arms itself, and a session
       // dropped by the catch no longer belongs to the pool.
-      if (this.sessions.get(options.cwd) === session) this.armIdleReap(options.cwd, session);
+      if (this.sessions.get(key) === session) this.armIdleReap(key, session);
       // A parked expiry already recorded the close, including when it raced
       // this turn's batch collection.
       if (!session.parkedExpiry) {
@@ -902,7 +1021,7 @@ export class VibeSessionPool {
           reason: "cold-start" as const,
           detail: "no warm session for this workspace",
         };
-        this.recordDecision(options.cwd, {
+        this.recordDecision(key, options.cwd, {
           reason: decided.reason,
           detail: decided.detail,
           reused: reusedSession,
@@ -914,9 +1033,9 @@ export class VibeSessionPool {
   }
 
   /** Keep one line per turn on how the warm session was kept or rebuilt. */
-  private recordDecision(cwd: string, decision: Omit<SessionDecision, "at">): void {
+  private recordDecision(key: string, cwd: string, decision: Omit<SessionDecision, "at">): void {
     const full: SessionDecision = { ...decision, at: Date.now() };
-    this.decisions.set(cwd, full);
+    this.decisions.set(key, { cwd, decision: full });
     debugLog("session.decision", {
       cwd,
       reason: full.reason,
@@ -1101,7 +1220,7 @@ export class VibeSessionPool {
    * transcript anyway. Holding the agent would only pin a process nobody can use.
    */
   private async expireParkedCalls(session: WarmSession, limitMs: number): Promise<void> {
-    if (this.sessions.get(session.cwd) !== session) return;
+    if (this.sessions.get(session.key) !== session) return;
     const message = `Pi did not report a result for this action within ${formatLimit(limitMs)}`;
     session.parkedExpiry = new Error(message);
     const orphaned = takeParks(session);
@@ -1112,12 +1231,12 @@ export class VibeSessionPool {
       parks: orphaned.length,
       ms: limitMs,
     });
-    this.recordDecision(session.cwd, {
+    this.recordDecision(session.key, session.cwd, {
       reason: "parked-expiry",
       detail: PARKED_EXPIRY_DETAIL,
       reused: false,
     });
-    await this.dropSession(session.cwd, session);
+    await this.dropSession(session.key, session);
   }
 
   /**
@@ -1129,14 +1248,14 @@ export class VibeSessionPool {
    * and that the requests it is waiting on are answered rather than dropped with
    * the process.
    */
-  private async abandonPending(cwd: string, session: WarmSession): Promise<void> {
+  private async abandonPending(key: string, session: WarmSession): Promise<void> {
     const pending = session.pending;
     session.pending = undefined;
     pending?.abort.abort();
     for (const park of takeParks(session)) {
       park.deferred.fail("Pi did not report a result for this action");
     }
-    await this.dropSession(cwd, session);
+    await this.dropSession(key, session);
   }
 
 
@@ -1228,15 +1347,19 @@ export class VibeSessionPool {
         if (typeof current === "string") applied[id] = current;
       }
 
+      // Claimed last, once nothing else can fail: a handshake that never opened
+      // a session wrote no config option, so it owns nothing to release.
+      this.claimSettings(options.cwd, applied);
+
       sessionRef = {
         client,
+        key: sessionKey(options.cwd, options.sessionId),
         sessionId: created.sessionId,
         cwd: options.cwd,
         closeSupported,
         authMethodCount,
         configOptions,
         modes: created.modes?.availableModes ?? [],
-        initial: { model: applied.model, thinking: applied.thinking },
         applied,
         bridgeKey,
         launchKey,
@@ -1254,15 +1377,17 @@ export class VibeSessionPool {
     }
   }
 
-  private async dropSession(cwd: string, session: WarmSession): Promise<void> {
-    if (this.sessions.get(cwd) === session) {
-      this.sessions.delete(cwd);
+  private async dropSession(key: string, session: WarmSession): Promise<void> {
+    if (this.sessions.get(key) === session) {
+      this.sessions.delete(key);
     }
-    await this.teardown(cwd, session);
+    // Teardowns still serialize on the real workspace: every worker in it
+    // restores the same persisted ~/.vibe/config.toml.
+    await this.teardown(session.cwd, session);
   }
 }
 
-async function disposeSession(session: WarmSession): Promise<void> {
+async function closeSession(session: WarmSession, baseline?: WorkspaceSettings): Promise<void> {
   // Teardown owns every clock: a reaper that fires here would race the disposal
   // it was meant to trigger, and the parked deadline has nothing left to fail.
   clearIdleReap(session);
@@ -1272,7 +1397,7 @@ async function disposeSession(session: WarmSession): Promise<void> {
   session.pending?.abort.abort();
   session.pending = undefined;
   session.terminals.clear();
-  await restorePersistedSettings(session);
+  if (baseline) await restorePersistedSettings(session, baseline);
   if (session.closeSupported) {
     await session.client.closeSession(session.sessionId).catch(() => undefined);
   }
@@ -1309,20 +1434,21 @@ function formatLimit(ms: number): string {
 }
 
 /**
- * Put back the model and thinking level Vibe had persisted before this session.
+ * Put back the model and thinking level Vibe had persisted before this
+ * workspace's session started.
  *
  * ACP exposes no session-scoped model option: `session/set_config_option` on
  * `model` or `thinking` writes the user's `~/.vibe/config.toml`, which would
  * otherwise leave Pi's `/model` pick changing the default of the `vibe` CLI.
- * Only values this session changed are restored, and failures are swallowed so
- * teardown never fails because the agent refused a write.
+ * Only values a live worker changed are restored, compared against what the
+ * file holds now rather than what this closing worker happened to write, and
+ * failures are swallowed so teardown never fails because the agent refused a
+ * write.
  */
-async function restorePersistedSettings(session: WarmSession): Promise<void> {
-  const initial = session.initial;
-  if (!initial) return;
+async function restorePersistedSettings(session: WarmSession, baseline: WorkspaceSettings): Promise<void> {
   for (const id of ["model", "thinking"] as const) {
-    const original = initial[id];
-    if (!original || original === session.applied[id]) continue;
+    const original = baseline.initial[id];
+    if (!original || original === baseline.applied[id]) continue;
     await session.client
       .setConfigOption(session.sessionId, id, original, { timeoutMs: 5_000 })
       .catch(() => undefined);
@@ -1429,15 +1555,18 @@ export function matchDeliveries(
 /**
  * Whether the warm session can continue this transcript.
  *
- * This is the reuse predicate, and the only one: `describeDivergence` below
- * explains the reason a `false` produced, it never decides anything.
+ * This is the reuse predicate, and the only one: `describeTranscriptChange`
+ * below explains the reason a `false` produced, it never decides anything.
+ *
+ * Pi's system prompt is deliberately not part of the check. It reaches the
+ * agent as prompt text, so a change can be delivered as an update inside the
+ * same conversation (`renderInstructionsUpdatePrompt`) instead of rebuilding
+ * the session and paying for the whole transcript again. Rebuilding on every
+ * prompt change also dropped the agent's prompt cache, which outlives the
+ * change by design.
  */
-function canContinueSession(
-  session: WarmSession,
-  systemPrompt: string,
-  messages: readonly Message[],
-): boolean {
-  return describeDivergence(session, systemPrompt, messages) === undefined;
+function canContinueSession(session: WarmSession, messages: readonly Message[]): boolean {
+  return describeTranscriptChange(session, messages) === undefined;
 }
 
 /**
@@ -1448,14 +1577,9 @@ function canContinueSession(
  * whether the conversation was edited, retried, or merely expected to continue
  * a reply the agent never produced.
  */
-function describeDivergence(
-  session: WarmSession,
-  systemPrompt: string,
-  messages: readonly Message[],
-): string | undefined {
+function describeTranscriptChange(session: WarmSession, messages: readonly Message[]): string | undefined {
   const sync = session.sync;
   if (!sync) return "the session has no completed turn to continue";
-  if (sync.systemPrompt !== systemPrompt) return "the system prompt changed";
   // Next turn must contain: previous inputs + previous assistant reply + >=1 new message.
   if (messages.length <= sync.syncedInputCount + 1) return "no new message to send";
 
@@ -1533,6 +1657,7 @@ const DROP_LABELS: Record<SessionDropReason, string> = {
 const DECISION_LABELS: Record<SessionDecisionReason, string> = {
   resumed: "resumed",
   reused: "reused",
+  "instructions-updated": "reused",
   adopted: "adopted",
   "cold-start": "rebuilt",
   "transcript-divergence": "rebuilt",
@@ -1561,10 +1686,18 @@ export function describeSessionDecision(decision: SessionDecision, now = Date.no
   return parts.filter(Boolean).join(" · ");
 }
 
-/** Deterministic fingerprint of normalized conversation messages for warm-session reuse. */
+/**
+ * Deterministic fingerprint of normalized conversation messages for
+ * warm-session reuse.
+ *
+ * System messages are excluded: Pi's system prompt reaches the agent as prompt
+ * text and may be re-stated inside a warm conversation, so changing it is not a
+ * change to the transcript's identity. The conversation turns are.
+ */
 export function fingerprintMessages(messages: readonly Message[]): string {
   const hash = createHash("sha256");
   for (const message of messages) {
+    if (message.role === "system") continue;
     hash.update(message.role);
     hash.update("\0");
     hash.update(extractMessageText(message));
@@ -1604,6 +1737,29 @@ export function renderColdPrompt(
   }
 
   return sections.join("\n\n") || "Continue.";
+}
+
+/**
+ * A delta prompt that also re-states Pi's system instructions.
+ *
+ * Rebuilding the session to deliver a changed system prompt replayed the whole
+ * transcript: the agent's prompt cache outlives the change, and only the
+ * instructions themselves are new. They are delivered where a cold prompt would
+ * have put them, followed by the unseen messages.
+ */
+export function renderInstructionsUpdatePrompt(
+  systemPrompt: string | undefined,
+  messages: readonly Message[],
+): string {
+  const trimmed = systemPrompt?.trim();
+  if (!trimmed) return renderDeltaPrompt(messages);
+  return [
+    "<system_instructions_update>",
+    "These instructions replace the <system_instructions> block sent when this conversation started. Everything else in the conversation still applies.",
+    trimmed,
+    "</system_instructions_update>",
+    renderDeltaPrompt(messages),
+  ].join("\n\n");
 }
 
 /** Render only the new messages appended since the last synced turn. */

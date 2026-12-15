@@ -819,7 +819,9 @@ reader.on("close", () => {
 process.on("exit", () => {
   if (!reportPath) return;
   try {
-    writeFileSync(reportPath, JSON.stringify(report, null, 2));
+    // `{pid}` lets one test keep a report per spawned agent, so two warm
+    // sessions in a workspace can be told apart after they exit.
+    writeFileSync(reportPath.replace("{pid}", String(process.pid)), JSON.stringify(report, null, 2));
   } catch {
     // A dead temp dir during teardown is not worth failing the process over.
   }

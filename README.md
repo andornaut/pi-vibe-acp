@@ -92,7 +92,7 @@ Commands:
 - `/vibe` — print agent identity, protocol version, provider settings, warm session status, why the last turn reused or rebuilt it, and session options (no prompt, no token spend).
 - `/vibe mode [ask|accept-edits|smart-approve|auto-approve|default]` — set or pick Vibe's approval policy for provider turns.
 - `/vibe permission [deny|ask|approve|default]` — set or pick how provider turns answer Vibe's permission requests.
-- `/vibe reset` — close and clear the warm ACP session for this workspace.
+- `/vibe reset` — close and clear this Pi session's warm ACP worker.
 
 ### As a delegation tool (`vibe`)
 
@@ -140,10 +140,11 @@ last turn: rebuilt · no warm session: the previous one closed after its prompt 
 A reuse costs nothing; a rebuild pays the handshake and loses the agent's prompt
 cache, so the reason it happened is worth keeping — the status bar is overwritten
 by the next update. Reasons covered: resumed after a delegated action, reused,
-adopted a prewarmed agent, cold start, transcript divergence (system prompt,
-earlier message, or the last reply changed), changed client tools, a changed
-launch profile, idle expiry, an unsuccessful open, or a parked turn that was
-abandoned or expired.
+reused after Pi's system prompt changed (the new instructions ride with the
+delta), adopted a prewarmed agent, cold start, transcript divergence (an earlier
+message or the last reply changed), changed client tools, a changed launch
+profile, idle expiry, an unsuccessful open, or a parked turn that was abandoned
+or expired.
 It also reports whether the turn's session was then closed by a
 cancel, timeout, or error.
 
@@ -215,9 +216,10 @@ through the same mutation. Two guards keep that off your CLI defaults:
 - Closing a warm session restores the model and thinking level that were
   persisted before it — every `/vibe reset`, session end, idle reap, and abort.
   While a Pi session runs on a `vibe/*` model, `~/.vibe/config.toml` names that
-  model; it goes back when the session does. A worker opened while an old one is
-  still restoring waits for that write instead of reading the value it is
-  replacing.
+  model; it goes back when the session does. The snapshot belongs to the
+  workspace, so workers sharing it restore once, when the last one closes, and a
+  worker opened while an old one is still restoring waits for that write instead
+  of reading the value it is replacing.
 
 Thinking is only sent when Pi actually picked a level. With no level selected,
 Vibe keeps whatever it had, instead of being reset to `off`.
@@ -284,6 +286,10 @@ Vibe kept a different model or mode, the tool result says so.
   ~6.5s for a tool call and ~3s for the provider's first turn in a workspace.
   Progress is reported throughout, and later provider turns reuse the warm
   session and skip it.
+- The agent is warmed as soon as Vibe is selected, before the first prompt. With
+  `PI_VIBE_ACP_CLIENT_TOOLS=1` the warm agent advertises the tools Pi currently
+  has, so the first bridged turn adopts it instead of replacing it; with client
+  tools off there is nothing to negotiate and the prewarm is adopted unchanged.
 - A turn whose prompt was already sent is never replayed automatically. Once
   `session/prompt` leaves this client, Vibe can write files or run commands
   before it reports anything, so a failure with no output still might have done
@@ -300,13 +306,19 @@ Vibe kept a different model or mode, the tool result says so.
   timeout.
 - One session per tool call. The tool does not resume: Vibe's journals live in
   `~/.vibe`, not in Pi's session tree. The provider does keep one warm session
-  per workspace, but only while the Pi transcript still matches what Vibe has
-  been told, and only while the agent was launched the same way. A different
-  binary, arguments, `PATH`/`HOME`/`XDG_CONFIG_HOME`/`VIBE_HOME`, or ACP client
-  name or version is a different launch, so the old agent is closed and replaced.
-- Idle workers are reaped, but the pool has no hard worker-count cap. Settings
-  restores are serialized within a workspace; workers in separate workspaces or
-  Pi processes can still share Vibe's persisted model and thinking settings.
+  per Pi session in a workspace, so two sessions in the same directory do not
+  replace each other's conversation and prompt cache, but only while the Pi
+  transcript still matches what Vibe has been told and only while the agent was
+  launched the same way. A different binary, arguments,
+  `PATH`/`HOME`/`XDG_CONFIG_HOME`/`VIBE_HOME`, or ACP client name or version is
+  a different launch, so the old agent is closed and replaced. A changed Pi
+  system prompt is not one of those: it is delivered as an instructions update
+  inside the same conversation, so the warm session and its prompt cache
+  survive the change.
+- Idle workers are reaped, but the pool has no hard worker-count cap. Workers in
+  one workspace share a single snapshot of Vibe's persisted model and thinking
+  level, restored when the last of them closes; workers in separate workspaces
+  or Pi processes can still share those settings.
 
 ## Development
 

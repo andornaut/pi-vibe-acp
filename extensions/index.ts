@@ -87,12 +87,17 @@ export default function (pi: ExtensionAPI) {
   const pool = new VibeSessionPool({ idleReapMs: readIdleReapMs() });
   const providerSettings: VibeProviderRuntimeSettings = {};
   let activeCwd = process.cwd();
+  let activeSessionId: string | undefined;
   let activeUi: ExtensionUIContext | undefined;
   let activeHasUI = false;
 
   const providerDeps: CreateVibeProviderOptions = {
     pool,
     getCwd: () => activeCwd,
+    getSessionId: () => activeSessionId,
+    // Pi's live tool set, so a prewarm can advertise the capabilities the first
+    // turn will negotiate and be adopted instead of replaced.
+    getActiveToolNames: () => new Set(pi.getActiveTools?.() ?? []),
     getSettings: () => providerSettings,
     ui: {
       hasUI: () => activeHasUI,
@@ -120,26 +125,35 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", async (_event, ctx) => {
     activeCwd = ctx.cwd;
+    activeSessionId = ctx.sessionManager?.getSessionId?.();
     activeUi = ctx.ui;
     activeHasUI = ctx.hasUI;
-    await pool.reset();
+    // Only this session's warm worker: the previous session's is closed by its
+    // own `session_shutdown`, and a host that runs several sessions through one
+    // extension instance must not have a new one evict the others' workers.
+    await pool.reset(activeCwd, activeSessionId);
     prewarm(ctx.model);
   });
 
-  pi.on("model_select", async (event) => {
+  pi.on("model_select", async (event, ctx) => {
+    activeCwd = ctx.cwd;
+    activeSessionId = ctx.sessionManager?.getSessionId?.();
     if (event.model?.provider !== VIBE_PROVIDER_ID) {
       // Switched away from Vibe: a warm agent is 160-280 MB and nothing is going
       // to prompt it, so close it rather than hold it for the rest of the session.
-      await pool.reset();
+      await pool.reset(activeCwd, activeSessionId);
       return;
     }
     prewarm(event.model);
   });
 
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (_event, ctx) => {
     activeUi = undefined;
     activeHasUI = false;
-    await pool.reset();
+    // The session ending, by its own id: `/new` and `/resume` shut one session
+    // down and start another, so closing every worker would evict a session a
+    // shared host still has open.
+    await pool.reset(ctx.cwd, ctx.sessionManager?.getSessionId?.());
     // A finished `vibe` tool call returns before its agent has exited; wait for
     // those rather than leaving processes behind on the way out.
     await flushVibeTeardowns();
@@ -310,6 +324,7 @@ export default function (pi: ExtensionAPI) {
     description: "Inspect Vibe ACP status, or configure provider mode, permission, or session reset",
     handler: async (args, ctx) => {
       activeCwd = ctx.cwd;
+      activeSessionId = ctx.sessionManager?.getSessionId?.();
       activeUi = ctx.ui;
       activeHasUI = ctx.hasUI;
 
@@ -318,8 +333,8 @@ export default function (pi: ExtensionAPI) {
       const value = parts[1];
 
       if (subcommand === "reset") {
-        await pool.reset(ctx.cwd);
-        ctx.ui.notify("vibe: warm ACP session reset for this workspace", "info");
+        await pool.reset(ctx.cwd, activeSessionId);
+        ctx.ui.notify("vibe: warm ACP session reset for this session", "info");
         return;
       }
 
@@ -391,8 +406,8 @@ export default function (pi: ExtensionAPI) {
           command: process.env.VIBE_ACP_BIN,
           clientName: process.env.PI_VIBE_ACP_CLIENT_NAME ?? "pi",
         });
-        const warm = pool.getStatus(ctx.cwd);
-        const decision = pool.getLastDecision(ctx.cwd);
+        const warm = pool.getStatus(ctx.cwd, activeSessionId);
+        const decision = pool.getLastDecision(ctx.cwd, activeSessionId);
         const lines = [
           `agent: ${doctor.agent?.name ?? "unknown"} ${doctor.agent?.version ?? ""}`.trim(),
           `protocol: v${doctor.protocolVersion}`,

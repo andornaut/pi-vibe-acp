@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+- Key warm provider sessions by Pi session within a workspace. Two Pi sessions
+  in the same directory used to alternate on one pool slot, rebuilding each
+  other's ACP session and losing its prompt cache; each now keeps its own
+  incremental conversation, and `/vibe reset` closes only the current session's
+  warm worker.
+- A changed Pi system prompt no longer rebuilds the warm Vibe session. The new
+  instructions are sent with the next delta, so a prompt edit (a loaded skill, a
+  memory change) keeps the conversation and its prompt cache instead of
+  replaying the whole transcript into a fresh agent.
+- Two live workers in one workspace share one snapshot of Vibe's persisted
+  model and thinking level. Only the last worker to close restores it, so the
+  first close no longer writes a value the other worker is still using.
+- With `PI_VIBE_ACP_CLIENT_TOOLS=1`, the prewarmed agent now advertises the
+  tools Pi currently has, so the first bridged turn adopts it instead of
+  discarding the handshake and spawning a second worker.
+
 ## [0.5.4]
 
 - Enforce the 16 MiB ACP stdout frame limit before UTF-8 decoding. Stop the

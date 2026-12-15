@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
   getSupportedThinkingLevels,
+  type AssistantMessage,
   type AssistantMessageEvent,
   type AuthContext,
   type Message,
@@ -12,7 +13,7 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { calculateContextTokens, estimateTokens } from "@earendil-works/pi-coding-agent";
-import { createVibeProvider, VIBE_API_ID, VIBE_PROVIDER_ID } from "../extensions/lib/provider.js";
+import { createVibeProvider, createVibeRuntime, VIBE_API_ID, VIBE_PROVIDER_ID } from "../extensions/lib/provider.js";
 import {
   buildThinkingLevelMap,
   discoverVibeModels,
@@ -493,18 +494,23 @@ test("provider starts a fresh session when the transcript diverges", withTempDir
   provider.setEnv({ VIBE_ACP_BIN: process.execPath });
 
   const model = fakeModel("fake-one");
-  const turn1Messages: Message[] = [systemMessage("Sys A"), userMessage("Turn 1")];
-  const events1 = await collectEvents(provider.streamSimple!(model, transcript(turn1Messages)));
-  const msg1 = (events1.at(-1) as Extract<AssistantMessageEvent, { type: "done" }>).message;
+  try {
+    const turn1Messages: Message[] = [systemMessage("Sys A"), userMessage("Turn 1")];
+    const events1 = await collectEvents(provider.streamSimple!(model, transcript(turn1Messages)));
+    const msg1 = (events1.at(-1) as Extract<AssistantMessageEvent, { type: "done" }>).message;
 
-  // Diverge by changing system prompt (e.g., compaction or mode switch).
-  const divergedMessages: Message[] = [systemMessage("Sys B"), userMessage("Turn 1"), msg1, userMessage("Turn 2")];
-  const events2 = await collectEvents(provider.streamSimple!(model, transcript(divergedMessages)));
-  const msg2 = (events2.at(-1) as Extract<AssistantMessageEvent, { type: "done" }>).message;
-  // Fresh agent process starts turnCount back at 1.
-  assert.match((msg2.content[1] as { text: string }).text, /reply 1:/);
-
-  await pool.reset();
+    // Diverge by rewriting an earlier turn (a Pi edit or `/tree` rewind), which
+    // no delta can express. A changed system prompt is not this: those travel
+    // as instructions updates inside the same conversation.
+    const divergedMessages: Message[] = [systemMessage("Sys A"), userMessage("Turn 1, edited"), msg1, userMessage("Turn 2")];
+    const events2 = await collectEvents(provider.streamSimple!(model, transcript(divergedMessages)));
+    const msg2 = (events2.at(-1) as Extract<AssistantMessageEvent, { type: "done" }>).message;
+    // Fresh agent process starts turnCount back at 1.
+    assert.match((msg2.content[1] as { text: string }).text, /reply 1:/);
+  } finally {
+    // A failing assertion must not leave the warm agent running.
+    await pool.reset();
+  }
 }));
 
 test("provider asks UI for permission when interactive and cancels cleanly on abort", withTempDir(async (dir) => {
@@ -809,6 +815,129 @@ function spawnCount(path: string): number {
   }
 }
 
+test("warm sessions are keyed by Pi session in the same workspace", withTempDir(async (dir) => {
+  const spawnLog = join(dir, "spawns.log");
+  const pool = new VibeSessionPool();
+  const spec = {
+    cwd: dir,
+    model: "fake-one",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--spawn-log", spawnLog],
+  };
+  const reply = (text: string): AssistantMessage => ({
+    role: "assistant",
+    content: [{ type: "text", text }],
+    timestamp: Date.now(),
+  }) as AssistantMessage;
+  const turn = async (sessionId: string, messages: Message[]) => {
+    const result = await pool.runTurn({ ...spec, sessionId, messages });
+    result.commitSync(reply(result.text));
+    return result;
+  };
+
+  try {
+    const firstA = [systemMessage("Stay brief."), userMessage("A first")];
+    const firstB = [systemMessage("Stay brief."), userMessage("B first")];
+    const a1 = await turn("session-a", firstA);
+    const b1 = await turn("session-b", firstB);
+    assert.equal(spawnCount(spawnLog), 2, "each Pi session should open its own warm worker");
+    assert.ok(pool.getStatus(dir, "session-a"), "session A has no warm worker");
+    assert.ok(pool.getStatus(dir, "session-b"), "session B has no warm worker");
+    assert.equal(pool.getStatus(dir), undefined, "a session-scoped worker should not answer an unscoped lookup");
+
+    // Returning to session A must reuse A's worker instead of rebuilding it or
+    // using the worker session B replaced it with.
+    const a2 = await turn("session-a", [...firstA, reply(a1.text), userMessage("A second")]);
+    assert.equal(spawnCount(spawnLog), 2, "returning to session A rebuilt its worker");
+    assert.match(a2.text, /reply 2:/);
+    assert.equal(pool.getLastDecision(dir, "session-a")?.reason, "reused");
+
+    const b2 = await turn("session-b", [...firstB, reply(b1.text), userMessage("B second")]);
+    assert.equal(spawnCount(spawnLog), 2, "returning to session B rebuilt its worker");
+    assert.match(b2.text, /reply 2:/);
+    assert.equal(pool.getLastDecision(dir, "session-b")?.reason, "reused");
+
+    await pool.reset(dir, "session-a");
+    assert.equal(pool.getStatus(dir, "session-a"), undefined, "reset did not close the named session");
+    assert.ok(pool.getStatus(dir, "session-b"), "reset closed another Pi session in the same workspace");
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("provider passes Pi's session id into the warm-session key", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  const provider = createVibeProvider({
+    pool,
+    getCwd: () => dir,
+    getSessionId: () => "pi-session-alpha",
+    getSettings: () => ({ permission: "deny" }),
+    args: [FAKE_AGENT, "--behavior", "provider-multi"],
+  });
+  provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+
+  try {
+    const events = await collectEvents(
+      provider.streamSimple!(fakeModel(), transcript([userMessage("Keyed by Pi session")]), {
+        sessionId: "pi-session-alpha",
+      }),
+    );
+    assert.equal(events.at(-1)?.type, "done");
+    assert.ok(pool.getStatus(dir, "pi-session-alpha"), "the turn left no warm session for its Pi session");
+    assert.equal(pool.getStatus(dir), undefined, "the turn used an unscoped workspace key");
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("two live workers in one workspace restore the settings baseline once", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  const provider = createVibeProvider({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ permission: "deny" }),
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", join(dir, "report-{pid}.json")],
+  });
+  provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+
+  /** Config writes the fake workers recorded, each worker writing its own file. */
+  const writes = (configId: string, value: string): number =>
+    readdirSync(dir)
+      .filter((name) => name.startsWith("report-"))
+      .flatMap((name) =>
+        (JSON.parse(readFileSync(join(dir, name), "utf8")) as {
+          configOptions: Array<{ configId: string; value: string }>;
+        }).configOptions,
+      )
+      .filter((option) => option.configId === configId && option.value === value).length;
+  const exited = (count: number): boolean => readdirSync(dir).filter((name) => name.startsWith("report-")).length >= count;
+
+  try {
+    const turn = (sessionId: string) =>
+      collectEvents(
+        provider.streamSimple!(fakeModel("fake-two"), transcript([userMessage("Switch models")]), { sessionId }),
+      );
+    assert.equal((await turn("session-a")).at(-1)?.type, "done");
+    assert.equal((await turn("session-b")).at(-1)?.type, "done");
+    assert.ok(pool.getStatus(dir, "session-a"), "session A has no warm worker");
+    assert.ok(pool.getStatus(dir, "session-b"), "session B has no warm worker");
+
+    // Two workers changed the same file. The first one to close must leave it
+    // alone: the other is still running under the model it set, and putting the
+    // original back mid-session would change what that session is using.
+    await pool.reset(dir, "session-a");
+    await waitFor(() => exited(1), "the first worker to exit");
+    assert.equal(writes("model", "fake-one"), 0, "the first close restored settings another worker still needed");
+
+    // The last worker to close owns the restore, and performs it exactly once.
+    await pool.reset(dir, "session-b");
+    await waitFor(() => writes("model", "fake-one") === 1, "the last worker to restore the model it changed");
+  } finally {
+    await pool.reset();
+  }
+}));
+
 test("prewarm opens the agent once and the first turn adopts it", withTempDir(async (dir) => {
   const spawnLog = join(dir, "spawns.log");
   const pool = new VibeSessionPool();
@@ -842,6 +971,43 @@ test("prewarm opens the agent once and the first turn adopts it", withTempDir(as
     assert.match(result.text, /reply 1:/);
   } finally {
     // A failed assertion must not leave an agent holding the event loop open.
+    await pool.reset();
+  }
+}));
+
+test("a prewarm opened with the turn's own tools is adopted instead of replaced", withTempDir(async (dir) => {
+  const spawnLog = join(dir, "spawns.log");
+  const pool = new VibeSessionPool();
+  const runtime = createVibeRuntime({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ permission: "deny" }),
+    getActiveToolNames: () => new Set(["write", "bash"]),
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", join(dir, "report.json"), "--spawn-log", spawnLog],
+  });
+  runtime.provider.setEnv({ VIBE_ACP_BIN: process.execPath, PI_VIBE_ACP_CLIENT_TOOLS: "1" });
+
+  // What the first turn will declare: the same two tools the prewarm described.
+  const system: Message = {
+    role: "system",
+    content: "Use the available tools.",
+    toolsAdded: ["write", "bash"].map((name) => ({ name, description: name, parameters: {} })),
+    timestamp: Date.now(),
+  };
+
+  try {
+    await runtime.prewarm(fakeModel());
+    assert.equal(spawnCount(spawnLog), 1, "prewarm started an agent");
+
+    // A prewarm without capabilities negotiates a different tool set, and the
+    // turn has to throw the handshake away and open its own worker.
+    const events = await collectEvents(
+      runtime.provider.streamSimple!(fakeModel(), transcript([system, userMessage("Run ls")])),
+    );
+    assert.equal(events.at(-1)?.type, "done");
+    assert.equal(spawnCount(spawnLog), 1, "the bridged turn replaced the prewarmed agent");
+    assert.equal(pool.getLastDecision(dir)?.reason, "adopted");
+  } finally {
     await pool.reset();
   }
 }));
