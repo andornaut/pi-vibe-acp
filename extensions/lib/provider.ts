@@ -54,6 +54,13 @@ export interface VibeProviderUiBridge {
 export interface CreateVibeProviderOptions {
   pool: VibeSessionPool;
   getCwd: () => string;
+  /** Pi session id fallback for callers that do not pass one in stream options. */
+  getSessionId?: () => string | undefined;
+  /**
+   * Pi's live tool names, for describing a prewarm's capabilities the same way
+   * the first turn will. Without it a bridged turn cannot adopt the prewarm.
+   */
+  getActiveToolNames?: () => ReadonlySet<string>;
   getSettings: () => VibeProviderRuntimeSettings;
   ui?: VibeProviderUiBridge;
   /** Override for tests. */
@@ -130,7 +137,18 @@ export function availableToolNames(messages: readonly Message[]): Set<string> {
  * Pi tool calls that Pi approves, logs, and renders like any other.
  */
 export function deriveCapabilities(messages: readonly Message[]): AcpClientCapabilities | undefined {
-  const names = availableToolNames(messages);
+  return capabilitiesFromToolNames(availableToolNames(messages));
+}
+
+/**
+ * The capabilities a turn with this tool set advertises.
+ *
+ * Split out from the transcript replay so a prewarm can describe the same set
+ * from Pi's live tool list: a prewarmed agent is adopted only when the tools it
+ * was opened with match the ones the turn will offer, and a mismatch throws
+ * away the handshake the user already waited through.
+ */
+export function capabilitiesFromToolNames(names: ReadonlySet<string>): AcpClientCapabilities | undefined {
   const capabilities: AcpClientCapabilities = {
     fs: names.has("write") ? { writeTextFile: true } : undefined,
     terminal: names.has("bash"),
@@ -241,16 +259,26 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
   const prewarm = (model: Model<Api>): Promise<void> => {
     if (model.provider !== VIBE_PROVIDER_ID) return Promise.resolve();
     const runtime = resolveRuntime(model);
+    // A bridged turn negotiates its client tools at `initialize`, and a worker
+    // opened without them cannot be adopted by one that offers them. When the
+    // tools are known here, describe the same set so the handshake is reused;
+    // when they are not, opening without capabilities costs nothing extra
+    // because that turn rebuilds its own session regardless.
+    const activeTools = deps.getActiveToolNames?.();
+    const capabilities =
+      readEnvVar(runtime.env, "PI_VIBE_ACP_CLIENT_TOOLS")?.trim() === "1" && activeTools
+        ? capabilitiesFromToolNames(activeTools)
+        : undefined;
     return deps.pool.prewarm({
       cwd: deps.getCwd(),
-      // No prompt yet: the session is created, not prompted. Capabilities are
-      // negotiated per toolset at `initialize`, and a prewarm cannot know the
-      // transcript's tools, so a bridged turn simply rebuilds its own.
+      sessionId: deps.getSessionId?.(),
+      // No prompt yet: the session is created, not prompted.
       messages: [],
       model: model.id,
       thinking: runtime.thinking,
       mode: runtime.mode,
       permission: runtime.permission,
+      capabilities,
       command: readEnvVar(runtime.env, "VIBE_ACP_BIN"),
       args: deps.args,
       env: runtime.env,
@@ -366,6 +394,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
 
         const result = await deps.pool.runTurn({
           cwd: deps.getCwd(),
+          sessionId: options?.sessionId ?? deps.getSessionId?.(),
           messages: context.messages,
           systemPrompt,
           model: model.id,

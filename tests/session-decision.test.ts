@@ -187,6 +187,44 @@ test("an edited earlier message rebuilds and says the transcript diverged", with
   }
 }));
 
+test("a changed system prompt continues the warm session and re-states it in the delta", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  try {
+    const spawnLog = join(dir, "spawns.log");
+    const args = [...turnOptions(dir, []).args!, "--spawn-log", spawnLog];
+    const first: Message[] = [userMessage("First question")];
+    const turn1 = await runTurn(pool, turnOptions(dir, first, { args, systemPrompt: "Stay brief." }));
+
+    // Pi rebuilt its system prompt between turns. That used to replay the whole
+    // transcript into a fresh agent; the instructions travel with the delta now.
+    await runTurn(
+      pool,
+      turnOptions(
+        dir,
+        [...first, turn1.answer, userMessage("Second")],
+        { args, systemPrompt: "Stay brief. Cite the files you read." },
+      ),
+    );
+
+    const decision = pool.getLastDecision(dir);
+    assert.equal(decision?.reason, "instructions-updated");
+    assert.equal(decision?.reused, true);
+    assert.doesNotMatch(describeSessionDecision(decision!), /rebuilt/);
+    assert.equal(spawnCount(spawnLog), 1, "the changed system prompt rebuilt the worker");
+
+    // The fake agent writes its report when it exits, so close the worker first.
+    await pool.reset();
+    const report = JSON.parse(readFileSync(join(dir, REPORT), "utf8")) as { prompts: string[] };
+    const prompt = report.prompts.at(-1) ?? "";
+    assert.match(prompt, /<system_instructions_update>/);
+    assert.match(prompt, /Cite the files you read\./);
+    assert.match(prompt, /Second/, "the delta's own message was dropped");
+    assert.doesNotMatch(prompt, /First question/, "the delta replayed history the agent already had");
+  } finally {
+    await pool.reset();
+  }
+}));
+
 test("a retried reply rebuilds and names the reply, not the transcript", withTempDir(async (dir) => {
   const pool = new VibeSessionPool();
   try {
@@ -447,6 +485,7 @@ async function startExtension(dir: string): Promise<ExtensionHarness> {
       provider = value;
     }) as unknown as ExtensionAPI["registerProvider"],
     registerTool: (() => undefined) as unknown as ExtensionAPI["registerTool"],
+    getActiveTools: (() => []) as unknown as ExtensionAPI["getActiveTools"],
     registerCommand: ((_name: string, definition: { handler: typeof handler }) => {
       handler = definition.handler;
     }) as unknown as ExtensionAPI["registerCommand"],
