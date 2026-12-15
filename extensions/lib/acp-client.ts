@@ -1,4 +1,4 @@
-import { startAgentProcess, type AgentProcess } from "@juanbenjumea/pi-agent-runtime";
+import { FrameTooLargeError, readFrames, startAgentProcess, type AgentProcess } from "@juanbenjumea/pi-agent-runtime";
 import { debugLog } from "./debug.js";
 import {
   AGENT_METHODS,
@@ -177,8 +177,6 @@ export class AcpClient {
    */
   private readonly deferred = new Map<JsonRpcId, { method: string }>();
   private closing?: Promise<void>;
-  private frameBuffer?: Buffer;
-  private frameBytes = 0;
   private nextId = 1;
   private settled = false;
   private disposed = false;
@@ -201,7 +199,7 @@ export class AcpClient {
       onStderr: this.options.onStderr,
     });
 
-    this.child.stdout.on("data", (chunk: Buffer) => this.onData(chunk));
+    void this.readStdout();
     void this.child.closed.then(({ code, signal, error }) => {
       if (error) {
         this.settleAll(new AcpError(`could not start "${this.options.command}": ${error.message}`));
@@ -499,37 +497,28 @@ export class AcpClient {
     }
   }
 
-  private onData(chunk: Buffer): void {
-    let offset = 0;
-    while (offset < chunk.length && !this.settled && !this.disposed) {
-      const newline = chunk.indexOf(0x0a, offset);
-      const end = newline === -1 ? chunk.length : newline;
-      const size = this.frameBytes + end - offset;
-      if (size > MAX_FRAME_BYTES) {
-        this.settleAll(new AcpError("agent sent an oversized frame; dropping the connection"));
-        void this.stopConnection(false);
-        return;
-      }
-
-      if (newline !== -1 && this.frameBytes === 0) {
-        this.onLine(chunk.toString("utf8", offset, end));
-      } else {
-        // Accumulate bytes, not decoded characters. Growing geometrically
-        // also bounds the allocation overhead when frames arrive in tiny chunks.
-        if (!this.frameBuffer || size > this.frameBuffer.length) {
-          const grown = Buffer.allocUnsafe(Math.min(MAX_FRAME_BYTES, Math.max(4096, size, this.frameBytes * 2)));
-          this.frameBuffer?.copy(grown, 0, 0, this.frameBytes);
-          this.frameBuffer = grown;
-        }
-        chunk.copy(this.frameBuffer, this.frameBytes, offset, end);
-        this.frameBytes = size;
-        if (newline === -1) return;
-        const line = this.frameBuffer.toString("utf8", 0, size);
-        this.frameBuffer = undefined;
-        this.frameBytes = 0;
+  /**
+   * Read JSON-RPC frames until the agent closes stdout.
+   *
+   * Framing, the byte limit, and UTF-8 reassembly across chunk boundaries
+   * belong to the runtime reader. This method owns what a frame means and what a
+   * framing failure costs: an oversized frame is a bug or a runaway agent, so no
+   * later frame can be trusted to belong to this connection.
+   */
+  private async readStdout(): Promise<void> {
+    try {
+      for await (const line of readFrames(this.child.stdout, { maxFrameBytes: MAX_FRAME_BYTES })) {
+        if (this.settled || this.disposed) return;
         this.onLine(line);
       }
-      offset = newline + 1;
+    } catch (error) {
+      if (this.settled || this.disposed) return;
+      this.settleAll(new AcpError(
+        error instanceof FrameTooLargeError
+          ? "agent sent an oversized frame; dropping the connection"
+          : `could not read the agent's output: ${(error as Error).message}`,
+      ));
+      void this.stopConnection(false);
     }
   }
 
@@ -714,8 +703,6 @@ export class AcpClient {
 
   private settleAll(error: Error): void {
     this.settled = true;
-    this.frameBuffer = undefined;
-    this.frameBytes = 0;
     const entries = [...this.pending.entries()];
     for (const [id, pending] of entries) {
       this.clearPending(id, pending);
