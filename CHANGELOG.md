@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Require `@juanbenjumea/pi-agent-runtime` 0.2.0 and read ACP frames through
+  its `readFrames`, replacing the client's own byte accumulator. A forced stop
+  now interrupts a graceful shutdown already in progress instead of waiting out
+  its remaining grace.
+
 ## [0.6.0] - 2026-12-15
 
 - Key warm provider sessions by Pi session within a workspace. Two Pi sessions
