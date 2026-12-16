@@ -201,6 +201,25 @@ for (const [behavior, secondaryWindow] of [
   }));
 }
 
+test("discoverVibeModels reuses a recent catalog and refreshes on request", withTempDir(async (dir) => {
+  const spawnLog = join(dir, "spawns.log");
+  const reportPath = join(dir, "report.json");
+  const args = [FAKE_AGENT, "--report", reportPath, "--spawn-log", spawnLog];
+  const first = await discoverVibeModels({ cwd: dir, command: process.execPath, args });
+  const cached = await discoverVibeModels({ cwd: dir, command: process.execPath, args });
+
+  assert.deepEqual(cached.map((model) => model.id), first.map((model) => model.id));
+  assert.deepEqual(
+    getSupportedThinkingLevels(cached[0]!),
+    getSupportedThinkingLevels(first[0]!),
+  );
+  assert.equal(spawnCount(spawnLog), 1, "the recent catalog spawned another agent");
+
+  const fresh = await discoverVibeModels({ cwd: dir, command: process.execPath, args, fresh: true });
+  assert.equal(fresh.length, 2);
+  assert.equal(spawnCount(spawnLog), 2, "fresh discovery did not query the agent");
+}));
+
 test("reconciles a per-turn prompt result with session-cumulative counters", () => {
   const baseline = { inputTokens: 8_100, outputTokens: 3, totalTokens: 8_103, cachedReadTokens: 7_000 };
   const cumulative = { inputTokens: 16_200, outputTokens: 6, totalTokens: 16_206, cachedReadTokens: 14_000 };
@@ -357,6 +376,50 @@ test("provider streams thinking, text, status, and reuses warm session with delt
   assert.match(report.prompts[0], /Stay brief\./);
   assert.equal(report.prompts[1], "Second question");
   assert.equal(report.closeSession, true);
+}));
+
+test("provider coalesces a burst of small deltas without losing text", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  const statuses: Array<string | undefined> = [];
+  const provider = createVibeProvider({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ permission: "deny" }),
+    ui: { hasUI: () => false, setStatus: (_key, text) => statuses.push(text) },
+    args: [FAKE_AGENT, "--behavior", "provider-burst"],
+  });
+  await provider.auth.apiKey!.resolve({
+    ctx: authCtx({ VIBE_ACP_BIN: process.execPath }),
+    signal: new AbortController().signal,
+  });
+  try {
+    const events = await collectEvents(
+      provider.streamSimple!(fakeModel(), transcript([userMessage("Burst")]), { reasoning: "high" }),
+    );
+    const done = events.at(-1);
+    assert.equal(done?.type, "done");
+    const textDeltas = events.filter((event) => event.type === "text_delta");
+    const thinkingDeltas = events.filter((event) => event.type === "thinking_delta");
+    const expectedText = Array.from({ length: 60 }, (_, index) => `c${index};`).join("");
+    const expectedThinking = Array.from({ length: 8 }, (_, index) => `t${index}`).join("");
+    assert.equal(
+      textDeltas.map((event) => (event as { delta: string }).delta).join(""),
+      expectedText,
+    );
+    assert.equal(
+      thinkingDeltas.map((event) => (event as { delta: string }).delta).join(""),
+      expectedThinking,
+    );
+    assert.ok(textDeltas.length < 10, `expected coalesced text deltas, got ${textDeltas.length}`);
+    assert.ok(thinkingDeltas.length < 5, `expected coalesced thinking deltas, got ${thinkingDeltas.length}`);
+    const doneMessage = (done as Extract<AssistantMessageEvent, { type: "done" }>).message;
+    assert.equal((doneMessage.content[0] as { thinking: string }).thinking, expectedThinking);
+    assert.equal((doneMessage.content[1] as { text: string }).text, expectedText);
+    // Three identical tool updates produce one status transition.
+    assert.equal(statuses.filter((status) => status === "vibe · bash: ls -la").length, 1);
+  } finally {
+    await pool.reset();
+  }
 }));
 
 test("a trailing thought closes the reply block without duplicating it", withTempDir(async (dir) => {

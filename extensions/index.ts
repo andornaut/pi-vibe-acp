@@ -401,7 +401,9 @@ export default function (pi: ExtensionAPI) {
       }
 
       try {
-        const doctor = await readVibeDoctor({
+        // A warm worker already holds the identity and options; spawning a
+        // second vibe-acp just to print them costs seconds and 160-280 MB.
+        const doctor = pool.getDoctor(ctx.cwd, activeSessionId) ?? await readVibeDoctor({
           cwd: ctx.cwd,
           command: process.env.VIBE_ACP_BIN,
           clientName: process.env.PI_VIBE_ACP_CLIENT_NAME ?? "pi",

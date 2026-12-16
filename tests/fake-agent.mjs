@@ -343,6 +343,41 @@ function handlePrompt(message) {
     return;
   }
 
+  if (behavior === "provider-burst") {
+    for (let i = 0; i < 8; i++) {
+      update(sessionId, {
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: `t${i}` },
+      });
+    }
+    // Repeated tool updates with one title must not each trigger a UI status update.
+    for (let i = 0; i < 3; i++) {
+      update(sessionId, {
+        sessionUpdate: i === 0 ? "tool_call" : "tool_call_update",
+        toolCallId: "tool-1",
+        title: "bash: ls -la",
+        kind: "execute",
+        status: i === 2 ? "completed" : "pending",
+      });
+    }
+    let burstIndex = 0;
+    const burst = setInterval(() => {
+      update(sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: `c${burstIndex};` },
+      });
+      burstIndex += 1;
+      if (burstIndex >= 60) {
+        clearInterval(burst);
+        respond(message.id, {
+          stopReason: "end_turn",
+          usage: { inputTokens: 12, outputTokens: 6, totalTokens: 18 },
+        });
+      }
+    }, 3);
+    return;
+  }
+
   if (
     behavior === "provider-multi"
     || behavior === "provider-estimated-fit"

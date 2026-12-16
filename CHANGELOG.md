@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+- Speed up repeated model discovery and streaming bursts. `discoverVibeModels`
+  now reuses a catalog for 60 seconds per launch profile (an explicit
+  `force` refresh bypasses it), wakes on the session's `usage_update` instead
+  of sleeping the full grace period when it arrives late, and closes probe
+  sessions concurrently. Provider turns schedule idle-report deadlines instead
+  of polling every 500ms.
+
+- Smoother provider streaming during chat. Vibe chunks are coalesced into one
+  `text_delta`/`thinking_delta` per 40ms window (first token and post-gap chunks
+  still go immediately), so Pi's TUI reparses and re-renders the reply far less
+  often while the visible text is identical; a 60-chunk burst now reaches Pi as
+  6 deltas. Identical consecutive status-bar labels are dropped, so repeated
+  tool progress updates no longer trigger redundant renders, and ANSI stripping
+  fast-paths plain text chunks.
+
+- `/vibe` answers from the warm session's captured agent identity, protocol,
+  auth methods, and current config options instead of spawning a second
+  `vibe-acp` on every invocation. In a chat with a warm worker this removes a
+  5-12s startup and a transient 160-280 MB process; it still spawns when no
+  session is warm.
+
 ## [0.6.1] - 2026-12-16
 
 - Require `@juanbenjumea/pi-agent-runtime` 0.2.0 and read ACP frames through

@@ -35,7 +35,8 @@ export type FakeBehavior =
   | "no-close"
   // Provider and tool behaviours: reasoning plus a tool call, no permission ask.
   | "provider-multi"
-  | "provider-split-usage";
+  | "provider-split-usage"
+  | "provider-burst";
 
 export interface FakeAgent {
   /** Spawn spec: run the fake agent under the test runner's own node. */
