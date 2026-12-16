@@ -360,21 +360,18 @@ function handlePrompt(message) {
         status: i === 2 ? "completed" : "pending",
       });
     }
-    let burstIndex = 0;
-    const burst = setInterval(() => {
+    // One synchronous burst: a paced interval measured the OS timer resolution
+    // (Windows rounds 3ms up to ~15.6ms) rather than the coalescing.
+    for (let burstIndex = 0; burstIndex < 60; burstIndex++) {
       update(sessionId, {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: `c${burstIndex};` },
       });
-      burstIndex += 1;
-      if (burstIndex >= 60) {
-        clearInterval(burst);
-        respond(message.id, {
-          stopReason: "end_turn",
-          usage: { inputTokens: 12, outputTokens: 6, totalTokens: 18 },
-        });
-      }
-    }, 3);
+    }
+    respond(message.id, {
+      stopReason: "end_turn",
+      usage: { inputTokens: 12, outputTokens: 6, totalTokens: 18 },
+    });
     return;
   }
 
