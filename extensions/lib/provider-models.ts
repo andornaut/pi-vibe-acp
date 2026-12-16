@@ -1,6 +1,5 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute, join, win32 } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import type { Model, ModelThinkingLevel, ThinkingLevelMap } from "@earendil-works/pi-ai";
 import { AcpClient, resolveCommand } from "./acp-client.js";
 import { readEnvVar } from "./env.js";
@@ -27,6 +26,7 @@ const DEFAULT_CONTEXT_WINDOW = 256_000;
 const DEFAULT_MAX_TOKENS = 32_000;
 const WINDOW_UPDATE_GRACE_MS = 150;
 const WINDOW_PROBE_TIMEOUT_MS = 3_000;
+const DISCOVERY_CACHE_TTL_MS = 60_000;
 
 /**
  * Models offered by the `vibe` provider.
@@ -93,6 +93,38 @@ export interface DiscoverVibeModelsOptions {
   clientName?: string;
   clientVersion?: string;
   signal?: AbortSignal;
+  /** Bypass the short-lived in-process discovery cache (used by explicit refreshes). */
+  fresh?: boolean;
+}
+
+interface DiscoveryCacheEntry {
+  key: string;
+  at: number;
+  models: VibeModel[];
+}
+
+let discoveryCache: DiscoveryCacheEntry | undefined;
+
+function discoveryCacheKey(options: DiscoverVibeModelsOptions): string {
+  const env = options.env ?? process.env;
+  return JSON.stringify([
+    resolveCommand(options.command),
+    options.args ?? [],
+    options.cwd,
+    options.clientName ?? env.PI_VIBE_ACP_CLIENT_NAME ?? "pi",
+    options.clientVersion ?? "unknown",
+    env.PATH ?? null,
+    env.HOME ?? null,
+    env.XDG_CONFIG_HOME ?? null,
+    env.VIBE_HOME ?? null,
+  ]);
+}
+
+function cloneModels(models: readonly VibeModel[]): VibeModel[] {
+  return models.map((model) => ({
+    ...model,
+    ...(model.thinkingLevelMap ? { thinkingLevelMap: { ...model.thinkingLevelMap } } : {}),
+  }));
 }
 
 /**
@@ -108,14 +140,23 @@ export async function discoverVibeModels(
   let authMethodCount = 0;
   let initialModelId: string | undefined;
   let attemptedSwitch = false;
-  const windowsBySession = new Map<string, number>();
-  const readWindow = async (id: string): Promise<number | undefined> => {
-    // The session's usage update can arrive just before or after its response.
-    if (!windowsBySession.has(id)) {
-      await delay(WINDOW_UPDATE_GRACE_MS, undefined, { signal: options.signal });
+  const cacheKey = discoveryCacheKey(options);
+  if (!options.fresh && discoveryCache?.key === cacheKey) {
+    if (Date.now() - discoveryCache.at < DISCOVERY_CACHE_TTL_MS) {
+      options.signal?.throwIfAborted();
+      return cloneModels(discoveryCache.models);
     }
-    return windowsBySession.get(id);
+    discoveryCache = undefined;
+  }
+  const windowsBySession = new Map<string, number>();
+  const windowWaiters = new Map<string, Set<(size: number) => void>>();
+  const readWindow = (id: string): Promise<number | undefined> => {
+    // The session's usage update can arrive just before or after its response.
+    // Wait for the update itself rather than sleeping the full grace whenever
+    // it is already on its way; the timeout still bounds agents that send none.
+    return waitForWindow(windowsBySession, windowWaiters, id, options.signal);
   };
+  const closeTasks: Promise<unknown>[] = [];
 
   try {
     client = new AcpClient({
@@ -127,6 +168,11 @@ export async function discoverVibeModels(
         const size = update.size;
         if (update.sessionUpdate === "usage_update" && typeof size === "number" && Number.isSafeInteger(size) && size > 0) {
           windowsBySession.set(id, size);
+          const waiters = windowWaiters.get(id);
+          if (waiters) {
+            windowWaiters.delete(id);
+            for (const wake of waiters) wake(size);
+          }
         }
       },
     });
@@ -189,7 +235,11 @@ export async function discoverVibeModels(
           options.signal?.throwIfAborted();
           // Capacity is optional: keep the model discoverable if probing fails.
         } finally {
-          if (probeId && closeSupported) await client.closeSession(probeId).catch(() => undefined);
+          // Closing a probe session is independent of the next model switch;
+          // overlap it instead of paying a round-trip per model in sequence.
+          if (probeId && closeSupported) {
+            closeTasks.push(client.closeSession(probeId).catch(() => undefined));
+          }
         }
       }
 
@@ -204,6 +254,9 @@ export async function discoverVibeModels(
       );
     }
 
+    if (discovered.length > 0) {
+      discoveryCache = { key: cacheKey, at: Date.now(), models: cloneModels(discovered) };
+    }
     return discovered;
   } catch (error) {
     throw explainTurnError(error, authMethodCount);
@@ -217,8 +270,55 @@ export async function discoverVibeModels(
     if (sessionId && closeSupported) {
       await client?.closeSession(sessionId).catch(() => undefined);
     }
+    await Promise.all(closeTasks);
     await client?.dispose();
   }
+}
+
+function waitForWindow(
+  windowsBySession: Map<string, number>,
+  windowWaiters: Map<string, Set<(size: number) => void>>,
+  sessionId: string,
+  signal: AbortSignal | undefined,
+): Promise<number | undefined> {
+  const existing = windowsBySession.get(sessionId);
+  if (existing !== undefined) return Promise.resolve(existing);
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException("This operation was aborted", "AbortError"));
+  return new Promise<number | undefined>((resolve, reject) => {
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      windowWaiters.get(sessionId)?.delete(wake);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const wake = (size: number) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(size);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(signal?.reason ?? new DOMException("This operation was aborted", "AbortError"));
+    };
+    let waiters = windowWaiters.get(sessionId);
+    if (!waiters) {
+      waiters = new Set();
+      windowWaiters.set(sessionId, waiters);
+    }
+    waiters.add(wake);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(undefined);
+    }, WINDOW_UPDATE_GRACE_MS);
+    timer.unref?.();
+  });
 }
 
 function readSelectedModel(configOptions: readonly AcpConfigOption[]): string | undefined {

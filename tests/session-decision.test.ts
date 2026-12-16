@@ -545,7 +545,8 @@ test(
   "/vibe names why the last turn reused its session without quoting prompts or env",
   { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
   withTempDir(async (dir) => {
-    const shim = writeAgentShim(dir, "--behavior", "provider-multi");
+    const spawnLog = join(dir, "spawns.log");
+    const shim = writeAgentShim(dir, "--behavior", "provider-multi", "--spawn-log", spawnLog);
     const secret = "sk-live-must-not-be-printed";
     const prompt = "PROMPT-TEXT-MUST-NOT-BE-LOGGED";
 
@@ -562,6 +563,8 @@ test(
         await app.command("");
 
         const report = app.notifications.join("\n");
+        assert.match(report, /agent: @mistralai\/mistral-vibe 3\.1\.4-fake/);
+        assert.equal(spawnCount(spawnLog), 1, "/vibe spawned a second agent despite the warm session");
         assert.match(report, /last turn: reused · the transcript continued the warm session/);
         assert.match(report, /warm session: /);
         // `/vibe` output gets pasted into bug reports: no prompts, no keys.

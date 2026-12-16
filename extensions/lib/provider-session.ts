@@ -30,6 +30,7 @@ import {
   mergeUsage,
   reconcileTurnUsage,
   stripAnsi,
+  type VibeDoctorResult,
   type VibePermission,
 } from "./vibe.js";
 import { formatDuration } from "./render.js";
@@ -204,6 +205,8 @@ interface WarmSession {
   closeSupported: boolean;
   authMethodCount: number;
   configOptions: AcpConfigOption[];
+  /** Identity and options captured at initialize/session-new for `/vibe`. */
+  doctor: VibeDoctorResult;
   modes: AcpSessionMode[];
   /**
    * Model and thinking levels this session currently has written, as far as it
@@ -260,7 +263,6 @@ type SettledPrompt =
 const PARK_COLLECT_MS = 120;
 /** Silence longer than this is reported as silence rather than as activity. */
 const IDLE_REPORT_MS = 10_000;
-const IDLE_POLL_MS = 500;
 
 const DEFAULT_PROVIDER_TIMEOUT_MS = 900_000;
 
@@ -358,6 +360,21 @@ export class VibeSessionPool {
       cwd: session.cwd,
       applied: { ...session.applied },
       cumulativeUsage: session.cumulativeUsage ? { ...session.cumulativeUsage } : undefined,
+    };
+  }
+
+  /** Agent identity and options from the warm session, so `/vibe` need not spawn one. */
+  getDoctor(cwd: string, sessionId?: string): VibeDoctorResult | undefined {
+    const doctor = this.sessions.get(sessionKey(cwd, sessionId))?.doctor;
+    if (!doctor) return undefined;
+    return {
+      agent: doctor.agent ? { ...doctor.agent } : undefined,
+      protocolVersion: doctor.protocolVersion,
+      authMethods: [...doctor.authMethods],
+      configOptions: doctor.configOptions.map((option) => ({
+        ...option,
+        ...(option.options ? { options: option.options.map((choice) => ({ ...choice })) } : {}),
+      })),
     };
   }
 
@@ -883,7 +900,7 @@ export class VibeSessionPool {
         }
 
         if (wanted.mode || wanted.model || wanted.thinking) {
-          const { applied } = await applyConfig(
+          const { applied, configOptions } = await applyConfig(
             session.client,
             {
               sessionId: session.sessionId,
@@ -895,6 +912,8 @@ export class VibeSessionPool {
           );
           session.applied = { ...session.applied, ...applied };
           this.noteApplied(session.cwd, applied);
+          session.configOptions = configOptions;
+          session.doctor.configOptions = configOptions;
         }
       }
 
@@ -1092,19 +1111,33 @@ export class VibeSessionPool {
     const reportEvery = options.idleReportMs ?? IDLE_REPORT_MS;
     if (!options.onIdle || reportEvery <= 0) return wait();
     let reportedAt = 0;
-    const timer = setInterval(() => {
+    let stopped = false;
+    let timer: NodeJS.Timeout | undefined;
+    const arm = (delayMs: number) => {
+      timer = setTimeout(check, Math.max(1, delayMs));
+      timer.unref?.();
+    };
+    const check = () => {
+      if (stopped) return;
       const now = Date.now();
       const silent = now - session.lastUpdateAt;
-      if (silent < reportEvery || now - reportedAt < reportEvery) return;
-      reportedAt = now;
-      debugLog("idle.report", { silentMs: silent });
-      options.onIdle?.(silent);
-    }, Math.max(1, Math.min(IDLE_POLL_MS, reportEvery)));
-    timer.unref();
+      if (silent >= reportEvery && now - reportedAt >= reportEvery) {
+        reportedAt = now;
+        debugLog("idle.report", { silentMs: silent });
+        options.onIdle?.(silent);
+        arm(reportEvery);
+        return;
+      }
+      const untilSilent = reportEvery - silent;
+      const untilReport = reportEvery - (now - reportedAt);
+      arm(Math.min(untilSilent, untilReport));
+    };
+    arm(reportEvery);
     try {
       return await wait();
     } finally {
-      clearInterval(timer);
+      stopped = true;
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -1359,6 +1392,16 @@ export class VibeSessionPool {
         closeSupported,
         authMethodCount,
         configOptions,
+        doctor: {
+          agent: {
+            name: init.agentInfo?.name,
+            title: init.agentInfo?.title,
+            version: init.agentInfo?.version,
+          },
+          protocolVersion: init.protocolVersion,
+          authMethods: (init.authMethods ?? []).map((method) => method.id),
+          configOptions,
+        },
         modes: created.modes?.availableModes ?? [],
         applied,
         bridgeKey,

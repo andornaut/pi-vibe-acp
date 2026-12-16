@@ -488,7 +488,11 @@ export async function applyConfig(
   session: AcpSessionNewResult,
   wanted: { mode?: string; model?: string; thinking?: string },
   requestOptions: { signal?: AbortSignal } = {},
-): Promise<{ applied: VibeRunResult["applied"]; adjusted: VibeAdjustment[] }> {
+): Promise<{
+  applied: VibeRunResult["applied"];
+  adjusted: VibeAdjustment[];
+  configOptions: AcpConfigOption[];
+}> {
   const applied: VibeRunResult["applied"] = {};
   const adjusted: VibeAdjustment[] = [];
   const updates: Array<[VibeAdjustment["option"], string]> = [];
@@ -535,7 +539,7 @@ export async function applyConfig(
     }
   }
 
-  return { applied, adjusted };
+  return { applied, adjusted, configOptions };
 }
 
 /**
@@ -851,8 +855,13 @@ export async function flushVibeTeardowns(): Promise<void> {
 // handled by the control-character strip in stripAnsi().
 const ANSI_PATTERN =
   /\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)|\u001B[[\]()#;?]*(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g;
+// Same character set as the two replacement expressions below; most streamed
+// chunks contain neither, so they take one cheap test instead of two regex passes.
+// eslint-disable-next-line no-control-regex
+const CONTROL_OR_ESC = /\u001B|[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 
 export function stripAnsi(text: string): string {
+  if (!CONTROL_OR_ESC.test(text)) return text;
   // eslint-disable-next-line no-control-regex
   return text.replace(ANSI_PATTERN, "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
 }

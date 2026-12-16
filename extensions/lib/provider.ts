@@ -32,6 +32,9 @@ import { formatDuration, previewText } from "./render.js";
 import { buildVibeSystemPrompt } from "./system-prompt.js";
 import { VIBE_PERMISSIONS, type VibePermission } from "./vibe.js";
 
+/** Coalesce rapid Vibe chunks before pushing to Pi so the TUI does not re-render per token. */
+const STREAM_COALESCE_MS = 40;
+
 const PROVIDER_ENV_NAMES = [
   "VIBE_ACP_BIN",
   "PI_VIBE_ACP_CLIENT_NAME",
@@ -314,12 +317,73 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         ? AbortSignal.any([signal, dialogLifetime.signal])
         : dialogLifetime.signal;
 
+      let lastStatus: string | undefined;
       const setStatus = (label: string | undefined) => {
+        // Tool updates arrive repeatedly with the same title; every setStatus
+        // triggers a Pi UI render, so only send real transitions.
+        if (label === lastStatus) return;
+        lastStatus = label;
         deps.ui?.setStatus?.(VIBE_PROVIDER_ID, label);
       };
 
       let thinkingIndex = -1;
       let textIndex = -1;
+      let pendingDelta: { kind: "thinking" | "text"; index: number; delta: string } | undefined;
+      let deltaTimer: NodeJS.Timeout | undefined;
+      let lastEmittedIndex = -1;
+      let lastFlushAt = 0;
+
+      const clearDeltaTimer = (): void => {
+        if (!deltaTimer) return;
+        clearTimeout(deltaTimer);
+        deltaTimer = undefined;
+      };
+
+      const flushPendingDelta = (): void => {
+        clearDeltaTimer();
+        if (!pendingDelta) return;
+        const pending = pendingDelta;
+        pendingDelta = undefined;
+        lastEmittedIndex = pending.index;
+        lastFlushAt = Date.now();
+        if (pending.kind === "thinking") {
+          stream.push({
+            type: "thinking_delta",
+            contentIndex: pending.index,
+            delta: pending.delta,
+            partial: output,
+          });
+        } else {
+          stream.push({
+            type: "text_delta",
+            contentIndex: pending.index,
+            delta: pending.delta,
+            partial: output,
+          });
+        }
+      };
+
+      const queueDelta = (kind: "thinking" | "text", index: number, delta: string): void => {
+        if (pendingDelta && (pendingDelta.kind !== kind || pendingDelta.index !== index)) {
+          flushPendingDelta();
+        }
+        if (pendingDelta) pendingDelta.delta += delta;
+        else pendingDelta = { kind, index, delta };
+        // Open a block immediately (time to first token), show a chunk that
+        // arrives after a quiet gap immediately, and coalesce bursts into one
+        // delta per STREAM_COALESCE_MS window so Pi does not re-render per token.
+        const now = Date.now();
+        const sinceFlush = now - lastFlushAt;
+        if (lastEmittedIndex !== index || sinceFlush >= STREAM_COALESCE_MS) {
+          flushPendingDelta();
+        } else if (!deltaTimer) {
+          deltaTimer = setTimeout(() => {
+            deltaTimer = undefined;
+            flushPendingDelta();
+          }, Math.max(1, STREAM_COALESCE_MS - sinceFlush));
+          deltaTimer.unref?.();
+        }
+      };
 
       const ensureThinking = (): number => {
         if (thinkingIndex !== -1) return thinkingIndex;
@@ -336,6 +400,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
 
       const closeThinking = (): void => {
         if (thinkingIndex === -1) return;
+        flushPendingDelta();
         const block = output.content[thinkingIndex] as { type: "thinking"; thinking: string };
         stream.push({
           type: "thinking_end",
@@ -357,6 +422,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
 
       const closeText = (): void => {
         if (textIndex === -1) return;
+        flushPendingDelta();
         const block = output.content[textIndex] as { type: "text"; text: string };
         stream.push({
           type: "text_end",
@@ -418,24 +484,14 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
             const idx = ensureThinking();
             const block = output.content[idx] as { type: "thinking"; thinking: string };
             block.thinking += delta;
-            stream.push({
-              type: "thinking_delta",
-              contentIndex: idx,
-              delta,
-              partial: output,
-            });
+            queueDelta("thinking", idx, delta);
           },
           onTextDelta: (delta) => {
             if (textIndex === -1) setStatus("vibe · replying");
             const idx = ensureText();
             const block = output.content[idx] as { type: "text"; text: string };
             block.text += delta;
-            stream.push({
-              type: "text_delta",
-              contentIndex: idx,
-              delta,
-              partial: output,
-            });
+            queueDelta("text", idx, delta);
           },
           onToolActivity: (title) => {
             setStatus(`vibe · ${previewText(title, 48)}`);
@@ -504,12 +560,16 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         stream.end();
       } catch (error) {
         setStatus(undefined);
+        // Listeners saw every chunk up to here except a coalesced tail; send it.
+        flushPendingDelta();
         const aborted = Boolean(signal?.aborted);
         output.stopReason = aborted ? "aborted" : "error";
         output.errorMessage = error instanceof Error ? error.message : String(error);
         stream.push({ type: "error", reason: output.stopReason, error: output });
         stream.end();
       } finally {
+        clearDeltaTimer();
+        pendingDelta = undefined;
         dialogLifetime.abort();
       }
     })();
@@ -552,7 +612,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
     // cache of the last discovery first and then refreshes from the live binary, so
     // an offline start still offers real models without inventing any.
     models: [],
-    async fetchModels({ signal }) {
+    async fetchModels({ signal, force }) {
       const startedAt = Date.now();
       const env = mergedEnv();
       const models: VibeModel[] = await discover({
@@ -562,6 +622,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         env,
         clientName: readEnvVar(env, "PI_VIBE_ACP_CLIENT_NAME") ?? "pi",
         signal,
+        fresh: force === true,
       });
       if (models.length > 0) {
         discoveredIds = new Set(models.map((model) => model.id));
