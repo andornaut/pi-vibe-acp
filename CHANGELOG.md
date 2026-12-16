@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-16
+
 - Speed up repeated model discovery and streaming bursts. `discoverVibeModels`
   now reuses a catalog for 60 seconds per launch profile (an explicit
   `force` refresh bypasses it), wakes on the session's `usage_update` instead
