@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-20
+
 - Fix: a branch rewound behind the Vibe conversation it belongs to no longer
   loads that conversation. Vibe cannot rewind, so the loaded session would answer
   with the turns the branch discarded; adoption now compares the branch's record
