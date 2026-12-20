@@ -189,7 +189,7 @@ For interactive review, set `mode: "ask"` and `permission: "ask"`. Each dialog
 names the pattern the approval covers, and approving it takes Vibe's
 session-scoped grant for that pattern, so the same action does not ask twice.
 
-## Delegating Vibe's actions to Pi (opt-in, inert on 3.1.x)
+## Delegating Vibe's actions to Pi (opt-in, inert through 3.2.x)
 
 `PI_VIBE_ACP_CLIENT_TOOLS=1` advertises `fs.writeTextFile` and `terminal` at
 `initialize`, so an agent that delegates its file and shell work runs it through
@@ -197,13 +197,13 @@ Pi's `write` and `bash` tools instead: Pi's approvals, Pi's sandbox, Pi's
 rendering. The request is parked, emitted as a real Pi tool call, and answered
 only when Pi reports the result, which resumes the same Vibe turn.
 
-`vibe-acp` 3.1.5 **does not use it**. Its harness runs file and shell tools
+`vibe-acp` 3.1.5 through 3.2.1 **does not use it**. Its harness runs file and shell tools
 against a native executor that has no client mode, and no setting enables one,
 so Vibe keeps writing and running commands itself however the client advertises
 (this was verified against the live agent: the turn reports no tool calls, and
 the file appears with Vibe's own tool activity). Advertising is inert, not
-harmful: the smoke test asserts a turn still completes and still produces its
-file either way. The flag does not auto-approve Vibe-native tools: Vibe's own
+harmful: `PI_VIBE_ACP_CLIENT_TOOLS=1 npm run test:live:provider` asserts a turn
+still completes and still produces its file either way (last run against 3.2.1). The flag does not auto-approve Vibe-native tools: Vibe's own
 permission requests still follow `/vibe permission` and the configured policy.
 The flag exists so a future agent that does delegate gets Pi's tools with no
 code change; the path is covered offline against a spec-conformant fake agent.
