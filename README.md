@@ -342,24 +342,26 @@ Vibe kept a different model or mode, the tool result says so.
   level, restored when the last of them closes; workers in separate workspaces
   or Pi processes can still share those settings.
 - One Pi process at a time owns a Vibe conversation. Each claiming process
-  publishes its own file under
-  `$XDG_CACHE_HOME/pi-vibe-acp/locks-<uid>/<hash>/` (`~/.cache` when unset, not
-  `$TMPDIR`, which differs per container or wrapper) naming its pid, boot id, and
-  process start time, and PID namespace, and owns the conversation only if no
-  other live claimant is there. A claim left by a crash, a reboot, a recycled
-  pid, or a process that exited without being reaped (a zombie) is recognised as
-  stale and removed rather than blocking resumption. Where
-  a claim cannot be judged — another PID namespace, or a platform without
-  `/proc` where liveness rests on the pid alone — it is kept rather than swept,
-  so an unknown owner can block a resume but never grant a second writer (a
-  claim from a container that no longer exists stays until
-  `~/.cache/pi-vibe-acp/locks-<uid>/` is cleared). What two processes must share
-  is the claim directory: `$HOME` (or `$XDG_CACHE_HOME`) is the anchor, so Pi
-  instances started with different homes do not see each other's claims.
-  Because no process ever deletes another live claim, two processes starting at
-  once cannot both take over one conversation: each sees the other and starts
-  cold. The first claim of each process also sweeps dead claims, so the directory
-  does not grow with months of sessions.
+  publishes its own file under `$VIBE_HOME/.pi-vibe-acp/locks/<hash>/`
+  (`~/.vibe` when `VIBE_HOME` is unset or empty) naming its pid, boot id,
+  process start time, PID namespace, and machine id, and owns the conversation
+  only if no other live claimant is there. The claim lives inside the Vibe home
+  because that is what two processes able to load the same conversation
+  necessarily share: `$TMPDIR` and `$HOME` both separate a container from the
+  terminal that points at the same Vibe home, and each would otherwise claim the
+  same conversation without ever meeting. Vibe keeps its own locks under that
+  home for the same reason. A claim left by a crash, a reboot, a recycled pid,
+  or a process that exited without being reaped (a zombie) is recognised as
+  stale and removed rather than blocking resumption. Where a claim cannot be
+  judged — another PID namespace, another machine sharing the home over the
+  network, or a platform without `/proc` where liveness rests on the pid alone —
+  it is kept rather than swept, so an unknown owner can block a resume but never
+  grant a second writer (a claim from a machine that no longer runs stands until
+  `~/.vibe/.pi-vibe-acp/locks/` is cleared). Because no process ever deletes
+  another live claim, two processes starting at once cannot both take over one
+  conversation: each sees the other and starts cold. The first claim of each
+  process also sweeps dead claims, so the directory does not grow with months of
+  sessions.
 
 ## Development
 

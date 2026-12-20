@@ -444,13 +444,14 @@ export class VibeSessionPool {
    */
   private readonly claimed = new Set<string>();
   /**
-   * Owner pids of persisted sessions refused in this process, per key.
+   * Owners of persisted sessions refused in this process, per key.
    *
    * Only used to explain the next decision: a turn that had to cold-start
    * because another Pi process owns its Vibe session otherwise looks like an
-   * unexplained loss of continuity.
+   * unexplained loss of continuity. A remote owner is kept separately because
+   * its pid says nothing about whether it is still running here.
    */
-  private readonly foreign = new Map<string, number>();
+  private readonly foreign = new Map<string, { pid: number; remote: boolean }>();
   /** A resume point dropped because the claim could not be taken for an environmental reason. */
   private readonly unclaimed = new Map<string, string>();
   /** How long a resident worker may sit idle before it is closed. 0 disables. */
@@ -577,7 +578,7 @@ export class VibeSessionPool {
     if (!snapshot) return;
     const claim = claimSessionLock(snapshot.sessionId);
     if (!claim.ok) {
-      if (claim.reason === "held") this.foreign.set(key, claim.owner.pid);
+      if (claim.reason === "held") this.foreign.set(key, claim.owner);
       else this.unclaimed.set(key, "the lock directory could not be written");
       debugLog("session.snapshot-refused", {
         cwd: snapshot.cwd,
@@ -1448,18 +1449,22 @@ export class VibeSessionPool {
         };
         // A refused persisted session is the one cold start the user cannot infer
         // from anything else, so name the process that owns it.
-        const foreignPid = this.foreign.get(key);
-        if (foreignPid !== undefined) this.foreign.delete(key);
+        const foreign = this.foreign.get(key);
+        if (foreign !== undefined) this.foreign.delete(key);
         const unclaimed = this.unclaimed.get(key);
         if (unclaimed !== undefined) this.unclaimed.delete(key);
-        // The refusal may be turns old, so an owner is named only while it is
-        // still running: the note is the one thing here a user acts on.
+        // The refusal may be turns old, so a local owner is named only while it is
+        // still running: the note is the one thing here a user acts on. A remote
+        // owner cannot be checked at all, and its pid means nothing on this
+        // machine, so it is named without one.
         const detail =
-          foreignPid !== undefined && decided.reason === "cold-start" && isLockOwnerAlive(foreignPid)
-            ? `the persisted Vibe session is owned by another live Pi process (pid ${foreignPid})`
-            : unclaimed !== undefined && decided.reason === "cold-start"
-              ? `the persisted Vibe session was not resumed: ${unclaimed}`
-              : decided.detail;
+          foreign !== undefined && decided.reason === "cold-start" && foreign.remote
+            ? "the persisted Vibe session is owned by a Pi process on another machine"
+            : foreign !== undefined && decided.reason === "cold-start" && isLockOwnerAlive(foreign.pid)
+              ? `the persisted Vibe session is owned by another live Pi process (pid ${foreign.pid})`
+              : unclaimed !== undefined && decided.reason === "cold-start"
+                ? `the persisted Vibe session was not resumed: ${unclaimed}`
+                : decided.detail;
         this.recordDecision(key, options.cwd, {
           reason: decided.reason,
           detail,

@@ -18,6 +18,7 @@ import {
   type VibeProviderTurnOptions,
 } from "../extensions/lib/provider-session.js";
 import { FAKE_AGENT } from "./helpers.js";
+import "./vibe-home.js";
 import type { VibeProviderHandle } from "../extensions/lib/provider.js";
 
 const REPORT = "report.json";

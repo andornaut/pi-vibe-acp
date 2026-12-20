@@ -30,6 +30,7 @@ import {
 import { modelFromDiscovery } from "../extensions/lib/provider-models.js";
 import { describeSessionDecision, isClientMethodAdvertised, VibeSessionPool } from "../extensions/lib/provider-session.js";
 import { delay, FAKE_AGENT, waitFor } from "./helpers.js";
+import "./vibe-home.js";
 
 test("client methods are limited to capabilities negotiated at initialize", () => {
   assert.equal(isClientMethodAdvertised(CLIENT_METHODS.fsWriteTextFile, "write"), true);

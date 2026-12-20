@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { linkSync, mkdirSync, readFileSync, readlinkSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 /**
  * Cross-process claim on one Vibe conversation.
@@ -26,21 +26,42 @@ import { join } from "node:path";
  * can keep a stale claim looking live: that blocks a resume, it never grants a
  * second writer.
  *
- * The claims live under the user's cache directory rather than the temp
- * directory: `$TMPDIR` is per-environment, so a container with a private temp
- * directory and a wrapper that sets `TMPDIR` would each get a namespace of their
- * own and both claim the same conversation without ever meeting. What two
- * processes must share is the home directory, so that is what the path follows.
+ * The claims live inside the Vibe home, because that is the one thing two
+ * processes able to load the same conversation necessarily share: `$TMPDIR` is
+ * per-environment, so a container with a private temp directory would get a
+ * namespace of its own and claim a conversation another process already holds,
+ * and `$HOME`/`$XDG_CACHE_HOME` separate a container from the terminal that
+ * shares the same Vibe home through `$VIBE_HOME`. Vibe's own locks sit under its
+ * home for the same reason. A home shared over the network then becomes
+ * visible to both machines: a claim naming another machine is kept rather than
+ * judged, because nothing here can tell a live process there from a dead one.
  */
 
-const CACHE_HOME = process.env.XDG_CACHE_HOME?.trim();
-const LOCK_ROOT = join(
-  // An empty variable must count as unset: a relative root would put claims in
-  // the user's working directory.
-  CACHE_HOME ? CACHE_HOME : join(homedir(), ".cache"),
-  "pi-vibe-acp",
-  `locks-${process.getuid?.() ?? "user"}`,
-);
+/**
+ * Where Vibe keeps its state, resolved as Vibe resolves it: `$VIBE_HOME` when it
+ * is set and non-empty, `~/.vibe` otherwise. An empty variable counts as unset
+ * there, so it must count as unset here too, or this would claim against a
+ * different home than the agent it is guarding.
+ */
+function vibeHome(): string {
+  const configured = process.env.VIBE_HOME?.trim();
+  if (configured) return resolve(expandHome(configured));
+  return join(homedir(), ".vibe");
+}
+
+/** Vibe expands a leading `~` itself, and resolves a relative value against the cwd. */
+function expandHome(path: string): string {
+  if (path === "~") return homedir();
+  if (path.startsWith("~/") || path.startsWith("~\\")) return join(homedir(), path.slice(2));
+  return path;
+}
+
+/** Resolved on first use so a test or a wrapper can set `VIBE_HOME` before claiming. */
+let cachedRoot: string | undefined;
+function lockRoot(): string {
+  cachedRoot ??= join(vibeHome(), ".pi-vibe-acp", "locks");
+  return cachedRoot;
+}
 const CLAIM_SUFFIX = ".claim";
 /** Temp files carry the writer's pid: `<claim>.<pid>.<n>.tmp`. */
 const TEMP_PATTERN_SUFFIX = ".tmp";
@@ -54,19 +75,21 @@ interface LockOwner {
   start?: string;
   /** PID namespace of the owner: the same pid means a different process in each. */
   ns?: string;
+  /** `/etc/machine-id`: which host wrote the claim, for a home shared over the network. */
+  machine?: string;
 }
 
 export type SessionClaim =
   | { ok: true }
-  /** Another live process owns this conversation. */
-  | { ok: false; reason: "held"; owner: { pid: number } }
+  /** Another process owns this conversation. */
+  | { ok: false; reason: "held"; owner: { pid: number; remote: boolean } }
   /** No claim could be written or read; treat as unowned by this process. */
   | { ok: false; reason: "unavailable" };
 
 /** Where the claims for one Vibe session live. Exported for tests and support. */
 export function sessionLockDir(vibeSessionId: string): string {
   const digest = createHash("sha256").update(vibeSessionId).digest("hex").slice(0, 32);
-  return join(LOCK_ROOT, digest);
+  return join(lockRoot(), digest);
 }
 
 /** The claim files currently sitting in one session's directory. */
@@ -127,22 +150,26 @@ export function claimSessionLock(vibeSessionId: string): SessionClaim {
     discardMine(dir, mine, me);
     return { ok: false, reason: "unavailable" };
   }
-  let foreignPid: number | undefined;
+  let foreign: LockOwner | undefined;
   for (const name of names) {
-    if (!name.endsWith(CLAIM_SUFFIX) || name === claimName(me)) continue;
+    if (!name.endsWith(CLAIM_SUFFIX)) continue;
     const path = join(dir, name);
     const owner = readLock(path);
-    if (owner && isLive(owner)) {
-      foreignPid = foreignPid ?? owner.pid;
+    // Our own file is recognised by the record, not the name: a name could
+    // coincide with another host's on a shared home, and this must never treat
+    // their claim as its own.
+    if (owner !== undefined && sameOwner(owner, me)) continue;
+    if (owner !== undefined && isLive(owner)) {
+      foreign = foreign ?? owner;
       continue;
     }
     // A claim file is written once and never rewritten, so a dead owner's file
     // stays dead; removing it cannot take a live claim away from anyone.
     discard(path);
   }
-  if (foreignPid !== undefined) {
+  if (foreign !== undefined) {
     discardMine(dir, mine, me);
-    return { ok: false, reason: "held", owner: { pid: foreignPid } };
+    return { ok: false, reason: "held", owner: { pid: foreign.pid, remote: isRemote(foreign) } };
   }
   return { ok: true };
 }
@@ -184,7 +211,7 @@ let swept = false;
 export function sweepStaleSessionLocks(): number {
   let dirs: string[];
   try {
-    dirs = readdirSync(LOCK_ROOT, { withFileTypes: true })
+    dirs = readdirSync(lockRoot(), { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name);
   } catch {
@@ -192,7 +219,7 @@ export function sweepStaleSessionLocks(): number {
   }
   let removed = 0;
   for (const name of dirs) {
-    const dir = join(LOCK_ROOT, name);
+    const dir = join(lockRoot(), name);
     let files: string[];
     try {
       files = readdirSync(dir);
@@ -243,6 +270,7 @@ function sameOwner(a: LockOwner, b: LockOwner): boolean {
   // Same pid in another namespace is another process, and its claim is not ours
   // to release.
   if (a.ns !== undefined && b.ns !== undefined && a.ns !== b.ns) return false;
+  if (a.machine !== undefined && b.machine !== undefined && a.machine !== b.machine) return false;
   return true;
 }
 
@@ -251,14 +279,22 @@ function selfToken(): LockOwner {
     const boot = readBootId();
     const start = readStartToken(process.pid);
     const ns = readPidNamespace();
+    const machine = readMachineId();
     cachedSelf = {
       pid: process.pid,
       ...(boot === undefined ? {} : { boot }),
       ...(start === undefined ? {} : { start }),
       ...(ns === undefined ? {} : { ns }),
+      ...(machine === undefined ? {} : { machine }),
     };
   }
   return cachedSelf;
+}
+
+/** Whether a claim was published by a host other than this one. */
+function isRemote(owner: LockOwner): boolean {
+  const mine = readMachineId();
+  return owner.machine !== undefined && mine !== undefined && owner.machine !== mine;
 }
 
 /**
@@ -311,6 +347,7 @@ function readLock(path: string): LockOwner | undefined {
       ...(typeof parsed.boot === "string" ? { boot: parsed.boot } : {}),
       ...(typeof parsed.start === "string" ? { start: parsed.start } : {}),
       ...(typeof parsed.ns === "string" ? { ns: parsed.ns } : {}),
+      ...(typeof parsed.machine === "string" ? { machine: parsed.machine } : {}),
     };
   } catch {
     return undefined;
@@ -320,6 +357,11 @@ function readLock(path: string): LockOwner | undefined {
 function isLive(owner: LockOwner): boolean {
   const me = selfToken();
   if (sameOwner(owner, me)) return true;
+  // A claim from another machine sharing this home may belong to a process
+  // running right now, and its pid, boot id and start time say nothing here.
+  // Keeping it refuses a resume; taking it over would grant a second writer, so
+  // a claim left behind on that machine costs a manual cleanup instead.
+  if (isRemote(owner)) return true;
   // A different boot cannot be running a process from this one, whatever the pid
   // now refers to.
   if (owner.boot !== undefined && me.boot !== undefined && owner.boot !== me.boot) return false;
@@ -400,4 +442,27 @@ function readBootId(): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * This host's identity, so a claim can say which machine wrote it.
+ *
+ * Two files carry it because the second is the older location; without either,
+ * a claim naming another machine cannot be recognised and liveness falls back to
+ * the pid and boot rules.
+ */
+let cachedMachine: string | null = null;
+function readMachineId(): string | undefined {
+  if (cachedMachine !== null) return cachedMachine || undefined;
+  let found = "";
+  for (const path of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+    try {
+      found = readFileSync(path, "utf8").trim();
+    } catch {
+      continue;
+    }
+    if (found) break;
+  }
+  cachedMachine = found;
+  return found || undefined;
 }
