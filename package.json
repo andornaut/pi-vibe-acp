@@ -27,6 +27,7 @@
     "test:live": "node --import ./tests/resolve-hook.mjs tests/live-smoke.ts",
     "test:live:provider": "node --import ./tests/resolve-hook.mjs tests/live-provider.ts",
     "test:live:verify": "node --import ./tests/resolve-hook.mjs tests/live-verify.ts",
+    "cache:report": "node scripts/cache-report.mjs",
     "prepublishOnly": "npm run gate"
   },
   "files": [
@@ -34,7 +35,8 @@
     "README.md",
     "CHANGELOG.md",
     "docs/",
-    "extensions/"
+    "extensions/",
+    "scripts/"
   ],
   "pi": {
     "extensions": [

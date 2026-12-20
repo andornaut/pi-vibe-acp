@@ -2,6 +2,107 @@
 
 ## [Unreleased]
 
+- Fix: a branch rewound behind the Vibe conversation it belongs to no longer
+  loads that conversation. Vibe cannot rewind, so the loaded session would answer
+  with the turns the branch discarded; adoption now compares the branch's record
+  against every record in the Pi session, and against any resume point this
+  process already reached, and starts cold when either is further ahead.
+- Fix: prewarm could leave a resume point — and its cross-process claim —
+  alive for a conversation a live worker already held, where no turn can ever
+  consult it. The snapshot is dropped and its claim released, so another Pi may
+  resume what this one will never load.
+- Fix: a fork that exits before its first turn no longer adopts its parent's Vibe
+  session when the branch is opened again. The fork now records that it starts
+  cold, next to the parent's record it copied.
+- Fix: the settings probe that a restore opens to read `~/.vibe/config.toml`
+  values is closed again instead of leaving an empty conversation in the agent's
+  history, and a probe that reports no model or thinking option no longer
+  replaces the restore baseline with emptiness.
+- `/vibe` names the owning pid only while that process is still running, and now
+  also says when a resume was refused because the claim directory could not be
+  written instead of leaving only a debug line.
+- Fix: a rewind refusal only stopped the current decision, so a prewarm could
+  still restore the conversation the branch had just discarded. The pool now
+  forgets the resume point, which also frees its claim.
+- Claim liveness is now judged per PID namespace and treats a zombie as gone; a
+  claim whose namespace this process cannot inspect is kept rather than taken
+  over. An empty `XDG_CACHE_HOME` no longer produces a relative claim root, and a
+  sweep removes a directory emptied of a dead writer's temp files, not only one
+  emptied of claims.
+- Usage summaries floor the cache percentage at one decimal: rounding reported a
+  perfect hit at 99.6%.
+- Fix packaging: `scripts/` is in `files`, so `npm run cache:report` exists for
+  installed users as the changelog and docs tell them.
+- `tests/cache-report.test.ts` pins the report's counting on synthetic fixtures
+  instead of trusting it: both Pi transcript layouts, the dedupe by cumulative
+  usage, delegated sessions excluded from the provider bucket, the
+  `<system_instructions>` preview filter, the zero-row refusal, and `--top 0`.
+  Its numbers are quoted in the docs, so a drift there is now visible in the
+  gate; the cumulative usage is the largest result, not the last one read, and a
+  fixture lists a smaller result after a larger one so "keep last" fails.
+- Show prompt-cache hit percentages in usage summaries (`/vibe`, tool details),
+  add `npm run cache:report` to measure Vibe cache rates from local logs, and
+  stop Pi's cache-warming override for Vibe models because ACP cannot replay a
+  request without rebuilding the conversation. Documented in
+  [docs/cache.md](docs/cache.md).
+- Keep a warm Vibe worker across a switch to another provider when it never
+  changed Vibe's persisted model/thinking level; it stays until the ordinary
+  idle reap, so switching back keeps the conversation and prompt cache. A
+  worker that changed config still closes immediately to restore it, then
+  remembers the completed session and reloads it through `session/load` on
+  return; a failed load or a diverged transcript falls back to a cold session.
+  Measured on real Vibe, that reload re-reads the whole conversation and only
+  the static prefix stays cached, so it buys continuity rather than cache.
+- Persist completed Vibe session sync points as Pi custom session entries
+  (hashes and identifiers only, never prompt text), restore them on
+  `session_start` / `session_tree` with `session/load`, and record a tombstone
+  on `/vibe reset`. Unsupported, missing, or launch-mismatched sessions fall
+  back to a cold session. Idle-reaped completed workers also stay resumable
+  through `session/load` on the next turn. `npm run test:live:verify` now also
+  verifies the session/load restore against real Vibe and `~/.vibe/config.toml`
+  restoration on the switch away.
+- Fix: a resumed session reports the model and thinking level it stored, not the
+  ones `~/.vibe/config.toml` holds, so restoring on close could put a model the
+  user had since changed back into their Vibe config. The restore baseline is
+  now read from a fresh, unprompted session before `session/load`.
+- Fix: a completed restore could replace a worker that was already live for the
+  same key, leaking that agent process and its settings claim. A live worker now
+  keeps the slot and the snapshot waits for a later turn.
+- Claim a Vibe conversation per process: two Pi processes opened on one session
+  file can no longer resume and append to the same Vibe session. Each claimant
+  publishes its own file under
+  `$XDG_CACHE_HOME/pi-vibe-acp/locks-<uid>/<hash>/` carrying its pid, boot id,
+  and process start time, and owns the conversation
+  only when no other live claimant is present. A claim left by a crash, a
+  reboot, or a recycled pid is swept and taken over; the process that loses
+  starts cold and `/vibe` names the owning pid. Concurrent claims are safe by
+  construction rather than by timing: no process removes another live claim, so
+  racers at one stale claim all back off instead of two winning (the previous
+  shared-file takeover could hand one conversation to two processes; with a 5 ms
+  preemption between deciding a claim was stale and deleting it, a race of six
+  processes double-claimed in 15 of 15 rounds). The first claim in each process
+  also sweeps dead claims and the temp files a process killed mid-publish
+  leaves, so the directory does not accumulate files. The claim root follows the
+  home directory rather than `$TMPDIR`, so a container with a private temp
+  directory and an ordinary terminal share one namespace instead of each
+  claiming the same conversation. A sweep only removes a directory it emptied
+  itself, and a publish whose directory vanished underneath it is retried
+  instead of reporting the conversation unclaimable; a claim file left behind
+  when the directory could not be read is removed. The fake
+  ACP agent now issues a unique id per session, like real Vibe, so offline test
+  files no longer share one conversation.
+- Fix: `/tree` navigation inside one Pi session no longer closes the warm
+  worker; the next turn compares the new transcript with its sync point and only
+  rebuilds when the branch actually diverged.
+- Fix: a forked Pi session no longer resumes its parent's Vibe session, and a
+  second Pi session can never adopt a Vibe session another one is already using,
+  so two branches cannot append to one persisted Vibe conversation. A branch
+  that was not forked still resumes, and `parsePersistedVibeSession` is now
+  covered field by field.
+- Fix: `npm run cache:report` now reads both Pi transcript layouts and exits
+  with an error when it finds none, instead of silently counting every
+  delegation session as a provider session. `--top 0` disables the list.
+
 ## [0.6.2] - 2026-12-16
 
 - Speed up repeated model discovery and streaming bursts. `discoverVibeModels`

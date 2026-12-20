@@ -155,6 +155,14 @@ export interface AcpSessionNewResult {
   configOptions?: AcpConfigOption[] | null;
 }
 
+export interface AcpSessionLoadResult {
+  modes?: {
+    currentModeId?: string;
+    availableModes?: AcpSessionMode[];
+  } | null;
+  configOptions?: AcpConfigOption[] | null;
+}
+
 /** What one permission option would grant, as Vibe describes it. */
 export interface AcpPermissionRequirement {
   scope?: string;

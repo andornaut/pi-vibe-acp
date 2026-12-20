@@ -3,13 +3,16 @@
  *
  *   npm run test:live:verify
  *
- * Spends four minimal Vibe turns, so it is not part of `npm test`:
+ * Spends six minimal Vibe turns, so it is not part of `npm test`:
  *
  *   1. a launch-profile change rebuilds instead of reusing the warm worker —
  *      two turns, the second with a different `VIBE_ACP_BIN`;
  *   2. a failure that happens after `session/prompt` was dispatched is final —
  *      the turn ends, nothing stays warm, and no second prompt reaches an agent;
- *   3. an idle reap puts back the `~/.vibe/config.toml` a turn really wrote.
+ *   3. an idle reap puts back the `~/.vibe/config.toml` a turn really wrote;
+ *   4. switching away from a config-changing Vibe model restores config.toml
+ *      and returning loads the persisted session with `session/load` and sends
+ *      only the delta.
  *
  * The first two lean on a measurement rather than the extension's own account of
  * itself: every agent is spawned through a small Node stdio proxy that records
@@ -116,11 +119,12 @@ function activeModel(path = CONFIG_PATH): string | undefined {
 
 interface ProxyRecord {
   tag: string;
-  kind: "spawn" | "child" | "prompt" | "exit";
+  kind: "spawn" | "child" | "prompt" | "load" | "exit";
   t: number;
   pid: number;
   childPid?: number;
   prompts?: number;
+  loads?: number;
   code?: number | null;
   signal?: string | null;
 }
@@ -130,6 +134,7 @@ interface AgentProxy {
   /** Pass as `VIBE_ACP_BIN`, so the extension spawns the proxy instead. */
   bin: string;
   prompts(): number;
+  loads(): number;
   spawns(): number;
   agentPid(): number | undefined;
   exit(): ProxyRecord | undefined;
@@ -160,22 +165,23 @@ record("child", { childPid: child.pid });
 
 let tail = "";
 let prompts = 0;
+let loads = 0;
 process.stdin.on("data", (chunk) => {
-  const scan = tail + chunk.toString("utf8");
-  let from = 0;
-  let found = 0;
+  tail += chunk.toString("utf8");
   for (;;) {
-    const at = scan.indexOf('"session/prompt"', from);
-    if (at === -1) break;
-    found += 1;
-    from = at + 1;
+    const offset = tail.indexOf("\\n");
+    if (offset === -1) break;
+    const line = tail.slice(0, offset);
+    tail = tail.slice(offset + 1);
+    if (line.includes('"method":"session/prompt"')) {
+      prompts += 1;
+      record("prompt", { prompts, count: 1 });
+    }
+    if (line.includes('"method":"session/load"')) {
+      loads += 1;
+      record("load", { loads });
+    }
   }
-  if (found > 0) {
-    prompts += found;
-    record("prompt", { prompts, count: found });
-  }
-  // A frame split across chunks must still be counted once, so keep a tail.
-  tail = scan.slice(-256);
   child.stdin.write(chunk);
 });
 process.stdin.on("end", () => child.stdin.end());
@@ -204,6 +210,7 @@ function makeProxy(dir: string, tag: string): AgentProxy {
     tag,
     bin,
     prompts: () => records().filter((entry) => entry.kind === "prompt").at(-1)?.prompts ?? 0,
+    loads: () => records().filter((entry) => entry.kind === "load").at(-1)?.loads ?? 0,
     spawns: () => records().filter((entry) => entry.kind === "spawn").length,
     agentPid: () => records().find((entry) => entry.kind === "child")?.childPid,
     exit: () => records().find((entry) => entry.kind === "exit"),
@@ -437,6 +444,84 @@ async function checkConfigRestoreOnReap(model: VibeModel): Promise<void> {
   }
 }
 
+/**
+ * 4. A config-restoring model switch remembers its session, and returning
+ *    restores it with `session/load` instead of replaying the transcript cold.
+ *
+ * The return turn runs a third model, so the close really has to put the
+ * persisted value back after a restored worker wrote another one.
+ */
+async function checkSessionLoadRestore(model: VibeModel, returnModel: VibeModel): Promise<void> {
+  console.log("== check 4: a config-restoring switch reloads with session/load ==");
+  const original = activeModel();
+  if (original === undefined) fail(4, `${CONFIG_PATH} has no active_model to compare against`);
+  if (model.id === original) fail(4, `model ${model.id} is already in the config, so the switch writes nothing`);
+
+  const dir = await scratch("pi-vibe-live-load-");
+  const proxy = makeProxy(dir, "load");
+  const pool = new VibeSessionPool({ idleReapMs: 0 });
+  const { provider, useEnv } = makeProvider(pool, dir);
+  await useEnv({ VIBE_ACP_BIN: proxy.bin });
+
+  try {
+    const first: Message[] = [userMessage("Reply with exactly: OK4A")];
+    const reply1 = lastMessage(
+      await collect(
+        provider.streamSimple!(model, transcript(first), {
+          signal: AbortSignal.timeout(TURN_TIMEOUT_MS),
+        }),
+      ),
+      4,
+    );
+    if (activeModel() !== model.id) fail(4, "turn 1 did not write the requested model");
+    const base = pool.getStatus(dir)?.cumulativeUsage;
+    if (!base) fail(4, "turn 1 left no cumulative usage to compare against");
+
+    await pool.suspendOnModelSwitch(dir);
+    if (activeModel() !== original) {
+      fail(4, `switching away did not restore config (${model.id} -> ${activeModel()})`);
+    }
+    if (pool.getStatus(dir)) fail(4, "switching away left a warm worker");
+
+    const second: Message[] = [...first, reply1, userMessage("Reply with exactly: OK4B")];
+    const reply2 = lastMessage(
+      await collect(
+        provider.streamSimple!(returnModel, transcript(second), {
+          signal: AbortSignal.timeout(TURN_TIMEOUT_MS),
+        }),
+      ),
+      4,
+    );
+    const decision = pool.getLastDecision(dir);
+    const status = pool.getStatus(dir);
+    const loads = proxy.loads();
+    const usage = status?.cumulativeUsage;
+    const totalInput = usage?.inputTokens ?? 0;
+    const totalCached = usage?.cachedReadTokens ?? 0;
+    const turnInput = totalInput - (base?.inputTokens ?? 0);
+    const turnCached = totalCached - (base?.cachedReadTokens ?? 0);
+    const share = turnInput > 0 ? ((turnCached / turnInput) * 100).toFixed(1) : "?";
+    console.log("turn 2:", JSON.stringify(textOf(reply2).trim()));
+    console.log(`  session ${status?.sessionId ?? "(none)"} | ${decision?.reason}: ${decision?.detail}`);
+    console.log(`  proxy session/load frames: ${loads}`);
+    console.log(
+      `  turn 2 alone: ${turnInput} in, ${turnCached} cached (${share}%); cumulative ${totalInput} in, ${totalCached} cached`,
+    );
+
+    if (decision?.reason !== "restored") fail(4, `decision was ${decision?.reason}, expected restored`);
+    if (decision.reused !== true) fail(4, "the restored turn was not marked reused");
+    if (loads < 1) fail(4, "the client never sent session/load");
+    // The counter `/vibe` shows must keep counting across the restore: if it
+    // restarted, the session's cumulative usage would drop back to turn 2 alone.
+    if (!(turnInput > 0)) {
+      fail(4, `the restored session reset its usage (cumulative ${totalInput} vs baseline ${base?.inputTokens})`);
+    }
+    console.log("check 4 ok");
+  } finally {
+    await pool.reset();
+  }
+}
+
 function pickModel(models: VibeModel[], wanted: string | undefined, fallback: VibeModel | undefined): VibeModel {
   if (wanted) {
     const found = models.find((candidate) => candidate.id === wanted);
@@ -473,6 +558,11 @@ try {
     models.find((model) => model.id !== activeModel()),
   );
   await checkConfigRestoreOnReap(altModel);
+  // A third model, so returning is not a no-op the agent could satisfy without
+  // writing the config file back.
+  const returnModel =
+    models.find((candidate) => candidate.id !== baseModel.id && candidate.id !== altModel.id) ?? baseModel;
+  await checkSessionLoadRestore(altModel, returnModel);
 } finally {
   for (const dir of scratchDirs) await rm(dir, { recursive: true, force: true });
 
@@ -492,4 +582,4 @@ try {
   }
 }
 
-console.log(`live verify ok: profile rebuild, no replay after dispatch, config restore (${AGENT_BIN})`);
+console.log(`live verify ok: profile rebuild, no replay after dispatch, config restore, session load restore (${AGENT_BIN})`);

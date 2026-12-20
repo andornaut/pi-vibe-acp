@@ -22,13 +22,15 @@ import {
 } from "../extensions/lib/provider-models.js";
 import {
   fingerprintMessages,
+  parsePersistedVibeSession,
   renderColdPrompt,
   renderDeltaPrompt,
   describeLaunch,
   VibeSessionPool,
 } from "../extensions/lib/provider-session.js";
 import { reconcileTurnUsage, subtractUsage } from "../extensions/lib/vibe.js";
-import { delay, FAKE_AGENT, waitFor } from "./helpers.js";
+import { sessionClaimFiles, sessionLockDir } from "../extensions/lib/session-lock.js";
+import { delay, claimOutside, FAKE_AGENT, holdClaimOutside, waitFor, type FakeReport } from "./helpers.js";
 
 function withTempDir(fn: (dir: string) => Promise<void> | void) {
   return async () => {
@@ -878,6 +880,628 @@ function spawnCount(path: string): number {
   }
 }
 
+/** The report of the one agent whose last prompt carried this text. */
+function reportFor(dir: string, prompt: string): FakeReport {
+  const reports = readdirSync(dir)
+    .filter((name) => name.startsWith("report-") && name.endsWith(".json"))
+    .map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")) as FakeReport);
+  // The last prompt, because a cold prompt restates the whole transcript: an
+  // earlier question's text also appears in later agents' prompts.
+  const matching = reports.filter((report) => (report.prompts.at(-1) ?? "").includes(prompt));
+  assert.equal(matching.length, 1, `${matching.length} agents were last prompted with ${JSON.stringify(prompt)}`);
+  return matching[0]!;
+}
+
+test("a suspended worker loads its persisted Vibe session and sends only the delta", withTempDir(async (dir) => {
+  const reportPath = join(dir, "report.json");
+  const spawnLog = join(dir, "spawns.log");
+  const pool = new VibeSessionPool();
+  const spec = {
+    cwd: dir,
+    model: "fake-two",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", reportPath, "--spawn-log", spawnLog],
+  };
+  const reply = (text: string): AssistantMessage => ({
+    role: "assistant",
+    content: [{ type: "text", text }],
+    timestamp: Date.now(),
+  }) as unknown as AssistantMessage;
+  try {
+    const firstInput = [systemMessage("Stay brief."), userMessage("First question")];
+    const first = await pool.runTurn({ ...spec, sessionId: "s1", messages: firstInput });
+    const answer = reply(first.text);
+    first.commitSync(answer);
+
+    // Changing model altered persisted config, so switch-away must close the
+    // worker to restore it; the completed session is remembered.
+    await pool.suspendOnModelSwitch(dir, "s1");
+    assert.equal(pool.getStatus(dir, "s1"), undefined);
+    assert.equal(readFileSync(spawnLog, "utf8").trim().split("\n").length, 1);
+
+    const second = await pool.runTurn({
+      ...spec,
+      sessionId: "s1",
+      messages: [...firstInput, answer, userMessage("Second question")],
+    });
+    assert.equal(second.reusedSession, true);
+    assert.equal(pool.getLastDecision(dir, "s1")?.reason, "restored");
+    assert.equal(readFileSync(spawnLog, "utf8").trim().split("\n").length, 2);
+    assert.equal(second.usageDelta?.inputTokens, 100, "the loaded session's cumulative baseline was not kept");
+    assert.equal(pool.getStatus(dir, "s1")?.cumulativeUsage?.inputTokens, 200);
+    const live = pool.getStatus(dir, "s1")?.sessionId;
+
+    await pool.reset();
+    const report = JSON.parse(readFileSync(reportPath, "utf8"));
+    assert.deepEqual(report.loadSession, { cwd: dir, sessionId: live, mcpServers: [] });
+    // The restore also reads the persisted config through one unprompted
+    // session/new probe, so the cold session for this conversation is the one
+    // that matters: the transcript must not have been sent into it.
+    assert.equal(report.prompts.length, 1, "the restored turn replayed the transcript into a fresh session");
+    assert.deepEqual(report.prompts, ["Second question"], "the restored turn replayed the transcript");
+    // The probe exists to read one value, so it is closed rather than left in
+    // the agent's session history as an empty conversation.
+    assert.equal(report.newSessionIds.length, 1, "the restore opened no separate settings probe");
+    assert.notEqual(report.newSessionIds[0], live, "the probe reused the restored conversation");
+    assert.ok(
+      report.closedSessionIds.includes(report.newSessionIds[0]!),
+      "the settings probe was left open in the agent",
+    );
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("a restored worker puts back the persisted model, not the one the session stored", withTempDir(async (dir) => {
+  const reportPath = join(dir, "report.json");
+  const pool = new VibeSessionPool();
+  const spec = {
+    cwd: dir,
+    // fake-two differs from the persisted value, so the first turn really
+    // writes config and switching away therefore has to close the worker.
+    model: "fake-two",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "load-stale-model", "--report", reportPath],
+  };
+  const answerTo = (text: string): AssistantMessage => ({
+    role: "assistant",
+    content: [{ type: "text", text }],
+    timestamp: Date.now(),
+  }) as unknown as AssistantMessage;
+  try {
+    const firstInput = [systemMessage("Stay brief."), userMessage("First question")];
+    const first = await pool.runTurn({ ...spec, sessionId: "s1", messages: firstInput });
+    const answer = answerTo(first.text);
+    first.commitSync(answer);
+    await pool.suspendOnModelSwitch(dir, "s1");
+
+    // Returning under the persisted model: the loaded session reports fake-two,
+    // the config it is restored against holds fake-one.
+    const second = await pool.runTurn({
+      ...spec,
+      model: "fake-one",
+      sessionId: "s1",
+      messages: [...firstInput, answer, userMessage("Second question")],
+    });
+    assert.equal(second.reusedSession, true);
+    assert.equal(pool.getLastDecision(dir, "s1")?.reason, "restored");
+
+    await pool.reset();
+    const writes = (JSON.parse(readFileSync(reportPath, "utf8")) as {
+      configOptions: Array<{ configId: string; value: string }>;
+    }).configOptions;
+    assert.ok(
+      writes.some((write) => write.configId === "model" && write.value === "fake-one"),
+      "the restored turn never applied the model Pi asked for",
+    );
+    assert.equal(
+      writes.filter((write) => write.configId === "model" && write.value === "fake-two").length,
+      0,
+      "the close wrote the loaded session's stored model back into the persisted config",
+    );
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("a second Pi session never adopts a Vibe session another key is using", withTempDir(async (dir) => {
+  // Two Pi sessions appending to one persisted Vibe conversation would interleave
+  // their transcripts, so only the key that already owns it may resume it.
+  const pool = new VibeSessionPool();
+  const spec = {
+    cwd: dir,
+    model: "fake-two",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", join(dir, "report-{pid}.json")],
+  };
+  const records: unknown[] = [];
+  const capturing = new VibeSessionPool({ onPersist: (record) => records.push(record) });
+  const answerTo = (text: string): AssistantMessage => ({
+    role: "assistant",
+    content: [{ type: "text", text }],
+    timestamp: Date.now(),
+  }) as unknown as AssistantMessage;
+  const firstInput = [systemMessage("Stay brief."), userMessage("First question")];
+  try {
+    const first = await capturing.runTurn({ ...spec, sessionId: "a", messages: firstInput });
+    const reply = answerTo(first.text);
+    first.commitSync(reply);
+    await capturing.reset();
+    const persisted = parsePersistedVibeSession(records[0]);
+    assert.ok(persisted, "the first turn persisted no resumable session");
+
+    // Key "a" resumes that conversation, so it is the key holding it. Offering
+    // the same Vibe session to key "b" must be refused.
+    pool.adoptPersisted(dir, "a", persisted);
+    await pool.runTurn({
+      ...spec,
+      sessionId: "a",
+      messages: [...firstInput, reply, userMessage("Second question")],
+    });
+    assert.equal(pool.getLastDecision(dir, "a")?.reason, "restored");
+
+    pool.adoptPersisted(dir, "b", persisted);
+    await pool.runTurn({
+      ...spec,
+      sessionId: "b",
+      messages: [...firstInput, reply, userMessage("Third question")],
+    });
+    assert.notEqual(pool.getLastDecision(dir, "b")?.reason, "restored");
+    await pool.reset();
+    // An agent writes its report as it exits, so read them after the close.
+    assert.equal(
+      reportFor(dir, "Third question").loadSession,
+      null,
+      "key b loaded a Vibe session key a holds",
+    );
+    assert.equal(reportFor(dir, "Second question").loadSession?.sessionId, persisted.sessionId);
+  } finally {
+    await capturing.reset();
+    await pool.reset();
+  }
+}));
+
+test("a Vibe session another Pi process holds is not restored here", withTempDir(async (dir) => {
+  // Two Pi processes can share one session file, and each would load the same
+  // persisted Vibe conversation. Only the process that holds its claim may
+  // resume it; the other has to start cold and say why.
+  // One launch profile for every turn, so a snapshot survives on its own merits
+  // rather than on a matching args list. `{pid}` keeps a report per agent.
+  const spec = {
+    cwd: dir,
+    model: "fake-two",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", join(dir, "report-{pid}.json")],
+  };
+  const answerTo = (text: string): AssistantMessage => ({
+    role: "assistant",
+    content: [{ type: "text", text }],
+    timestamp: Date.now(),
+  }) as unknown as AssistantMessage;
+  const firstInput = [systemMessage("Stay brief."), userMessage("First question")];
+  const records: unknown[] = [];
+  const seed = new VibeSessionPool({ onPersist: (record) => records.push(record) });
+  const blocked = new VibeSessionPool();
+  const resumed = new VibeSessionPool();
+  let holder: Awaited<ReturnType<typeof holdClaimOutside>> | undefined;
+  try {
+    const first = await seed.runTurn({ ...spec, sessionId: "s1", messages: firstInput });
+    const reply = answerTo(first.text);
+    first.commitSync(reply);
+    const persisted = parsePersistedVibeSession(records[0]);
+    assert.ok(persisted, "the seed turn persisted no resumable session");
+    await seed.reset();
+
+    holder = await holdClaimOutside(persisted.sessionId);
+    blocked.adoptPersisted(dir, "s1", persisted);
+    const blockedTurn = await blocked.runTurn({
+      ...spec,
+      sessionId: "s1",
+      messages: [...firstInput, reply, userMessage("Second question")],
+    });
+    const blockedDecision = blocked.getLastDecision(dir, "s1");
+    assert.notEqual(blockedDecision?.reason, "restored", "a foreign claim was ignored");
+    assert.match(
+      String(blockedDecision?.detail),
+      new RegExp(`another live Pi process \\(pid ${holder.pid}\\)`),
+      "the cold start did not name the process holding the session",
+    );
+    assert.equal(blockedTurn.reusedSession, false, "the blocked turn reused something");
+    await blocked.reset();
+    const blockedReport = reportFor(dir, "Second question");
+    assert.equal(blockedReport.loadSession, null, "a foreign session was loaded anyway");
+
+    await holder.stop();
+    holder = undefined;
+
+    // With the other process gone its claim is stale, so this one may resume.
+    resumed.adoptPersisted(dir, "s1", persisted);
+    const resumedTurn = await resumed.runTurn({
+      ...spec,
+      sessionId: "s1",
+      messages: [...firstInput, reply, userMessage("Third question")],
+    });
+    assert.equal(resumedTurn.reusedSession, true);
+    assert.equal(resumed.getLastDecision(dir, "s1")?.reason, "restored");
+
+    // The claim follows the holder: gone once nothing here holds the session.
+    assert.ok(
+      sessionClaimFiles(persisted.sessionId).length > 0,
+      "the resumed conversation was not claimed",
+    );
+    await resumed.reset();
+    assert.equal(
+      sessionClaimFiles(persisted.sessionId).length,
+      0,
+      "reset left the claim behind",
+    );
+    // An agent writes its report as it exits, so read it after the close.
+    assert.equal(reportFor(dir, "Third question").loadSession?.sessionId, persisted.sessionId);
+  } finally {
+    await holder?.stop();
+    await seed.reset();
+    await blocked.reset();
+    await resumed.reset();
+  }
+}));
+
+test("a conversation this process runs is claimed for it, and freed on close", withTempDir(async (dir) => {
+  // The claim has to exist for a conversation that was never resumed, or a
+  // second Pi reading its persisted entry later would load and append to it.
+  const pool = new VibeSessionPool();
+  const spec = {
+    cwd: dir,
+    model: "fake-two",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", join(dir, "report.json")],
+  };
+  const messages = [systemMessage("Stay brief."), userMessage("First question")];
+  let live: string | undefined;
+  try {
+    const first = await pool.runTurn({ ...spec, sessionId: "s1", messages });
+    live = pool.getStatus(dir, "s1")?.sessionId;
+    assert.ok(live, "the turn left no warm session to claim");
+
+    const seen = await claimOutside(live);
+    assert.equal(seen.ok, false, "another process could claim a conversation this one is running");
+    assert.equal(seen.reason, "held");
+    assert.equal(seen.owner?.pid, process.pid, "the claim names the wrong owner");
+
+    // A suspended conversation stays claimed: returning may resume it.
+    const reply = {
+      role: "assistant",
+      content: [{ type: "text", text: first.text }],
+      timestamp: Date.now(),
+    } as unknown as AssistantMessage;
+    first.commitSync(reply);
+    await pool.suspendOnModelSwitch(dir, "s1");
+    assert.equal(pool.getStatus(dir, "s1"), undefined);
+    assert.ok(sessionClaimFiles(live).length > 0, "the suspended conversation lost its claim");
+    assert.equal((await claimOutside(live)).ok, false, "a suspended conversation was claimable");
+
+    await pool.reset();
+    assert.equal(sessionClaimFiles(live).length, 0, "reset left the claim behind");
+    // The probing process claims and exits, leaving a lock this test removes.
+    assert.ok((await claimOutside(live)).ok, "a closed conversation stayed claimed");
+  } finally {
+    await pool.reset();
+    if (live) rmSync(sessionLockDir(live), { recursive: true, force: true });
+  }
+}));
+
+test("a completed restore never replaces a worker that is already live", withTempDir(async (dir) => {
+  // Two workers for one key would leak the replaced agent process and its
+  // settings claim, so a snapshot must never be loaded over a live worker.
+  const reportPath = join(dir, "report.json");
+  const spawnLog = join(dir, "spawns.log");
+  // Same launch profile for every worker: the snapshot only survives when its
+  // launch key still matches, which is what makes this a real restore attempt.
+  const spec = {
+    cwd: dir,
+    model: "fake-two",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", reportPath, "--spawn-log", spawnLog],
+  };
+  const answerTo = (text: string): AssistantMessage => ({
+    role: "assistant",
+    content: [{ type: "text", text }],
+    timestamp: Date.now(),
+  }) as unknown as AssistantMessage;
+  const firstInput = [systemMessage("Stay brief."), userMessage("First question")];
+  const records: unknown[] = [];
+  const seed = new VibeSessionPool({ onPersist: (record) => records.push(record) });
+  const pool = new VibeSessionPool();
+  try {
+    const first = await seed.runTurn({ ...spec, sessionId: "s1", messages: firstInput });
+    const reply = answerTo(first.text);
+    first.commitSync(reply);
+    await seed.reset();
+    const persisted = parsePersistedVibeSession(records[0]);
+    assert.ok(persisted, "the seed turn persisted no resumable session");
+    const spawned = spawnCount(spawnLog);
+    assert.equal(spawned, 1, "the seed turn did not open exactly one worker");
+
+    await pool.prewarm({ ...spec, sessionId: "s1", messages: [] });
+    assert.equal(spawnCount(spawnLog), spawned + 1, "prewarm did not open a worker");
+    const live = pool.getStatus(dir, "s1")?.sessionId;
+    pool.adoptPersisted(dir, "s1", persisted);
+
+    await pool.runTurn({
+      ...spec,
+      sessionId: "s1",
+      messages: [...firstInput, reply, userMessage("Second question")],
+    });
+    assert.equal(pool.getLastDecision(dir, "s1")?.reason, "adopted");
+    assert.equal(pool.getStatus(dir, "s1")?.sessionId, live, "the turn replaced the live worker");
+    assert.equal(
+      spawnCount(spawnLog),
+      spawned + 1,
+      "the turn opened a second worker beside the live one",
+    );
+  } finally {
+    await seed.reset();
+    await pool.reset();
+  }
+}));
+
+test("a failed session load falls back to a cold session instead of failing the turn", withTempDir(async (dir) => {
+  const reportPath = join(dir, "report.json");
+  const pool = new VibeSessionPool();
+  const spec = {
+    cwd: dir,
+    model: "fake-two",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "load-fails", "--report", reportPath],
+  };
+  try {
+    const firstInput = [systemMessage("Stay brief."), userMessage("First question")];
+    const first = await pool.runTurn({ ...spec, sessionId: "s1", messages: firstInput });
+    const answer = {
+      role: "assistant",
+      content: [{ type: "text", text: first.text }],
+      timestamp: Date.now(),
+    } as unknown as AssistantMessage;
+    first.commitSync(answer);
+    await pool.suspendOnModelSwitch(dir, "s1");
+
+    const second = await pool.runTurn({
+      ...spec,
+      sessionId: "s1",
+      messages: [...firstInput, answer, userMessage("Second question")],
+    });
+    // Load failed (-32000), so the turn rebuilt cold with the full transcript.
+    assert.equal(second.reusedSession, false);
+    assert.equal(pool.getLastDecision(dir, "s1")?.reason, "cold-start");
+    await pool.reset();
+    assert.equal(existsSync(`${reportPath}.load-attempted`), true, "the failed load was never attempted");
+    const report = JSON.parse(readFileSync(reportPath, "utf8"));
+    assert.match(report.prompts[0], /First question/);
+    assert.match(report.prompts[0], /Second question/);
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("a suspended session is not loaded after its transcript diverges", withTempDir(async (dir) => {
+  const reportPath = join(dir, "report.json");
+  const pool = new VibeSessionPool();
+  const spec = {
+    cwd: dir,
+    model: "fake-two",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", reportPath],
+  };
+  try {
+    const firstInput = [systemMessage("Stay brief."), userMessage("First question")];
+    const first = await pool.runTurn({ ...spec, sessionId: "s1", messages: firstInput });
+    const answer = {
+      role: "assistant",
+      content: [{ type: "text", text: first.text }],
+      timestamp: Date.now(),
+    } as unknown as AssistantMessage;
+    first.commitSync(answer);
+    await pool.suspendOnModelSwitch(dir, "s1");
+
+    const second = await pool.runTurn({
+      ...spec,
+      sessionId: "s1",
+      messages: [systemMessage("Stay brief."), userMessage("Edited first question"), answer, userMessage("Second")],
+    });
+    assert.equal(second.reusedSession, false);
+    await pool.reset();
+    const report = JSON.parse(readFileSync(reportPath, "utf8"));
+    assert.equal(report.loadSession, null);
+    assert.match(report.prompts[0], /Edited first question/);
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("prewarm restores a suspended session instead of opening a cold worker", withTempDir(async (dir) => {
+  const reportPath = join(dir, "report.json");
+  const spawnLog = join(dir, "spawns.log");
+  const pool = new VibeSessionPool();
+  const spec = {
+    cwd: dir,
+    model: "fake-two",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", reportPath, "--spawn-log", spawnLog],
+  };
+  try {
+    const firstInput = [systemMessage("Stay brief."), userMessage("First question")];
+    const first = await pool.runTurn({ ...spec, sessionId: "s1", messages: firstInput });
+    const answer = {
+      role: "assistant",
+      content: [{ type: "text", text: first.text }],
+      timestamp: Date.now(),
+    } as unknown as AssistantMessage;
+    first.commitSync(answer);
+    await pool.suspendOnModelSwitch(dir, "s1");
+
+    await pool.prewarm({ ...spec, sessionId: "s1", messages: [] });
+    assert.ok(pool.getStatus(dir, "s1"), "prewarm did not open a restored worker");
+    assert.equal(readFileSync(spawnLog, "utf8").trim().split("\n").length, 2);
+
+    const second = await pool.runTurn({
+      ...spec,
+      sessionId: "s1",
+      messages: [...firstInput, answer, userMessage("Second question")],
+    });
+    assert.equal(second.reusedSession, true);
+    assert.equal(pool.getLastDecision(dir, "s1")?.reason, "reused");
+    await pool.reset();
+    const report = JSON.parse(readFileSync(reportPath, "utf8"));
+    assert.ok(report.loadSession, "prewarm opened a cold worker instead of loading the persisted session");
+    assert.deepEqual(report.prompts, ["Second question"]);
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("a persisted session record is rejected unless every field validates", () => {
+  const hex = (fill: string) => fill.repeat(64);
+  const valid = () => ({
+    version: 1,
+    sessionId: "3f8a1c2e-9b40-4c11-8c77-5f1a2b3c4d5e",
+    cwd: "/home/someone/project",
+    bridgeKey: "write,terminal",
+    launchKey: hex("a"),
+    sync: {
+      systemPromptFingerprint: hex("b"),
+      syncedInputCount: 3,
+      syncedInputFingerprint: hex("c"),
+      syncedAssistantFingerprint: hex("d"),
+    },
+  });
+  const accepted = parsePersistedVibeSession(valid());
+  assert.ok(accepted, "the reference record did not validate");
+  assert.equal(accepted.bridgeKey, "write,terminal");
+
+  const rejections: Array<[string, (record: ReturnType<typeof valid>) => unknown]> = [
+    ["a non-object", () => undefined],
+    ["a cleared tombstone", () => ({ version: 1, cleared: true })],
+    ["another version", (record) => ({ ...record, version: 2 })],
+    ["a session id with a path separator", (record) => ({ ...record, sessionId: "a/b" })],
+    ["an over-long session id", (record) => ({ ...record, sessionId: "a".repeat(129) })],
+    ["an empty cwd", (record) => ({ ...record, cwd: "" })],
+    ["an over-long cwd", (record) => ({ ...record, cwd: "/".repeat(4097) })],
+    ["a numeric bridge key", (record) => ({ ...record, bridgeKey: 7 })],
+    ["an over-long bridge key", (record) => ({ ...record, bridgeKey: "a".repeat(257) })],
+    ["a non-hex launch key", (record) => ({ ...record, launchKey: "z".repeat(64) })],
+    ["a short launch key", (record) => ({ ...record, launchKey: "a".repeat(63) })],
+    ["no sync", (record) => ({ ...record, sync: undefined })],
+    ["a non-object sync", (record) => ({ ...record, sync: "sync" })],
+    ["a non-hex system fingerprint", (record) => ({ ...record, sync: { ...record.sync, systemPromptFingerprint: "B".repeat(64) } })],
+    ["a missing input fingerprint", (record) => ({ ...record, sync: { ...record.sync, syncedInputFingerprint: undefined } })],
+    ["a missing assistant fingerprint", (record) => ({ ...record, sync: { ...record.sync, syncedAssistantFingerprint: undefined } })],
+    ["a fractional input count", (record) => ({ ...record, sync: { ...record.sync, syncedInputCount: 1.5 } })],
+    ["a negative input count", (record) => ({ ...record, sync: { ...record.sync, syncedInputCount: -1 } })],
+    ["a string input count", (record) => ({ ...record, sync: { ...record.sync, syncedInputCount: "3" } })],
+  ];
+  for (const [label, mutate] of rejections) {
+    assert.equal(parsePersistedVibeSession(mutate(valid())), undefined, `accepted ${label}`);
+  }
+  // A zero count is legal: a completed turn can consist of the system prompt only.
+  assert.ok(parsePersistedVibeSession({ ...valid(), sync: { ...valid().sync, syncedInputCount: 0 } }));
+});
+
+test("completed sync points persist without prompt text and restore in a new pool", withTempDir(async (dir) => {
+  const reportPath = join(dir, "report.json");
+  const spec = {
+    cwd: dir,
+    model: "fake-two",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", reportPath],
+  };
+  const records: unknown[] = [];
+  const firstPool = new VibeSessionPool({ onPersist: (record) => records.push(record) });
+  const secondPool = new VibeSessionPool();
+  const firstInput = [systemMessage("TOP SECRET SYSTEM PROMPT"), userMessage("First question")];
+  const answer = (text: string): AssistantMessage => ({
+    role: "assistant",
+    content: [{ type: "text", text }],
+    timestamp: Date.now(),
+  }) as unknown as AssistantMessage;
+  try {
+    const first = await firstPool.runTurn({
+      ...spec,
+      sessionId: "s1",
+      messages: firstInput,
+      systemPrompt: "TOP SECRET SYSTEM PROMPT",
+    });
+    const reply = answer(first.text);
+    first.commitSync(reply);
+    assert.equal(records.length, 1);
+    assert.doesNotMatch(JSON.stringify(records[0]), /TOP SECRET/);
+    assert.doesNotMatch(JSON.stringify(records[0]), /First question/);
+    const persisted = parsePersistedVibeSession(records[0]);
+    assert.ok(persisted, "the emitted record did not validate");
+    assert.equal(persisted.sessionId, firstPool.getStatus(dir, "s1")?.sessionId);
+    assert.equal(persisted.cwd, dir);
+    assert.equal(parsePersistedVibeSession({ version: 1, sessionId: "x" }), undefined);
+    await firstPool.reset();
+
+    secondPool.adoptPersisted(dir, "s1", persisted);
+    const second = await secondPool.runTurn({
+      ...spec,
+      sessionId: "s1",
+      messages: [...firstInput, reply, userMessage("Second question")],
+      systemPrompt: "TOP SECRET SYSTEM PROMPT",
+    });
+    assert.equal(second.reusedSession, true);
+    assert.equal(secondPool.getLastDecision(dir, "s1")?.reason, "restored");
+    await secondPool.reset();
+    const report = JSON.parse(readFileSync(reportPath, "utf8"));
+    assert.deepEqual(report.loadSession, { cwd: dir, sessionId: persisted.sessionId, mcpServers: [] });
+    assert.deepEqual(report.prompts, ["Second question"]);
+  } finally {
+    await firstPool.reset();
+    await secondPool.reset();
+  }
+}));
+
+test("a warm session that changed no persisted setting survives a model switch, one that did does not", withTempDir(async (dir) => {
+  const spawnLog = join(dir, "spawns.log");
+  const pool = new VibeSessionPool();
+  const spec = {
+    cwd: dir,
+    model: "fake-one",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--spawn-log", spawnLog],
+  };
+  try {
+    // Selecting the model already persisted in Vibe (fake-one is the fake
+    // agent's current option) writes nothing, so retaining the worker cannot
+    // leave ~/.vibe/config.toml changed.
+    await pool.runTurn({ ...spec, sessionId: "s1", messages: [userMessage("First")] });
+    assert.equal(pool.canRetainOnModelSwitch(dir, "s1"), true);
+
+    // Selecting a different model does mutate the persisted config; the worker
+    // must close on switch-away so its close restores the original value.
+    const changed = await pool.runTurn({ ...spec, model: "fake-two", sessionId: "s2", messages: [userMessage("Second")] });
+    assert.ok(changed.sessionId);
+    assert.equal(pool.canRetainOnModelSwitch(dir, "s2"), false);
+
+    // With another live worker in the workspace, the close is serialized through
+    // the shared baseline and must not be deferred.
+    assert.equal(pool.getStatus(dir, "s1") !== undefined, true);
+    assert.equal(pool.canRetainOnModelSwitch(dir, "s1"), false);
+  } finally {
+    await pool.reset();
+  }
+}));
+
 test("warm sessions are keyed by Pi session in the same workspace", withTempDir(async (dir) => {
   const spawnLog = join(dir, "spawns.log");
   const pool = new VibeSessionPool();
@@ -1664,6 +2288,44 @@ test("an idle warm session is reaped and restores the persisted model", withTemp
   }
 }));
 
+test("an idle-reaped completed session resumes through session/load on the next turn", withTempDir(async (dir) => {
+  const reportPath = join(dir, "report.json");
+  const pool = new VibeSessionPool({ idleReapMs: 120 });
+  const spec = {
+    cwd: dir,
+    model: "fake-two",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", reportPath],
+  };
+  try {
+    const firstInput = [systemMessage("Stay brief."), userMessage("First question")];
+    const first = await pool.runTurn({ ...spec, sessionId: "s1", messages: firstInput });
+    const answer = {
+      role: "assistant",
+      content: [{ type: "text", text: first.text }],
+      timestamp: Date.now(),
+    } as unknown as AssistantMessage;
+    first.commitSync(answer);
+    await waitFor(() => pool.getStatus(dir, "s1") === undefined, "the idle worker to be reaped");
+    assert.equal(pool.getLastDecision(dir, "s1")?.reason, "idle-expiry");
+
+    const second = await pool.runTurn({
+      ...spec,
+      sessionId: "s1",
+      messages: [...firstInput, answer, userMessage("Second question")],
+    });
+    assert.equal(second.reusedSession, true);
+    assert.equal(pool.getLastDecision(dir, "s1")?.reason, "restored");
+    await pool.reset();
+    const report = JSON.parse(readFileSync(reportPath, "utf8"));
+    assert.ok(report.loadSession, "the idle-reaped session was not loaded");
+    assert.deepEqual(report.prompts, ["Second question"]);
+  } finally {
+    await pool.reset();
+  }
+}));
+
 test("a worker with a turn in flight is not reaped, and is reaped once it is idle", withTempDir(async (dir) => {
   const pool = new VibeSessionPool({ idleReapMs: 80 });
   try {
@@ -1865,5 +2527,229 @@ test("an approval dialog is not judged by the prompt's inactivity deadline", wit
     assert.equal(result.cancelled, false);
   } finally {
     await pool.reset();
+  }
+}));
+
+test("a branch rewound behind the Vibe session starts cold instead of loading it", withTempDir(async (dir) => {
+  // Vibe cannot rewind: the conversation already contains the turns the branch
+  // discarded, so loading it would answer with context Pi no longer has.
+  const reportPath = join(dir, "report.json");
+  const records: unknown[] = [];
+  const pool = new VibeSessionPool({ onPersist: (record) => records.push(record) });
+  const spec = {
+    cwd: dir,
+    model: "fake-two",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", reportPath],
+  };
+  const answerTo = (text: string): AssistantMessage => ({
+    role: "assistant",
+    content: [{ type: "text", text }],
+    timestamp: Date.now(),
+  }) as unknown as AssistantMessage;
+  const firstInput = [systemMessage("Stay brief."), userMessage("First question")];
+  try {
+    const first = await pool.runTurn({ ...spec, sessionId: "s1", messages: firstInput });
+    const answer = answerTo(first.text);
+    first.commitSync(answer);
+    const second = await pool.runTurn({
+      ...spec,
+      sessionId: "s1",
+      messages: [...firstInput, answer, userMessage("Second question")],
+    });
+    second.commitSync(answerTo(second.text));
+    const older = parsePersistedVibeSession(records[0]);
+    const newer = parsePersistedVibeSession(records[1]);
+    assert.ok(older && newer, "two completed turns persisted fewer than two records");
+    assert.ok(
+      newer.sync.syncedInputCount > older.sync.syncedInputCount,
+      "the later turn did not reach a later sync point",
+    );
+
+    await pool.reset();
+    // The pool knows the later point, then is offered the earlier one: the branch
+    // the user rewound to is behind the conversation, so it must not resume it.
+    pool.adoptPersisted(dir, "s1", newer);
+    pool.adoptPersisted(dir, "s1", older);
+    const third = await pool.runTurn({
+      ...spec,
+      sessionId: "s1",
+      messages: [...firstInput, answer, userMessage("Second question, retried")],
+    });
+    assert.equal(third.reusedSession, false, "the rewound branch reused a conversation");
+    assert.notEqual(pool.getLastDecision(dir, "s1")?.reason, "restored");
+    await pool.reset();
+    const report = JSON.parse(readFileSync(reportPath, "utf8")) as FakeReport;
+    assert.equal(report.loadSession, null, "the rewound branch loaded a conversation ahead of it");
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("prewarm drops a resume point it cannot restore and frees its claim", withTempDir(async (dir) => {
+  // A live worker holds the key, so the snapshot can never be consulted again;
+  // keeping it would freeze its process-wide claim on a conversation this
+  // process will never load.
+  const pool = new VibeSessionPool();
+  const spec = {
+    cwd: dir,
+    model: "fake-two",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", join(dir, "report.json")],
+  };
+  const firstInput = [systemMessage("Stay brief."), userMessage("First question")];
+  let live: string | undefined;
+  try {
+    const first = await pool.runTurn({ ...spec, sessionId: "s1", messages: firstInput });
+    live = pool.getStatus(dir, "s1")?.sessionId;
+    assert.ok(live, "the turn left no warm session");
+    first.commitSync({
+      role: "assistant",
+      content: [{ type: "text", text: first.text }],
+      timestamp: Date.now(),
+    } as unknown as AssistantMessage);
+    await pool.suspendOnModelSwitch(dir, "s1");
+    assert.ok(sessionClaimFiles(live).length > 0, "the suspended conversation lost its claim");
+
+    // A settled tool set the snapshot was not taken with: it can never match.
+    await pool.prewarm({
+      ...spec,
+      sessionId: "s1",
+      messages: [],
+      capabilities: { fs: { writeTextFile: true } },
+    });
+    assert.ok(pool.getStatus(dir, "s1"), "prewarm opened no worker");
+    assert.deepEqual(
+      sessionClaimFiles(live),
+      [],
+      "a resume point that can never be used kept its claim",
+    );
+    // Another process is free to resume what this one will never load.
+    const seen = await claimOutside(live);
+    assert.equal(seen.ok, true, "a dropped resume point still blocked another process");
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("an idle reap frees the claim of a conversation it cannot resume", withTempDir(async (dir) => {
+  // A worker reaped before any completed turn leaves no resume point, so nothing
+  // here can ever load that conversation again; its claim must not outlive it.
+  const pool = new VibeSessionPool({ idleReapMs: 120 });
+  const spec = {
+    cwd: dir,
+    model: "fake-two",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", join(dir, "report.json")],
+  };
+  try {
+    await pool.runTurn({
+      ...spec,
+      sessionId: "s1",
+      messages: [systemMessage("Stay brief."), userMessage("First question")],
+    });
+    const running = pool.getStatus(dir, "s1")?.sessionId;
+    assert.ok(running, "the turn left no warm session");
+    assert.ok(sessionClaimFiles(running).length > 0, "the running conversation was not claimed");
+
+    // The worker leaves the pool at once, but its claim is released after the
+    // agent has finished closing, so this waits for the release itself.
+    await waitFor(
+      () => sessionClaimFiles(running).length === 0,
+      "the reap to free the claim of a conversation with no completed turn",
+    );
+    assert.equal((await claimOutside(running)).ok, true, "a reaped conversation stayed claimed");
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("forgetting a resume point stops a prewarm from loading it", withTempDir(async (dir) => {
+  // The extension calls this when the branch sits behind the conversation, which
+  // is exactly when a prewarm would otherwise load the discarded turns before the
+  // next turn could refuse them.
+  const reportPath = join(dir, "report.json");
+  const records: unknown[] = [];
+  const pool = new VibeSessionPool({ onPersist: (record) => records.push(record) });
+  const spec = {
+    cwd: dir,
+    model: "fake-two",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", reportPath],
+  };
+  try {
+    const firstInput = [systemMessage("Stay brief."), userMessage("First question")];
+    const first = await pool.runTurn({ ...spec, sessionId: "s1", messages: firstInput });
+    first.commitSync({
+      role: "assistant",
+      content: [{ type: "text", text: first.text }],
+      timestamp: Date.now(),
+    } as unknown as AssistantMessage);
+    const persisted = parsePersistedVibeSession(records[0]);
+    assert.ok(persisted, "the turn persisted no resumable session");
+    await pool.reset();
+
+    pool.adoptPersisted(dir, "s1", persisted);
+    pool.forgetResumable(dir, "s1");
+    await pool.prewarm({ ...spec, sessionId: "s1", messages: [] });
+    assert.ok(pool.getStatus(dir, "s1"), "prewarm opened no worker");
+    await pool.reset();
+    const report = JSON.parse(readFileSync(reportPath, "utf8")) as FakeReport;
+    assert.equal(report.loadSession, null, "a forgotten resume point was loaded anyway");
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("a cold start names an owning process only while it is still running", withTempDir(async (dir) => {
+  // The refusal is remembered and quoted on a later turn, so a pid that has since
+  // exited must not be reported as a live owner.
+  const pool = new VibeSessionPool();
+  const spec = {
+    cwd: dir,
+    model: "fake-two",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", join(dir, "report.json")],
+  };
+  const id = `held-${process.pid}-${Date.now()}`;
+  const holder = await holdClaimOutside(id);
+  const persisted = {
+    version: 1 as const,
+    sessionId: id,
+    cwd: dir,
+    bridgeKey: "",
+    launchKey: "a".repeat(64),
+    sync: {
+      systemPromptFingerprint: "b".repeat(64),
+      syncedInputCount: 1,
+      syncedInputFingerprint: "c".repeat(64),
+      syncedAssistantFingerprint: "d".repeat(64),
+    },
+  };
+  try {
+    pool.adoptPersisted(dir, "s1", persisted);
+    await holder.stop();
+
+    await pool.runTurn({
+      ...spec,
+      sessionId: "s1",
+      messages: [systemMessage("Stay brief."), userMessage("First question")],
+    });
+    const detail = pool.getLastDecision(dir, "s1")?.detail ?? "";
+    assert.doesNotMatch(
+      detail,
+      /owned by another live Pi process/,
+      "the decision named an owner that had already exited",
+    );
+  } finally {
+    await pool.reset();
+    await holder.stop();
+    // The holder exits without releasing, so its claim outlives the test.
+    rmSync(sessionLockDir(id), { recursive: true, force: true });
   }
 }));

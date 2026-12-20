@@ -35,7 +35,14 @@ export function formatTokens(count: number): string {
 export function formatUsage(usage: AcpUsage | undefined): string | undefined {
   if (!usage || !usage.totalTokens) return undefined;
   const parts = [`${formatTokens(usage.inputTokens)} in`, `${formatTokens(usage.outputTokens)} out`];
-  if (usage.cachedReadTokens) parts.push(`${formatTokens(usage.cachedReadTokens)} cached`);
+  if (usage.cachedReadTokens) {
+    // One decimal, floored: rounding would report 100% for a 99.6% hit, and the
+    // hit rate is the number this display exists to show honestly.
+    const rate = usage.inputTokens > 0
+      ? ` (${(Math.floor(Math.min(1, usage.cachedReadTokens / usage.inputTokens) * 1000) / 10).toFixed(1)}%)`
+      : "";
+    parts.push(`${formatTokens(usage.cachedReadTokens)} cached${rate}`);
+  }
   return `${parts.join(" / ")} (${formatTokens(usage.totalTokens)} tokens)`;
 }
 
