@@ -26,9 +26,9 @@
   forgets the resume point, which also frees its claim.
 - Claim liveness is now judged per PID namespace and treats a zombie as gone; a
   claim whose namespace this process cannot inspect is kept rather than taken
-  over. An empty `XDG_CACHE_HOME` no longer produces a relative claim root, and a
-  sweep removes a directory emptied of a dead writer's temp files, not only one
-  emptied of claims.
+  over. An empty `VIBE_HOME` counts as unset, as it does for Vibe, and a sweep
+  removes a directory emptied of a dead writer's temp files, not only one emptied
+  of claims.
 - Usage summaries floor the cache percentage at one decimal: rounding reported a
   perfect hit at 99.6%.
 - Fix packaging: `scripts/` is in `files`, so `npm run cache:report` exists for
@@ -70,9 +70,9 @@
   keeps the slot and the snapshot waits for a later turn.
 - Claim a Vibe conversation per process: two Pi processes opened on one session
   file can no longer resume and append to the same Vibe session. Each claimant
-  publishes its own file under
-  `$XDG_CACHE_HOME/pi-vibe-acp/locks-<uid>/<hash>/` carrying its pid, boot id,
-  and process start time, and owns the conversation
+  publishes its own file under `$VIBE_HOME/.pi-vibe-acp/locks/<hash>/` (`~/.vibe`
+  when unset or empty) carrying its pid, boot id, process start time, PID
+  namespace, and machine id, and owns the conversation
   only when no other live claimant is present. A claim left by a crash, a
   reboot, or a recycled pid is swept and taken over; the process that loses
   starts cold and `/vibe` names the owning pid. Concurrent claims are safe by
@@ -82,10 +82,14 @@
   preemption between deciding a claim was stale and deleting it, a race of six
   processes double-claimed in 15 of 15 rounds). The first claim in each process
   also sweeps dead claims and the temp files a process killed mid-publish
-  leaves, so the directory does not accumulate files. The claim root follows the
-  home directory rather than `$TMPDIR`, so a container with a private temp
-  directory and an ordinary terminal share one namespace instead of each
-  claiming the same conversation. A sweep only removes a directory it emptied
+  leaves, so the directory does not accumulate files. The claim root lives inside
+  the Vibe home, which is what two processes able to load the same conversation
+  necessarily share: `$TMPDIR` and `$HOME`/`$XDG_CACHE_HOME` each split a
+  container from the terminal that points at the same Vibe home, and both would
+  then claim one conversation without meeting. A home shared over the network
+  makes another machine's claim visible, and it is kept rather than judged:
+  its pid and boot id say nothing here, so it refuses a resume instead of
+  granting a second writer. A sweep only removes a directory it emptied
   itself, and a publish whose directory vanished underneath it is retried
   instead of reporting the conversation unclaimable; a claim file left behind
   when the directory could not be read is removed. The fake

@@ -65,8 +65,10 @@ directories can be pointed elsewhere with `VIBE_HOME` and
   Pi's session, so a Pi restart resumes the persisted Vibe session when its
   launch profile still matches; `/vibe reset` clears that record. Only one Pi
   process holds that conversation at a time: the resume point is claimed on
-  disk per process, so a second Pi opened on the same session file starts cold
-  instead of appending to a transcript another process is writing. An
+  disk per process, inside the Vibe home so that a container and a terminal
+  pointing at the same home share one claim namespace; a second Pi opened on the
+  same session file starts cold instead of appending to a transcript another
+  process is writing. An
   idle-reaped completed worker reloads the same way on the next turn, preserving
   its native conversation; the 15-minute idle gap still outlives Mistral's
   ~4-5 minute cache, so that reload is not a cache hit. A prewarm restores a

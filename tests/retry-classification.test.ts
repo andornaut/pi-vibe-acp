@@ -17,6 +17,7 @@ import { modelFromDiscovery } from "../extensions/lib/provider-models.js";
 import { VibeSessionPool } from "../extensions/lib/provider-session.js";
 import { explainTurnError, VibeAcpError } from "../extensions/lib/vibe.js";
 import { FAKE_AGENT } from "./helpers.js";
+import "./vibe-home.js";
 
 /**
  * Pi's auto-retry never sees an error object, a status code, or a class: it

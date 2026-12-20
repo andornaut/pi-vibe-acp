@@ -14,6 +14,7 @@ import {
   sweepStaleSessionLocks,
 } from "../extensions/lib/session-lock.js";
 import { holdClaimOutside, leaveStaleClaimOutside, raceClaimOutside } from "./helpers.js";
+import { TEST_VIBE_HOME } from "./vibe-home.js";
 
 /** The module under test, for probes that need a fresh process environment. */
 const LOCK_MODULE = fileURLToPath(new URL("../extensions/lib/session-lock.ts", import.meta.url));
@@ -38,6 +39,18 @@ const NO_ZOMBIE_REASON = HAS_PERL && HAS_PROC ? false : ZOMBIE_REASON;
 /** This machine's boot id, so the recycled-pid case differs only in `start`. */
 function readBootIdForTest(): string {
   return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+}
+
+/**
+ * `/etc/machine-id` is what a claim records as its host. Without it there is no
+ * way to tell another machine's claim from a stale one here, so those cases skip.
+ */
+const HAS_MACHINE_ID = existsSync("/etc/machine-id");
+const MACHINE_REASON = "needs /etc/machine-id to tell another host's claim from a stale one";
+const NO_MACHINE_REASON = HAS_MACHINE_ID ? false : MACHINE_REASON;
+
+function machineIdForTest(): string {
+  return readFileSync("/etc/machine-id", "utf8").trim();
 }
 
 /** A Vibe session id nobody else in the suite can generate. */
@@ -250,6 +263,57 @@ function plantClaim(id: string, owner: Record<string, unknown>): string {
   return path;
 }
 
+/** Ask a fresh process where it would claim, under the environment given. */
+function probeLockDir(env: Record<string, string>): string {
+  const source = [
+    `import { sessionLockDir } from ${JSON.stringify(LOCK_MODULE)};`,
+    `process.stdout.write(sessionLockDir("path-probe") + "\\n");`,
+  ].join("\n");
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
+    env: { ...process.env, ...env },
+    encoding: "utf8",
+  });
+  assert.equal(child.status, 0, child.stderr);
+  return child.stdout.trim();
+}
+
+test("a claim from another machine is kept, not taken over", { skip: NO_MACHINE_REASON }, async () => {
+  // A home shared over the network can hold a claim from a host whose process
+  // table this one cannot inspect. Taking it over would grant a second writer,
+  // so the claim stands even though its pid is gone here.
+  const id = freshId();
+  const deadPid = await leaveStaleClaimOutside(id);
+  try {
+    const path = plantClaim(id, {
+      pid: deadPid,
+      start: "1",
+      boot: "another-boot",
+      machine: "another-machine",
+    });
+    const claim = claimSessionLock(id);
+    assert.equal(claim.ok, false, "a claim written on another machine was taken over");
+    assert.equal(claim.ok === false && claim.reason, "held");
+    assert.equal(claim.ok === false && claim.reason === "held" ? claim.owner.remote : undefined, true);
+    assert.equal(existsSync(path), true, "another machine's claim was removed");
+  } finally {
+    cleanup(id);
+  }
+});
+
+test("a claim names its machine, so another host can recognise it", { skip: NO_MACHINE_REASON }, () => {
+  const id = freshId();
+  try {
+    assert.equal(claimSessionLock(id).ok, true);
+    const file = sessionClaimFiles(id)[0];
+    assert.ok(file, "the claim was not written");
+    const record = JSON.parse(readFileSync(file, "utf8")) as { machine?: string };
+    assert.equal(record.machine, machineIdForTest());
+    releaseSessionLock(id);
+  } finally {
+    cleanup(id);
+  }
+});
+
 test("a claim from another pid namespace is kept, not swept", { skip: NO_PROC_REASON }, () => {
   // The pid names a process this one cannot inspect. Treating it as gone is the
   // double-writer outcome, so an unknowable owner keeps its claim.
@@ -313,24 +377,40 @@ test("a sweep removes a directory that held only a dead writer's temp file", asy
   }
 });
 
-test("an empty XDG_CACHE_HOME does not put claims in the working directory", () => {
-  // The XDG spec says an empty value means unset; a relative root would write
-  // claim files into whatever project the process was started in.
-  const source = [
-    `import { sessionLockDir } from ${JSON.stringify(LOCK_MODULE)};`,
-    `process.stdout.write(sessionLockDir("relative-check") + "\\n");`,
-  ].join("\n");
-  const child = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
-    env: { ...process.env, XDG_CACHE_HOME: "" },
-    encoding: "utf8",
-  });
-  assert.equal(child.status, 0, child.stderr);
-  const dir = child.stdout.trim();
+test("an empty VIBE_HOME counts as unset, as it does for Vibe", () => {
+  // Vibe's resolver takes an empty value as unset, so this must too: a relative
+  // root would put claims in the working directory and never meet the agent's.
+  const dir = probeLockDir({ VIBE_HOME: "" });
   assert.equal(isAbsolute(dir), true, `the claim root was relative: ${dir}`);
   assert.ok(
-    dir.startsWith(join(homedir(), ".cache", "pi-vibe-acp")),
-    `the claim root did not follow the home directory: ${dir}`,
+    dir.startsWith(join(homedir(), ".vibe")),
+    `an empty VIBE_HOME did not fall back to the home's .vibe: ${dir}`,
   );
+});
+
+test("a configured VIBE_HOME naming the default home is the same namespace", () => {
+  // Vibe expands `~` in an override; if this did not, an explicit `~/.vibe`
+  // would claim somewhere else than the default it names, and the two would
+  // never meet.
+  const unset = probeLockDir({ VIBE_HOME: "" });
+  assert.equal(probeLockDir({ VIBE_HOME: join(homedir(), ".vibe") }), unset);
+  assert.equal(probeLockDir({ VIBE_HOME: "~/.vibe" }), unset, "a ~/.vibe override expanded elsewhere");
+});
+
+test("claims follow the Vibe home, not the home directory", () => {
+  // Two processes with different `$HOME` but one `$VIBE_HOME` load the same
+  // sessions, so they must meet in the same claim namespace. Keying on the home
+  // directory would split them, and both would resume the same conversation.
+  const shared = join(TEST_VIBE_HOME, "..", `shared-${randomUUID()}`);
+  const here = probeLockDir({ HOME: "/nonexistent-home", VIBE_HOME: shared });
+  const other = probeLockDir({ HOME: "/another-home", VIBE_HOME: shared });
+  assert.equal(here, other, "one Vibe home claimed through two different claim roots");
+  assert.ok(here.startsWith(join(shared, ".pi-vibe-acp", "locks")), `unexpected root: ${here}`);
+
+  // Different Vibe homes hold different conversations, so they must not block
+  // each other.
+  const elsewhere = probeLockDir({ VIBE_HOME: join(shared, "other") });
+  assert.notEqual(here, elsewhere, "two Vibe homes shared one claim namespace");
 });
 
 /** A child whose only job is to exit and stay un-reaped, so its pid is a zombie. */

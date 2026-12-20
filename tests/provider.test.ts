@@ -31,6 +31,7 @@ import {
 import { reconcileTurnUsage, subtractUsage } from "../extensions/lib/vibe.js";
 import { sessionClaimFiles, sessionLockDir } from "../extensions/lib/session-lock.js";
 import { delay, claimOutside, FAKE_AGENT, holdClaimOutside, waitFor, type FakeReport } from "./helpers.js";
+import "./vibe-home.js";
 
 function withTempDir(fn: (dir: string) => Promise<void> | void) {
   return async () => {
@@ -2753,3 +2754,55 @@ test("a cold start names an owning process only while it is still running", with
     rmSync(sessionLockDir(id), { recursive: true, force: true });
   }
 }));
+
+test(
+  "a cold start names an owner on another machine without a pid",
+  { skip: existsSync("/etc/machine-id") ? false : "needs /etc/machine-id to recognise a remote claim" },
+  withTempDir(async (dir) => {
+    // A home shared over the network carries claims from hosts whose process
+    // tables this one cannot inspect: the pid means nothing here, so quoting one
+    // would send the user looking for a process that never existed locally.
+    const pool = new VibeSessionPool();
+    const spec = {
+      cwd: dir,
+      model: "fake-two",
+      permission: "deny" as const,
+      command: process.execPath,
+      args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", join(dir, "report.json")],
+    };
+    const id = `remote-${process.pid}-${Date.now()}`;
+    const claimDir = sessionLockDir(id);
+    mkdirSync(claimDir, { recursive: true });
+    writeFileSync(
+      join(claimDir, `999999-1-another.claim`),
+      JSON.stringify({ pid: 999999, boot: "another-boot", start: "1", machine: "another-machine" }),
+    );
+    const persisted = {
+      version: 1 as const,
+      sessionId: id,
+      cwd: dir,
+      bridgeKey: "",
+      launchKey: "a".repeat(64),
+      sync: {
+        systemPromptFingerprint: "b".repeat(64),
+        syncedInputCount: 1,
+        syncedInputFingerprint: "c".repeat(64),
+        syncedAssistantFingerprint: "d".repeat(64),
+      },
+    };
+    try {
+      pool.adoptPersisted(dir, "s1", persisted);
+      await pool.runTurn({
+        ...spec,
+        sessionId: "s1",
+        messages: [systemMessage("Stay brief."), userMessage("First question")],
+      });
+      const detail = pool.getLastDecision(dir, "s1")?.detail ?? "";
+      assert.match(detail, /on another machine/, `the refusal did not name the remote owner: ${detail}`);
+      assert.doesNotMatch(detail, /pid \d+/, `the refusal quoted a pid that is meaningless here: ${detail}`);
+    } finally {
+      await pool.reset();
+      rmSync(claimDir, { recursive: true, force: true });
+    }
+  }),
+);
