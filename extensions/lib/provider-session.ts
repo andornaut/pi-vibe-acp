@@ -18,7 +18,9 @@ import {
   type AcpPermissionOutcome,
   type AcpPermissionRequest,
   type AcpPromptResult,
+  type AcpSessionLoadResult,
   type AcpSessionMode,
+  type AcpSessionNewResult,
   type AcpSessionUpdate,
   type AcpUsage,
 } from "./protocol.js";
@@ -35,12 +37,80 @@ import {
 } from "./vibe.js";
 import { formatDuration } from "./render.js";
 import { debugLog } from "./debug.js";
+import { claimSessionLock, isLockOwnerAlive, releaseSessionLock } from "./session-lock.js";
 
 export interface ConversationSyncState {
-  systemPrompt: string;
+  /** SHA-256 of the system instructions sent, so persistence holds no prompt text. */
+  systemPromptFingerprint: string;
   syncedInputCount: number;
   syncedInputFingerprint: string;
   syncedAssistantFingerprint: string;
+}
+
+export interface PersistedVibeSession {
+  version: 1;
+  sessionId: string;
+  cwd: string;
+  sync: ConversationSyncState;
+  bridgeKey: string;
+  launchKey: string;
+}
+
+export type PersistedVibeSessionRecord =
+  | PersistedVibeSession
+  | { version: 1; cleared: true };
+
+/** Validate a custom entry from Pi before trusting it as a resume target. */
+export function parsePersistedVibeSession(data: unknown): PersistedVibeSession | undefined {
+  if (!data || typeof data !== "object") return undefined;
+  const value = data as Record<string, unknown>;
+  if (value.version !== 1) return undefined;
+  const sessionId = value.sessionId;
+  const cwd = value.cwd;
+  const bridgeKey = value.bridgeKey;
+  const launchKey = value.launchKey;
+  const sync = value.sync;
+  if (
+    typeof sessionId !== "string" ||
+    !/^[A-Za-z0-9._:-]{1,128}$/.test(sessionId) ||
+    typeof cwd !== "string" ||
+    cwd.length === 0 ||
+    cwd.length > 4096 ||
+    typeof bridgeKey !== "string" ||
+    bridgeKey.length > 256 ||
+    typeof launchKey !== "string" ||
+    !/^[0-9a-f]{64}$/.test(launchKey) ||
+    !sync ||
+    typeof sync !== "object"
+  ) {
+    return undefined;
+  }
+  const state = sync as Record<string, unknown>;
+  if (
+    typeof state.systemPromptFingerprint !== "string" ||
+    !/^[0-9a-f]{64}$/.test(state.systemPromptFingerprint) ||
+    typeof state.syncedInputFingerprint !== "string" ||
+    !/^[0-9a-f]{64}$/.test(state.syncedInputFingerprint) ||
+    typeof state.syncedAssistantFingerprint !== "string" ||
+    !/^[0-9a-f]{64}$/.test(state.syncedAssistantFingerprint) ||
+    !Number.isSafeInteger(state.syncedInputCount) ||
+    (state.syncedInputCount as number) < 0
+  ) {
+    return undefined;
+  }
+  return {
+    version: 1,
+    sessionId,
+    cwd,
+    sync: {
+      systemPromptFingerprint: state.systemPromptFingerprint,
+      syncedInputCount: state.syncedInputCount as number,
+      syncedInputFingerprint: state.syncedInputFingerprint,
+      syncedAssistantFingerprint: state.syncedAssistantFingerprint,
+    },
+    bridgeKey,
+    launchKey,
+  };
 }
 
 export interface VibeProviderTurnOptions {
@@ -92,6 +162,13 @@ export interface VibeProviderTurnResult {
   reusedSession: boolean;
   text: string;
   thinking: string;
+  /**
+   * This turn's share of Vibe's session-cumulative counters.
+   *
+   * Reported for diagnostics and tests only. Pi's meter deliberately does not
+   * take it: ACP reports combined occupancy across Vibe's own model and tool
+   * calls, so charging it to one Pi turn would overstate what Pi can see.
+   */
   usageDelta?: AcpUsage;
   /** Vibe's latest context occupancy for this turn, not model-call spend. */
   contextTokens?: number;
@@ -127,6 +204,8 @@ export interface WarmSessionInfo {
 export type SessionDecisionReason =
   /** Pi's tool results resumed a turn that was parked on a delegated action. */
   | "resumed"
+  /** A closed worker's persisted Vibe session was loaded again. */
+  | "restored"
   /** The transcript continued the warm conversation; only the delta was sent. */
   | "reused"
   /** Pi's system prompt changed; the new instructions rode along with the delta. */
@@ -255,6 +334,15 @@ interface WarmSession {
   resumePromptInactivity?: () => void;
 }
 
+/** A closed worker whose persisted Vibe session can be loaded again. */
+interface ResumableSession {
+  sessionId: string;
+  cwd: string;
+  sync: ConversationSyncState;
+  bridgeKey: string;
+  launchKey: string;
+}
+
 type SettledPrompt =
   | { ok: true; result: AcpPromptResult }
   | { ok: false; error: unknown };
@@ -325,6 +413,8 @@ export class VibeSessionPool {
    * the same Vibe configuration (including workers in other Pi processes).
    */
   private readonly sessions = new Map<string, WarmSession>();
+  /** Closed workers that can be resumed through `session/load` on return. */
+  private readonly resumable = new Map<string, ResumableSession>();
   /** Per-key turn chain: one ACP session cannot serve two prompts at once. */
   private readonly queues = new Map<string, Promise<unknown>>();
   /** Agents being opened ahead of a turn, so a request for the same key waits. */
@@ -345,11 +435,35 @@ export class VibeSessionPool {
   private readonly teardowns = new Map<string, Promise<void>>();
   /** Persisted settings baseline per workspace, shared by its live workers. */
   private readonly settings = new Map<string, WorkspaceSettings>();
+  /**
+   * Vibe session ids this process has claimed on disk.
+   *
+   * A claim is scoped to the process, not to one key: the same conversation must
+   * survive being parked as resumable and loaded again. It is dropped as soon as
+   * no key holds the id any more, so another Pi process can resume it then.
+   */
+  private readonly claimed = new Set<string>();
+  /**
+   * Owner pids of persisted sessions refused in this process, per key.
+   *
+   * Only used to explain the next decision: a turn that had to cold-start
+   * because another Pi process owns its Vibe session otherwise looks like an
+   * unexplained loss of continuity.
+   */
+  private readonly foreign = new Map<string, number>();
+  /** A resume point dropped because the claim could not be taken for an environmental reason. */
+  private readonly unclaimed = new Map<string, string>();
   /** How long a resident worker may sit idle before it is closed. 0 disables. */
   private readonly idleReapMs: number;
+  /** Durable hook for completed sync points; failures never break a turn. */
+  private readonly onPersist?: (record: PersistedVibeSessionRecord) => void;
 
-  constructor(options: { idleReapMs?: number } = {}) {
+  constructor(options: {
+    idleReapMs?: number;
+    onPersist?: (record: PersistedVibeSessionRecord) => void;
+  } = {}) {
     this.idleReapMs = options.idleReapMs ?? DEFAULT_IDLE_REAP_MS;
+    this.onPersist = options.onPersist;
   }
 
   getStatus(cwd: string, sessionId?: string): WarmSessionInfo | undefined {
@@ -376,6 +490,198 @@ export class VibeSessionPool {
         ...(option.options ? { options: option.options.map((choice) => ({ ...choice })) } : {}),
       })),
     };
+  }
+
+  /**
+   * Whether a warm worker may outlive a switch to another provider.
+   *
+   * A worker that wrote no persisted setting (model or thinking) can stay warm
+   * until the ordinary idle reap, preserving its conversation and prompt cache
+   * if the user switches back. One that changed either setting must close now:
+   * its close is what restores `~/.vibe/config.toml`. A workspace with other
+   * live workers or with work in flight keeps the existing immediate close.
+   */
+  canRetainOnModelSwitch(cwd: string, sessionId?: string): boolean {
+    const key = sessionKey(cwd, sessionId);
+    const session = this.sessions.get(key);
+    if (!session || this.prewarming.has(key) || this.ownsWork(key, session)) return false;
+    const baseline = this.settings.get(session.cwd);
+    if (!baseline || baseline.live !== 1) return false;
+    return (
+      session.applied.model === baseline.initial.model &&
+      session.applied.thinking === baseline.initial.thinking
+    );
+  }
+
+  /** Adopt a persisted completed session when a Pi session starts or resumes. */
+  adoptPersisted(cwd: string, sessionId: string | undefined, persisted: PersistedVibeSession): void {
+    if (persisted.cwd !== cwd) return;
+    const key = sessionKey(cwd, sessionId);
+    // One Vibe conversation, one writer: a second key adopting the same session
+    // would append a different Pi transcript to it. The other key keeps it.
+    if (this.holdsVibeSession(persisted.sessionId, key)) return;
+    // Vibe cannot rewind. A record that is behind a sync point this process
+    // already reached for the same conversation describes a branch whose turns
+    // Vibe has already answered, so loading it would hand the model context the
+    // Pi branch discarded. The branch starts cold instead.
+    const known = this.resumable.get(key);
+    if (
+      known &&
+      known.sessionId === persisted.sessionId &&
+      known.sync.syncedInputCount > persisted.sync.syncedInputCount
+    ) {
+      debugLog("session.rewind-refused", {
+        cwd: persisted.cwd,
+        sessionId: persisted.sessionId,
+        adopted: persisted.sync.syncedInputCount,
+        known: known.sync.syncedInputCount,
+      });
+      this.resumable.delete(key);
+      this.foreign.delete(key);
+      this.releaseClaims();
+      return;
+    }
+    this.rememberResumable(key, {
+      sessionId: persisted.sessionId,
+      cwd: persisted.cwd,
+      sync: { ...persisted.sync },
+      bridgeKey: persisted.bridgeKey,
+      launchKey: persisted.launchKey,
+    });
+  }
+
+  /**
+   * Forget any resume point for this key.
+   *
+   * The caller found the conversation further ahead than the branch it is on, so
+   * nothing here may load it. Dropping the snapshot is also what stops a prewarm
+   * from restoring it before a turn can object, and releases the claim once
+   * nothing else in this process holds the id.
+   */
+  forgetResumable(cwd: string, sessionId: string | undefined): void {
+    const key = sessionKey(cwd, sessionId);
+    if (!this.resumable.delete(key)) return;
+    this.foreign.delete(key);
+    this.unclaimed.delete(key);
+    this.releaseClaims();
+  }
+
+  /**
+   * Keep a completed conversation resumable, but only while this process owns it.
+   *
+   * The claim is what stops a second Pi process from loading the same Vibe
+   * session and appending its own transcript. A refused claim drops the snapshot
+   * instead of keeping a resume point that would corrupt the conversation.
+   */
+  private rememberResumable(key: string, snapshot: ResumableSession | undefined): void {
+    if (!snapshot) return;
+    const claim = claimSessionLock(snapshot.sessionId);
+    if (!claim.ok) {
+      if (claim.reason === "held") this.foreign.set(key, claim.owner.pid);
+      else this.unclaimed.set(key, "the lock directory could not be written");
+      debugLog("session.snapshot-refused", {
+        cwd: snapshot.cwd,
+        sessionId: snapshot.sessionId,
+        reason: claim.reason,
+        ownerPid: claim.reason === "held" ? claim.owner.pid : undefined,
+      });
+      this.resumable.delete(key);
+      return;
+    }
+    this.claimed.add(snapshot.sessionId);
+    this.foreign.delete(key);
+    this.unclaimed.delete(key);
+    this.resumable.set(key, snapshot);
+  }
+
+  /**
+   * Record this process as the owner of a conversation it is about to keep open.
+   *
+   * A claim is taken on creation too, not only on resume: another Pi process can
+   * read this conversation's persisted entry later, and must find it owned rather
+   * than free to load.
+   */
+  private ownSession(session: WarmSession): void {
+    const claim = claimSessionLock(session.sessionId);
+    if (claim.ok) {
+      this.claimed.add(session.sessionId);
+      return;
+    }
+    // Nothing can undo a conversation this process is already running, and the
+    // other process is the one that will refuse to load it, so this is a note.
+    debugLog("session.claim-unavailable", {
+      cwd: session.cwd,
+      sessionId: session.sessionId,
+      reason: claim.reason,
+      ownerPid: claim.reason === "held" ? claim.owner.pid : undefined,
+    });
+  }
+
+  /**
+   * Drop claims for conversations no key here holds any more.
+   *
+   * Cheap, idempotent, and called wherever sessions or resume points disappear,
+   * so a released claim never lingers into the next Pi process.
+   */
+  private releaseClaims(): void {
+    if (this.claimed.size === 0) return;
+    const held = new Set<string>();
+    for (const session of this.sessions.values()) held.add(session.sessionId);
+    for (const snapshot of this.resumable.values()) held.add(snapshot.sessionId);
+    for (const id of [...this.claimed]) {
+      if (held.has(id)) continue;
+      this.claimed.delete(id);
+      releaseSessionLock(id);
+    }
+  }
+
+  /** Whether another key in this pool already owns a Vibe session id. */
+  private holdsVibeSession(vibeSessionId: string, exceptKey: string): boolean {
+    for (const [key, session] of this.sessions) {
+      if (key !== exceptKey && session.sessionId === vibeSessionId) return true;
+    }
+    for (const [key, snapshot] of this.resumable) {
+      if (key !== exceptKey && snapshot.sessionId === vibeSessionId) return true;
+    }
+    return false;
+  }
+
+  /** Snapshot a completed session for later `session/load`. */
+  private resumableFrom(session: WarmSession): ResumableSession | undefined {
+    if (!session.sync) return undefined;
+    return {
+      sessionId: session.sessionId,
+      cwd: session.cwd,
+      sync: { ...session.sync },
+      bridgeKey: session.bridgeKey,
+      launchKey: session.launchKey,
+    };
+  }
+
+  /** Remember a completed session before a close that should stay resumable. */
+  private snapshotResumable(key: string, session: WarmSession): void {
+    this.rememberResumable(key, this.resumableFrom(session));
+  }
+
+  /**
+   * Handle a switch away from a `vibe/*` model.
+   *
+   * An unchanged worker stays warm until the idle reaper. A worker that changed
+   * persisted config closes now so `~/.vibe/config.toml` is restored, but its
+   * completed conversation and sync point are remembered so returning quickly
+   * can load the persisted Vibe session instead of replaying the transcript
+   * cold. Nothing is remembered from a turn still in flight or never completed.
+   */
+  async suspendOnModelSwitch(cwd: string, sessionId?: string): Promise<void> {
+    const key = sessionKey(cwd, sessionId);
+    const session = this.sessions.get(key);
+    if (!session) return;
+    if (this.canRetainOnModelSwitch(cwd, sessionId)) return;
+    const snapshot = !this.ownsWork(key, session) ? this.resumableFrom(session) : undefined;
+    await this.reset(cwd, sessionId);
+    // Claimed after the reset, which releases the id along with the worker's
+    // slot; a refused claim leaves the conversation closed and cold.
+    this.rememberResumable(key, snapshot);
   }
 
   /**
@@ -407,6 +713,9 @@ export class VibeSessionPool {
     for (const [candidateKey, stored] of [...this.decisions.entries()]) {
       if (inScope(candidateKey, stored.cwd)) this.decisions.delete(candidateKey);
     }
+    for (const [candidateKey, resumable] of [...this.resumable.entries()]) {
+      if (inScope(candidateKey, resumable.cwd)) this.resumable.delete(candidateKey);
+    }
 
     // Abort the handshake instead of leaving a child alive until its deadline.
     // Keep it tracked until teardown so a later turn cannot race its cleanup.
@@ -418,6 +727,8 @@ export class VibeSessionPool {
     // Background teardowns are not in `sessions` any more, but they still own the
     // persisted settings this workspace shares.
     await this.awaitTeardowns(cwd);
+    // Anything this call removed is now free for another Pi process to resume.
+    this.releaseClaims();
   }
 
   /**
@@ -530,6 +841,7 @@ export class VibeSessionPool {
         detail: "the previous worker reached its idle limit",
         reused: false,
       });
+      this.snapshotResumable(key, session);
       void this.dropSession(key, session);
     }, this.idleReapMs);
     session.idleReap.unref?.();
@@ -608,7 +920,31 @@ export class VibeSessionPool {
     if (signal.aborted) return;
 
     const startedAt = Date.now();
-    const session = await this.createSession({ ...options, signal }, describeBridge(options.capabilities));
+    const bridgeKey = describeBridge(options.capabilities);
+    const candidate = this.resumable.get(key);
+    const matching =
+      candidate && candidate.bridgeKey === bridgeKey && candidate.launchKey === describeLaunch(options)
+        ? candidate
+        : undefined;
+    // A non-matching snapshot is left in place: the tool set can still be
+    // settling when a prewarm runs, and the turn's own comparison is what can
+    // retire it with certainty. Deleting here would lose a valid resume point.
+    let session: WarmSession;
+    if (matching) {
+      try {
+        session = await this.createSession({ ...options, signal }, bridgeKey, matching);
+        this.resumable.delete(key);
+      } catch (error) {
+        if (signal.aborted || error instanceof AcpAbortError) throw error;
+        debugLog("prewarm.restore-failed", { cwd: options.cwd, sessionId: matching.sessionId });
+        this.resumable.delete(key);
+        // The snapshot is gone and the replacement has its own id.
+        this.releaseClaims();
+        session = await this.createSession({ ...options, signal }, bridgeKey);
+      }
+    } else {
+      session = await this.createSession({ ...options, signal }, bridgeKey);
+    }
     debugLog("prewarm.ready", { cwd: options.cwd, ms: Date.now() - startedAt });
     // A reset, or a turn that opened its own agent while this one was starting,
     // means this session is surplus. Dispose it rather than leak a process.
@@ -619,9 +955,18 @@ export class VibeSessionPool {
         sessionTaken: this.sessions.has(key),
       });
       await this.disposeSession(session);
+      // A reset may have released this id before it was claimed here.
+      this.releaseClaims();
       return;
     }
+    this.ownSession(session);
     this.sessions.set(key, session);
+    // A live worker holds this key now, so no resume point for it can ever be
+    // consulted again: the turn reuses the worker or rebuilds cold. Dropping a
+    // snapshot that did not match this prewarm also frees its claim, which would
+    // otherwise block another Pi from resuming a conversation this one will never
+    // load.
+    if (this.resumable.delete(key)) this.releaseClaims();
     this.armIdleReap(key, session);
   }
 
@@ -666,6 +1011,7 @@ export class VibeSessionPool {
     if (options.signal?.aborted) throw new AcpAbortError("prompt");
 
     const systemPrompt = options.systemPrompt?.trim() ?? "";
+    const systemPromptFingerprint = fingerprintText(systemPrompt);
     const bridgeKey = describeBridge(options.capabilities);
     const launchKey = describeLaunch(options);
 
@@ -715,6 +1061,44 @@ export class VibeSessionPool {
       }
     }
 
+    let restoredSync: ConversationSyncState | undefined;
+    if (!session) {
+      // A live worker for this key owns the slot. Replacing it would orphan an
+      // agent process and its settings claim, so let the reconcile below decide
+      // and leave the snapshot for a later turn.
+      const live = this.sessions.get(key);
+      const candidate = live ? undefined : this.resumable.get(key);
+      if (candidate) {
+        if (
+          candidate.bridgeKey !== bridgeKey ||
+          candidate.launchKey !== launchKey ||
+          describeSyncChange(candidate.sync, options.messages) !== undefined
+        ) {
+          this.resumable.delete(key);
+        } else {
+          try {
+            debugLog("session.restore", { cwd: options.cwd, sessionId: candidate.sessionId });
+            session = await this.createSession(options, bridgeKey, candidate);
+            restoredSync = candidate.sync;
+            this.resumable.delete(key);
+            reusedSession = true;
+            selection = {
+              reason: "restored",
+              detail: "the persisted Vibe session was loaded after the previous worker closed",
+            };
+            this.ownSession(session);
+            this.sessions.set(key, session);
+            this.armIdleReap(key, session);
+          } catch (error) {
+            if (error instanceof AcpAbortError) throw error;
+            debugLog("session.restore-failed", { cwd: options.cwd, sessionId: candidate.sessionId });
+            this.resumable.delete(key);
+            session = undefined;
+          }
+        }
+      }
+    }
+
     if (!session) {
       const current = this.sessions.get(key);
       // A different tool set means a different delegation contract, which can
@@ -730,7 +1114,7 @@ export class VibeSessionPool {
       // Reusing with a new system prompt means re-stating it inside the same
       // conversation: the agent is already running, and its earlier prompt text
       // cannot be replaced retroactively.
-      const instructionsChanged = canReuse && current.sync?.systemPrompt !== systemPrompt;
+      const instructionsChanged = canReuse && current.sync?.systemPromptFingerprint !== systemPromptFingerprint;
 
       if (idle && current) {
         debugLog("session.adopt", { cwd: options.cwd, sessionId: current.sessionId });
@@ -790,10 +1174,18 @@ export class VibeSessionPool {
           }
           throw error;
         }
+        this.ownSession(session);
         this.sessions.set(key, session);
         this.armIdleReap(key, session);
         promptText = renderColdPrompt(systemPrompt, options.messages);
       }
+    }
+
+    if (restoredSync) {
+      const deltaMessages = options.messages.slice(restoredSync.syncedInputCount + 1);
+      promptText = restoredSync.systemPromptFingerprint !== systemPromptFingerprint
+        ? renderInstructionsUpdatePrompt(systemPrompt, deltaMessages)
+        : renderDeltaPrompt(deltaMessages);
     }
 
     const previousUsage = session.cumulativeUsage;
@@ -1002,11 +1394,25 @@ export class VibeSessionPool {
         commitSync: (assistantMessage) => {
           if (cancelled || this.sessions.get(key) !== session) return;
           session.sync = {
-            systemPrompt,
+            systemPromptFingerprint,
             syncedInputCount: inputCount,
             syncedInputFingerprint: inputFingerprint,
             syncedAssistantFingerprint: fingerprintMessages([assistantMessage]),
           };
+          if (this.onPersist) {
+            try {
+              this.onPersist({
+                version: 1,
+                sessionId: session.sessionId,
+                cwd: session.cwd,
+                sync: { ...session.sync },
+                bridgeKey: session.bridgeKey,
+                launchKey: session.launchKey,
+              });
+            } catch {
+              // Persistence is an optimization; a session file must never break a turn.
+            }
+          }
         },
       };
     } catch (error) {
@@ -1040,14 +1446,29 @@ export class VibeSessionPool {
           reason: "cold-start" as const,
           detail: "no warm session for this workspace",
         };
+        // A refused persisted session is the one cold start the user cannot infer
+        // from anything else, so name the process that owns it.
+        const foreignPid = this.foreign.get(key);
+        if (foreignPid !== undefined) this.foreign.delete(key);
+        const unclaimed = this.unclaimed.get(key);
+        if (unclaimed !== undefined) this.unclaimed.delete(key);
+        // The refusal may be turns old, so an owner is named only while it is
+        // still running: the note is the one thing here a user acts on.
+        const detail =
+          foreignPid !== undefined && decided.reason === "cold-start" && isLockOwnerAlive(foreignPid)
+            ? `the persisted Vibe session is owned by another live Pi process (pid ${foreignPid})`
+            : unclaimed !== undefined && decided.reason === "cold-start"
+              ? `the persisted Vibe session was not resumed: ${unclaimed}`
+              : decided.detail;
         this.recordDecision(key, options.cwd, {
           reason: decided.reason,
-          detail: decided.detail,
+          detail,
           reused: reusedSession,
           sessionId: session.sessionId,
           dropped: dropNote,
         });
       }
+      this.releaseClaims();
     }
   }
 
@@ -1295,9 +1716,12 @@ export class VibeSessionPool {
   private async createSession(
     options: VibeProviderTurnOptions,
     bridgeKey: string,
+    resume?: ResumableSession,
   ): Promise<WarmSession> {
     let sessionRef: WarmSession | undefined;
     let authMethodCount = 0;
+    let loadingSessionId: string | undefined;
+    let loadingUsage: AcpUsage | undefined;
     const terminals = new TerminalRegistry();
     const launchKey = describeLaunch(options);
     const clientName = effectiveClientName(options);
@@ -1312,6 +1736,18 @@ export class VibeSessionPool {
       onSessionUpdate: (sessionId, update) => {
         if (sessionRef && sessionId === sessionRef.sessionId) {
           sessionRef.active?.onUpdate(update);
+          return;
+        }
+        if (loadingSessionId && sessionId === loadingSessionId && update.sessionUpdate === "usage_update") {
+          const meta = readUsageMeta(update);
+          if (meta) {
+            loadingUsage = mergeUsage(loadingUsage, {
+              inputTokens: meta.promptTokens,
+              outputTokens: meta.completionTokens,
+              totalTokens: meta.totalTokens,
+              cachedReadTokens: meta.cachedTokens,
+            });
+          }
         }
       },
       onPermissionRequest: async (request) => {
@@ -1372,8 +1808,34 @@ export class VibeSessionPool {
       authMethodCount = init.authMethods?.length ?? 0;
       const closeSupported = supportsSessionClose(init);
 
-      const created = await client.newSession(options.cwd, { signal: options.signal });
-      const configOptions = created.configOptions ?? [];
+      let sessionId: string;
+      let loaded: AcpSessionLoadResult;
+      let persisted: WarmSession["applied"] | undefined;
+      if (resume) {
+        if (init.agentCapabilities?.loadSession !== true) {
+          throw new Error(`vibe-acp does not support session/load for ${resume.sessionId}`);
+        }
+        // A loaded session reports the model and thinking level it stored, not
+        // what `~/.vibe/config.toml` holds, and the file is what the close has to
+        // put back. Ask a fresh session for the persisted values first: it is the
+        // same source the cold path trusts, and it changes nothing on disk.
+        persisted = await readPersistedSettings(client, options.cwd, options.signal, closeSupported);
+        loadingSessionId = resume.sessionId;
+        try {
+          loaded = await client.loadSession(options.cwd, resume.sessionId, {
+            signal: options.signal,
+            timeoutMs: 60_000,
+          });
+        } finally {
+          loadingSessionId = undefined;
+        }
+        sessionId = resume.sessionId;
+      } else {
+        const created = await client.newSession(options.cwd, { signal: options.signal });
+        sessionId = created.sessionId;
+        loaded = created;
+      }
+      const configOptions = loaded.configOptions ?? [];
       const applied: WarmSession["applied"] = {};
       for (const id of ["mode", "model", "thinking"] as const) {
         const current = configOptions.find((option) => option.id === id)?.currentValue;
@@ -1382,12 +1844,12 @@ export class VibeSessionPool {
 
       // Claimed last, once nothing else can fail: a handshake that never opened
       // a session wrote no config option, so it owns nothing to release.
-      this.claimSettings(options.cwd, applied);
+      this.claimSettings(options.cwd, persisted ?? applied);
 
       sessionRef = {
         client,
         key: sessionKey(options.cwd, options.sessionId),
-        sessionId: created.sessionId,
+        sessionId,
         cwd: options.cwd,
         closeSupported,
         authMethodCount,
@@ -1402,8 +1864,9 @@ export class VibeSessionPool {
           authMethods: (init.authMethods ?? []).map((method) => method.id),
           configOptions,
         },
-        modes: created.modes?.availableModes ?? [],
+        modes: loaded.modes?.availableModes ?? [],
         applied,
+        ...(resume ? { sync: { ...resume.sync }, cumulativeUsage: loadingUsage } : {}),
         bridgeKey,
         launchKey,
         terminals,
@@ -1427,6 +1890,8 @@ export class VibeSessionPool {
     // Teardowns still serialize on the real workspace: every worker in it
     // restores the same persisted ~/.vibe/config.toml.
     await this.teardown(session.cwd, session);
+    // A closed worker that was not snapshotted leaves no holder of its id.
+    this.releaseClaims();
   }
 }
 
@@ -1488,6 +1953,43 @@ function formatLimit(ms: number): string {
  * failures are swallowed so teardown never fails because the agent refused a
  * write.
  */
+/**
+ * Read the model and thinking level `~/.vibe/config.toml` currently holds.
+ *
+ * A fresh session starts from the persisted config, so its reported options are
+ * the file's values, while a loaded session reports the ones it stored. Only the
+ * first is a safe baseline to restore. The probe session is never prompted, so
+ * Vibe stores nothing for it.
+ */
+async function readPersistedSettings(
+  client: AcpClient,
+  cwd: string,
+  signal?: AbortSignal,
+  closeSession?: boolean,
+): Promise<WarmSession["applied"] | undefined> {
+  let created: AcpSessionNewResult;
+  try {
+    created = await client.newSession(cwd, { signal, timeoutMs: 30_000 });
+  } catch (error) {
+    if (error instanceof AcpAbortError) throw error;
+    return undefined;
+  }
+  const applied: WarmSession["applied"] = {};
+  try {
+    for (const id of ["model", "thinking"] as const) {
+      const current = created.configOptions?.find((option) => option.id === id)?.currentValue;
+      if (typeof current === "string") applied[id] = current;
+    }
+  } finally {
+    // The probe exists only to read the file's values. Leaving it open would put
+    // an empty conversation in the agent's history for every restore.
+    if (closeSession) await client.closeSession(created.sessionId).catch(() => undefined);
+  }
+  // Nothing read is not the same as "the file is empty": the caller must fall
+  // back to what the loaded session reports rather than skip restoring.
+  return applied.model === undefined && applied.thinking === undefined ? undefined : applied;
+}
+
 async function restorePersistedSettings(session: WarmSession, baseline: WorkspaceSettings): Promise<void> {
   for (const id of ["model", "thinking"] as const) {
     const original = baseline.initial[id];
@@ -1621,7 +2123,13 @@ function canContinueSession(session: WarmSession, messages: readonly Message[]):
  * a reply the agent never produced.
  */
 function describeTranscriptChange(session: WarmSession, messages: readonly Message[]): string | undefined {
-  const sync = session.sync;
+  return describeSyncChange(session.sync, messages);
+}
+
+function describeSyncChange(
+  sync: ConversationSyncState | undefined,
+  messages: readonly Message[],
+): string | undefined {
   if (!sync) return "the session has no completed turn to continue";
   // Next turn must contain: previous inputs + previous assistant reply + >=1 new message.
   if (messages.length <= sync.syncedInputCount + 1) return "no new message to send";
@@ -1699,6 +2207,7 @@ const DROP_LABELS: Record<SessionDropReason, string> = {
 
 const DECISION_LABELS: Record<SessionDecisionReason, string> = {
   resumed: "resumed",
+  restored: "restored",
   reused: "reused",
   "instructions-updated": "reused",
   adopted: "adopted",
@@ -1737,6 +2246,10 @@ export function describeSessionDecision(decision: SessionDecision, now = Date.no
  * text and may be re-stated inside a warm conversation, so changing it is not a
  * change to the transcript's identity. The conversation turns are.
  */
+function fingerprintText(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
 export function fingerprintMessages(messages: readonly Message[]): string {
   const hash = createHash("sha256");
   for (const message of messages) {

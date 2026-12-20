@@ -61,7 +61,26 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
 - **Warm ACP sessions**: consecutive turns in the same Pi conversation reuse
   the live `vibe-acp` session and send only the incremental delta, computing
   per-turn token deltas from Vibe's session-cumulative usage counters. A branch
-  switch, compaction, or `/vibe reset` starts a fresh session cleanly.
+  switch, compaction, or `/vibe reset` starts a fresh session cleanly. Switching
+  to another provider keeps a warm worker alive until its idle reap when it
+  never changed Vibe's persisted model/thinking level, so a quick switch back
+  keeps its prompt cache. A worker that changed config still closes immediately
+  to restore it, then returning loads its persisted Vibe session with
+  `session/load` and sends only the delta instead of replaying the transcript.
+  That restore buys history fidelity, not cache: measured on real Vibe, the
+  return turn re-sent the whole conversation and only the ~3.1k static prefix
+  was cached (11,015 input, 3,072 cached).
+  Completed sync points are stored as custom entries in Pi's session (hashes
+  only, no prompt text), so Pi restarts, session reloads, and idle-reaped workers
+  resume the same Vibe session through `session/load`; `/vibe reset` records a
+  tombstone to start fresh. A forked Pi session starts a new Vibe session from
+  the branch it copied and records that, so a fork that exits before its first
+  turn does not pick up its parent's session when the branch is opened again. A
+  given Vibe session has one owner at a time — across Pi processes too: a
+  resumed conversation is claimed by pid, so a second Pi opened on the same
+  session file starts cold, and `/vibe` names the process that owns it. A branch
+  rewound behind the conversation it belongs to also starts cold: Vibe cannot
+  rewind, so loading it would answer with context the branch discarded.
 - **Thinking levels follow the model, not your config file**: the level Pi shows
   is the level that runs. A level the model does not offer is clamped to the
   nearest one it does (Pi's own rule: upward first, then downward) instead of
@@ -139,7 +158,8 @@ last turn: rebuilt · no warm session: the previous one closed after its prompt 
 
 A reuse costs nothing; a rebuild pays the handshake and loses the agent's prompt
 cache, so the reason it happened is worth keeping — the status bar is overwritten
-by the next update. Reasons covered: resumed after a delegated action, reused,
+by the next update. Reasons covered: resumed after a delegated action, restored a persisted Vibe
+session after a config-restoring model switch, reused,
 reused after Pi's system prompt changed (the new instructions ride with the
 delta), adopted a prewarmed agent, cold start, transcript divergence (an earlier
 message or the last reply changed), changed client tools, a changed launch
@@ -248,8 +268,10 @@ Vibe doesn't report it. A single Vibe turn can make many model calls;
 summing their usage would inflate Pi's context meter and trigger unnecessary
 compaction. A turn's cached reads cannot be assigned to the last model call
 from these counters, even if the turn's usage fits inside the context. See
-`/vibe` for warm-session model-call totals, including reported cache reads, and
-use the dashboard as the billing record.
+`/vibe` for warm-session model-call totals, including reported cache reads and
+their hit percentage, and use the dashboard as the billing record. See
+[docs/cache.md](docs/cache.md) for measuring prompt-cache hit rates with
+`npm run cache:report`.
 
 Older saved sessions can still show the inflated count until the next successful
 Vibe reply. If you're resuming one and want to avoid a compaction based on the
@@ -319,6 +341,25 @@ Vibe kept a different model or mode, the tool result says so.
   one workspace share a single snapshot of Vibe's persisted model and thinking
   level, restored when the last of them closes; workers in separate workspaces
   or Pi processes can still share those settings.
+- One Pi process at a time owns a Vibe conversation. Each claiming process
+  publishes its own file under
+  `$XDG_CACHE_HOME/pi-vibe-acp/locks-<uid>/<hash>/` (`~/.cache` when unset, not
+  `$TMPDIR`, which differs per container or wrapper) naming its pid, boot id, and
+  process start time, and PID namespace, and owns the conversation only if no
+  other live claimant is there. A claim left by a crash, a reboot, a recycled
+  pid, or a process that exited without being reaped (a zombie) is recognised as
+  stale and removed rather than blocking resumption. Where
+  a claim cannot be judged — another PID namespace, or a platform without
+  `/proc` where liveness rests on the pid alone — it is kept rather than swept,
+  so an unknown owner can block a resume but never grant a second writer (a
+  claim from a container that no longer exists stays until
+  `~/.cache/pi-vibe-acp/locks-<uid>/` is cleared). What two processes must share
+  is the claim directory: `$HOME` (or `$XDG_CACHE_HOME`) is the anchor, so Pi
+  instances started with different homes do not see each other's claims.
+  Because no process ever deletes another live claim, two processes starting at
+  once cannot both take over one conversation: each sees the other and starts
+  cold. The first claim of each process also sweeps dead claims, so the directory
+  does not grow with months of sessions.
 
 ## Development
 
@@ -328,7 +369,7 @@ npm test                  # offline, against tests/fake-agent.mjs
 npm run typecheck
 npm run test:live          # real vibe-acp, spends three minimal turns
 npm run test:live:provider # real vibe-acp, spends two minimal turns
-npm run test:live:verify   # real vibe-acp, spends four minimal turns
+npm run test:live:verify   # real vibe-acp, spends six minimal turns
 ```
 
 `test:live` costs three turns because it checks the paths the offline suite can
@@ -343,16 +384,19 @@ same transcript kept the same ACP session and billed only its own delta out of
 the cumulative total. `PI_VIBE_LIVE_MODEL` picks the model (default: the first discovered alias whose
 name looks fast — `medium` or `flash` — else the first one discovered).
 
-`test:live:verify` covers the three behaviors the offline suite can only simulate,
+`test:live:verify` covers the four behaviors the offline suite can only simulate,
 each of which can affect user data: a changed launch profile must rebuild through
 the new binary instead of reusing the warm worker, a turn that fails after
-`session/prompt` was dispatched must not be replayed, and an idle reap must put
-back the `~/.vibe/config.toml` a turn really wrote. It spawns every agent through
-a small stdio proxy that records pids, exits, and each `session/prompt` frame, so
-"the new binary served turn 2" and "nothing was replayed" are measured from
-outside the extension rather than read from its own report. The config file is
-snapshotted first, compared byte for byte at the end, and written back if a run
-leaves it changed.
+`session/prompt` was dispatched must not be replayed, an idle reap must put
+back the `~/.vibe/config.toml` a turn really wrote, and switching away from a
+config-changing Vibe model must restore config then reload the persisted
+session with `session/load`, send only the next delta, and carry the earlier
+spend forward in its cumulative usage. It spawns every agent
+through a small stdio proxy that records pids, exits, and each `session/prompt`
+and `session/load` frame, so "the new binary served turn 2", "nothing was
+replayed", and "session/load really ran" are measured from outside the extension
+rather than read from its own report. The config file is snapshotted first,
+compared byte for byte at the end, and written back if a run leaves it changed.
 
 `PI_VIBE_ACP_CLIENT_NAME` overrides the ACP client identity (default `pi`),
 which is the knob the metering experiment in [docs/metering.md](docs/metering.md)
@@ -367,6 +411,12 @@ agent's frames are gone once consumed.
 `PI_VIBE_ACP_NO_PREWARM=1` disables the warm-agent handshake described next, and
 `PI_VIBE_ACP_IDLE_REAP_MS` sets how long a warm worker may sit unprompted before
 it is closed (default 900000; `0` never reaps).
+
+Pi's own cache warmer is always stopped for `vibe/*` models, including when
+`cacheWarming` is enabled globally or for the model: it warms an HTTP provider by
+replaying the last request with a one-token cap, and an ACP replay would rebuild
+the Vibe conversation and lose the cache it meant to keep. There is no setting
+that turns that back on, because no ACP request can preserve the cache.
 
 ### Warm start
 

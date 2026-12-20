@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -9,7 +9,12 @@ import {
   type CreateVibeProviderOptions,
   type VibeProviderRuntimeSettings,
 } from "./lib/provider.js";
-import { describeSessionDecision, VibeSessionPool } from "./lib/provider-session.js";
+import {
+  describeSessionDecision,
+  parsePersistedVibeSession,
+  VibeSessionPool,
+  type PersistedVibeSessionRecord,
+} from "./lib/provider-session.js";
 import {
   formatDuration,
   formatUsage,
@@ -30,6 +35,7 @@ import {
 } from "./lib/vibe.js";
 
 const DEFAULT_TIMEOUT_SECONDS = 900;
+const VIBE_SESSION_ENTRY = "vibe-acp-session";
 const VIBE_MODES = ["ask", "accept-edits", "smart-approve", "auto-approve"] as const;
 
 const vibeParameters = Type.Object({
@@ -84,7 +90,13 @@ type VibeParams = {
 };
 
 export default function (pi: ExtensionAPI) {
-  const pool = new VibeSessionPool({ idleReapMs: readIdleReapMs() });
+  const pool = new VibeSessionPool({
+    idleReapMs: readIdleReapMs(),
+    onPersist: (record) => {
+      // Custom entries stay out of LLM context and survive Pi session reloads.
+      if (typeof pi.appendEntry === "function") pi.appendEntry(VIBE_SESSION_ENTRY, record);
+    },
+  });
   const providerSettings: VibeProviderRuntimeSettings = {};
   let activeCwd = process.cwd();
   let activeSessionId: string | undefined;
@@ -123,7 +135,51 @@ export default function (pi: ExtensionAPI) {
     void prewarmModel(model).catch(() => undefined);
   };
 
-  pi.on("session_start", async (_event, ctx) => {
+  /**
+   * The furthest sync point any record in this Pi session reached for one Vibe
+   * conversation.
+   *
+   * Vibe cannot rewind, so a branch that sits behind a point another branch
+   * already reached describes turns the model has already answered. Rewinding to
+   * it must not load that conversation: the model would see context the user
+   * discarded. Reading the whole session, not just the active branch, is what
+   * makes that visible after a restart, when no pool memory is left.
+   */
+  const furthestSync = (ctx: ExtensionContext, vibeSessionId: string): number => {
+    let furthest = 0;
+    for (const entry of ctx.sessionManager?.getEntries?.() ?? []) {
+      if (entry?.type !== "custom" || entry.customType !== VIBE_SESSION_ENTRY) continue;
+      const record = parsePersistedVibeSession(entry.data);
+      if (!record || record.sessionId !== vibeSessionId) continue;
+      furthest = Math.max(furthest, record.sync.syncedInputCount);
+    }
+    return furthest;
+  };
+
+  /** Read the latest durable Vibe session on Pi's active branch. */
+  const adoptPersisted = (ctx: ExtensionContext): void => {
+    const entries = ctx.sessionManager?.getBranch?.() ?? [];
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const entry = entries[index];
+      if (entry?.type !== "custom" || entry.customType !== VIBE_SESSION_ENTRY) continue;
+      const data = entry.data as Partial<PersistedVibeSessionRecord> | undefined;
+      if (data && data.version === 1 && "cleared" in data && data.cleared === true) return;
+      const persisted = parsePersistedVibeSession(entry.data);
+      if (persisted && persisted.cwd === activeCwd) {
+        const furthest = furthestSync(ctx, persisted.sessionId);
+        if (furthest > persisted.sync.syncedInputCount) {
+          // The pool may hold the later point itself; a prewarm would load it
+          // before the next turn could refuse it, so forget it here too.
+          pool.forgetResumable(activeCwd, activeSessionId);
+          return;
+        }
+        pool.adoptPersisted(activeCwd, activeSessionId, persisted);
+      }
+      return;
+    }
+  };
+
+  pi.on("session_start", async (event, ctx) => {
     activeCwd = ctx.cwd;
     activeSessionId = ctx.sessionManager?.getSessionId?.();
     activeUi = ctx.ui;
@@ -132,6 +188,34 @@ export default function (pi: ExtensionAPI) {
     // own `session_shutdown`, and a host that runs several sessions through one
     // extension instance must not have a new one evict the others' workers.
     await pool.reset(activeCwd, activeSessionId);
+    // A fork copies this branch and then diverges from it, so continuing the
+    // parent's Vibe session would append two different conversations to one
+    // persisted transcript. The copy starts from the branch itself, cold, and
+    // records that: a fork that exits before its first turn would otherwise
+    // adopt its parent's record when the branch is opened again.
+    if (event?.reason === "fork") {
+      if (typeof pi.appendEntry === "function") {
+        pi.appendEntry(VIBE_SESSION_ENTRY, { version: 1, cleared: true } satisfies PersistedVibeSessionRecord);
+      }
+    } else {
+      adoptPersisted(ctx);
+    }
+    prewarm(ctx.model);
+  });
+
+  pi.on("session_tree", async (_event, ctx) => {
+    const moved =
+      ctx.cwd !== activeCwd || ctx.sessionManager?.getSessionId?.() !== activeSessionId;
+    activeCwd = ctx.cwd;
+    activeSessionId = ctx.sessionManager?.getSessionId?.();
+    activeUi = ctx.ui;
+    activeHasUI = ctx.hasUI;
+    // Moving between branches of the same Pi session keeps the warm worker: the
+    // next turn compares the new transcript with its sync point and rebuilds only
+    // if the branch diverged, so an ordinary navigation costs nothing. A
+    // different Pi session (or workspace) must not inherit this conversation.
+    if (moved) await pool.reset(activeCwd, activeSessionId);
+    if (!pool.getStatus(activeCwd, activeSessionId)) adoptPersisted(ctx);
     prewarm(ctx.model);
   });
 
@@ -140,8 +224,11 @@ export default function (pi: ExtensionAPI) {
     activeSessionId = ctx.sessionManager?.getSessionId?.();
     if (event.model?.provider !== VIBE_PROVIDER_ID) {
       // Switched away from Vibe: a warm agent is 160-280 MB and nothing is going
-      // to prompt it, so close it rather than hold it for the rest of the session.
-      await pool.reset(activeCwd, activeSessionId);
+      // to prompt it. An unchanged worker stays until the ordinary idle reap so
+      // a quick switch back keeps its conversation and prompt cache; a worker
+      // that changed config still closes now to restore it, remembering its
+      // persisted session for a fast `session/load` on return.
+      await pool.suspendOnModelSwitch(activeCwd, activeSessionId);
       return;
     }
     prewarm(event.model);
@@ -157,6 +244,15 @@ export default function (pi: ExtensionAPI) {
     // A finished `vibe` tool call returns before its agent has exited; wait for
     // those rather than leaving processes behind on the way out.
     await flushVibeTeardowns();
+  });
+
+  // Pi's cache warmer keeps an HTTP provider's prompt cache alive by replaying
+  // the last request with a one-token output cap. This provider has no such
+  // replay: a repeated request would rebuild the Vibe conversation and lose
+  // the cache it meant to preserve. Vibe models do not declare a cache lifetime,
+  // but an explicit modelOverrides entry could enable warming; stop it here.
+  pi.on("cache_warming_decision", (_event, ctx) => {
+    if (ctx.model?.provider === VIBE_PROVIDER_ID) return { action: "stop" };
   });
 
   pi.registerProvider(provider);
@@ -334,6 +430,9 @@ export default function (pi: ExtensionAPI) {
 
       if (subcommand === "reset") {
         await pool.reset(ctx.cwd, activeSessionId);
+        if (typeof pi.appendEntry === "function") {
+          pi.appendEntry(VIBE_SESSION_ENTRY, { version: 1, cleared: true } satisfies PersistedVibeSessionRecord);
+        }
         ctx.ui.notify("vibe: warm ACP session reset for this session", "info");
         return;
       }

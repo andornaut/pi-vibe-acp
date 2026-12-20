@@ -53,7 +53,17 @@ test("formatUsage skips empty usage and mentions cache reads", () => {
   );
   assert.equal(
     formatUsage({ inputTokens: 10, outputTokens: 2, totalTokens: 12, cachedReadTokens: 8 }),
-    "10 in / 2 out / 8 cached (12 tokens)",
+    "10 in / 2 out / 8 cached (80.0%) (12 tokens)",
+  );
+  assert.equal(
+    formatUsage({ inputTokens: 3, outputTokens: 1, totalTokens: 4, cachedReadTokens: 4 }),
+    "3 in / 1 out / 4 cached (100.0%) (4 tokens)",
+    "clamps a cached count larger than the reported input to 100%",
+  );
+  // Rounding would claim a perfect hit; the rate is floored instead.
+  assert.equal(
+    formatUsage({ inputTokens: 10_000, outputTokens: 1, totalTokens: 10_001, cachedReadTokens: 9_960 }),
+    "10k in / 1 out / 10k cached (99.6%) (10k tokens)",
   );
 });
 
@@ -131,4 +141,24 @@ test("registers the lifecycle hooks that keep a warm agent from lingering", () =
   assert.ok(registered.includes("session_start"));
   assert.ok(registered.includes("model_select"));
   assert.ok(registered.includes("session_shutdown"));
+  assert.ok(registered.includes("cache_warming_decision"));
+});
+
+test("stops Pi cache warming for Vibe models because ACP cannot replay a request", () => {
+  let warming: ((event: unknown, ctx: unknown) => unknown) | undefined;
+  const host: Pick<ExtensionAPI, "on" | "registerProvider" | "registerTool" | "registerCommand"> = {
+    on: ((name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      if (name === "cache_warming_decision") warming = handler;
+      return () => undefined;
+    }) as ExtensionAPI["on"],
+    registerProvider: (() => undefined) as ExtensionAPI["registerProvider"],
+    registerTool: (() => undefined) as ExtensionAPI["registerTool"],
+    registerCommand: () => undefined,
+  };
+  extension(host as ExtensionAPI);
+  assert.ok(warming, "no cache_warming_decision handler registered");
+  const event = { warmCost: 0.01, missCost: 1, continuationProbability: 0.15, action: "warm" };
+  assert.deepEqual(warming!(event, { model: { provider: "vibe" } }), { action: "stop" });
+  assert.equal(warming!(event, { model: { provider: "anthropic" } }), undefined);
+  assert.equal(warming!(event, {}), undefined);
 });

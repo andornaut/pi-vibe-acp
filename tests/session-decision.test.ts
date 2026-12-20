@@ -464,14 +464,29 @@ interface ExtensionHarness {
   /** Resolve provider auth against a binary, as the host does on selection. */
   useBinary: (bin: string, env?: Record<string, string>) => Promise<void>;
   stream: (messages: Message[]) => Promise<AssistantMessageEvent>;
+  modelSelect: (provider: string) => Promise<void>;
+  /** Fire Pi's `session_tree`, optionally under another Pi session id. */
+  tree: (nextSessionId?: string) => Promise<void>;
   command: (args: string) => Promise<void>;
   shutdown: () => Promise<void>;
   notifications: string[];
 }
 
 /** Wire the extension to a temp workspace with no UI, capturing its output. */
-async function startExtension(dir: string): Promise<ExtensionHarness> {
+async function startExtension(
+  dir: string,
+  options: {
+    branch?: Array<Record<string, unknown>>;
+    sessionId?: string;
+    reason?: "startup" | "reload" | "new" | "resume" | "fork";
+    /** Every entry in the Pi session, including branches the leaf is not on. */
+    entries?: Array<Record<string, unknown>>;
+  } = {},
+): Promise<ExtensionHarness> {
   const notifications: string[] = [];
+  const branch = options.branch ?? [];
+  const allEntries = options.entries ?? branch;
+  const sessionId = options.sessionId ?? "test-session";
   const hooks = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
   let provider: VibeProviderHandle | undefined;
   let handler: ((args: string, ctx: unknown) => Promise<void>) | undefined;
@@ -489,6 +504,9 @@ async function startExtension(dir: string): Promise<ExtensionHarness> {
     registerCommand: ((_name: string, definition: { handler: typeof handler }) => {
       handler = definition.handler;
     }) as unknown as ExtensionAPI["registerCommand"],
+    appendEntry: ((customType: string, data?: unknown) => {
+      branch.push({ type: "custom", customType, data });
+    }) as unknown as ExtensionAPI["appendEntry"],
   };
   extension(host as unknown as ExtensionAPI);
 
@@ -498,8 +516,17 @@ async function startExtension(dir: string): Promise<ExtensionHarness> {
     select: async () => undefined,
     setStatus: () => undefined,
   };
-  const ctx = { cwd: dir, hasUI: false, ui };
-  await hooks.get("session_start")?.({}, ctx);
+  const ctx = {
+    cwd: dir,
+    hasUI: false,
+    ui,
+    sessionManager: {
+      getSessionId: () => sessionId,
+      getBranch: () => branch,
+      getEntries: () => allEntries,
+    },
+  };
+  await hooks.get("session_start")?.({ type: "session_start", reason: options.reason ?? "startup" }, ctx);
 
   const model = modelFromDiscovery({
     id: "fake-one",
@@ -519,9 +546,24 @@ async function startExtension(dir: string): Promise<ExtensionHarness> {
       assert.ok(last, "the turn produced no events");
       return last!;
     },
+    async modelSelect(providerId) {
+      const selected = providerId === "vibe" ? model : ({ provider: providerId, id: "other" } as any);
+      await hooks.get("model_select")?.({ model: selected }, ctx);
+    },
     async command(args) {
       assert.ok(handler, "the /vibe command was registered");
       await handler!(args, ctx);
+    },
+    /** Fire Pi's `session_tree`, optionally under a different Pi session. */
+    async tree(nextSessionId: string = sessionId) {
+      await hooks.get("session_tree")?.({}, {
+        ...ctx,
+        sessionManager: {
+          getSessionId: () => nextSessionId,
+          getBranch: () => branch,
+          getEntries: () => allEntries,
+        },
+      });
     },
     async shutdown() {
       await hooks.get("session_shutdown")?.({}, ctx);
@@ -540,6 +582,37 @@ async function withBin<T>(bin: string, fn: () => Promise<T>): Promise<T> {
     else process.env.VIBE_ACP_BIN = previous;
   }
 }
+
+test(
+  "branch navigation keeps the warm worker instead of rebuilding it",
+  { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
+  withTempDir(async (dir) => {
+    const spawnLog = join(dir, "spawns.log");
+    const shim = writeAgentShim(dir, "--behavior", "provider-multi", "--spawn-log", spawnLog);
+
+    await withBin(shim, async () => {
+      const app = await startExtension(dir);
+      await app.useBinary(shim);
+      try {
+        const messages: Message[] = [userMessage("First question")];
+        const first = await app.stream(messages);
+        assert.equal(first.type, "done");
+        const answer = (first as Extract<AssistantMessageEvent, { type: "done" }>).message;
+
+        // Same Pi session, new leaf: the transcript check on the next turn decides.
+        await app.tree();
+        const second = await app.stream([...messages, answer, userMessage("Second question")]);
+        assert.equal(second.type, "done");
+        await app.command("");
+
+        assert.equal(spawnCount(spawnLog), 1, "navigating the tree respawned the agent");
+        assert.match(app.notifications.join("\n"), /last turn: reused/);
+      } finally {
+        await app.shutdown();
+      }
+    });
+  }),
+);
 
 test(
   "/vibe names why the last turn reused its session without quoting prompts or env",
@@ -579,6 +652,223 @@ test(
 );
 
 test(
+  "a Vibe session persists in Pi entries across extension restarts and reloads with session/load",
+  { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
+  withTempDir(async (dir) => {
+    const shim = writeAgentShim(dir, "--behavior", "provider-multi");
+    const branch: Array<Record<string, unknown>> = [];
+
+    await withBin(shim, async () => {
+      const firstApp = await startExtension(dir, { branch });
+      await firstApp.useBinary(shim);
+      let secondApp: ExtensionHarness | undefined;
+      try {
+        const firstMessages = [userMessage("First question")];
+        const first = await firstApp.stream(firstMessages);
+        assert.equal(first.type, "done");
+        const answer = (first as Extract<AssistantMessageEvent, { type: "done" }>).message;
+        await firstApp.shutdown();
+
+        const persisted = branch.find((entry) => entry.customType === "vibe-acp-session");
+        assert.ok(persisted, "the completed turn wrote no durable session entry");
+        assert.doesNotMatch(JSON.stringify(persisted), /First question/);
+
+        secondApp = await startExtension(dir, { branch });
+        await secondApp.useBinary(shim);
+        const second = await secondApp.stream([
+          ...firstMessages,
+          answer,
+          userMessage("Second question"),
+        ]);
+        assert.equal(second.type, "done");
+        await secondApp.command("");
+        assert.match(
+          secondApp.notifications.join("\n"),
+          /last turn: restored · the persisted Vibe session was loaded/,
+        );
+        await secondApp.shutdown();
+        const report = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
+        assert.ok(report.loadSession, "the restored turn did not call session/load");
+        assert.deepEqual(report.prompts, ["Second question"]);
+      } finally {
+        await firstApp.shutdown();
+        await secondApp?.shutdown();
+      }
+    });
+  }),
+);
+
+test(
+  "a forked Pi session starts a fresh Vibe session instead of appending to its parent's",
+  { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
+  withTempDir(async (dir) => {
+    const shim = writeAgentShim(dir, "--behavior", "provider-multi");
+    const branch: Array<Record<string, unknown>> = [];
+
+    await withBin(shim, async () => {
+      const firstApp = await startExtension(dir, { branch });
+      await firstApp.useBinary(shim);
+      let forked: ExtensionHarness | undefined;
+      try {
+        const firstMessages = [userMessage("First question")];
+        const first = await firstApp.stream(firstMessages);
+        assert.equal(first.type, "done");
+        const answer = (first as Extract<AssistantMessageEvent, { type: "done" }>).message;
+        await firstApp.shutdown();
+        assert.ok(
+          branch.some((entry) => entry.customType === "vibe-acp-session"),
+          "the parent turn wrote no durable session entry",
+        );
+
+        forked = await startExtension(dir, { branch, reason: "fork" });
+        await forked.useBinary(shim);
+        const second = await forked.stream([
+          ...firstMessages,
+          answer,
+          userMessage("Second question"),
+        ]);
+        assert.equal(second.type, "done");
+        await forked.shutdown();
+        const report = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
+        assert.equal(report.loadSession, null, "the fork appended to its parent's Vibe session");
+        assert.equal(report.prompts.length, 1, "the fork sent more than one prompt");
+        assert.match(
+          report.prompts[0],
+          /First question/,
+          "the fork did not replay the branch transcript",
+        );
+      } finally {
+        await firstApp.shutdown();
+        await forked?.shutdown();
+      }
+    });
+  }),
+);
+
+test(
+  "a fork that quits before its first turn does not adopt the parent's session later",
+  { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
+  withTempDir(async (dir) => {
+    // The fork copies the parent's record and then leaves without a turn of its
+    // own, so opening that branch again has only the parent's record to find.
+    // Resuming it would hand the copy a conversation the parent may have since
+    // continued, which is the same two-writers outcome the fork rule avoids.
+    const shim = writeAgentShim(dir, "--behavior", "provider-multi");
+    const branch: Array<Record<string, unknown>> = [];
+
+    await withBin(shim, async () => {
+      const parent = await startExtension(dir, { branch });
+      await parent.useBinary(shim);
+      let forked: ExtensionHarness | undefined;
+      let reopened: ExtensionHarness | undefined;
+      try {
+        const firstMessages = [userMessage("First question")];
+        const first = await parent.stream(firstMessages);
+        assert.equal(first.type, "done");
+        const answer = (first as Extract<AssistantMessageEvent, { type: "done" }>).message;
+        await parent.shutdown();
+
+        forked = await startExtension(dir, { branch, reason: "fork" });
+        await forked.shutdown();
+        const recorded = branch.filter((entry) => entry.customType === "vibe-acp-session").at(-1);
+        assert.deepEqual(recorded?.data, { version: 1, cleared: true }, "the fork left no record that it starts cold");
+
+        reopened = await startExtension(dir, { branch, reason: "resume" });
+        await reopened.useBinary(shim);
+        const turn = await reopened.stream([...firstMessages, answer, userMessage("Second question")]);
+        assert.equal(turn.type, "done");
+        await reopened.shutdown();
+        const report = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
+        assert.equal(report.loadSession, null, "the reopened fork adopted its parent's Vibe session");
+        assert.match(report.prompts[0], /First question/, "the reopened fork did not replay the branch");
+      } finally {
+        await parent.shutdown();
+        await forked?.shutdown();
+        await reopened?.shutdown();
+      }
+    });
+  }),
+);
+
+test(
+  "/vibe reset writes a tombstone so a restarted Pi session starts cold",
+  { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
+  withTempDir(async (dir) => {
+    const shim = writeAgentShim(dir, "--behavior", "provider-multi");
+    const branch: Array<Record<string, unknown>> = [];
+
+    await withBin(shim, async () => {
+      const firstApp = await startExtension(dir, { branch });
+      await firstApp.useBinary(shim);
+      let secondApp: ExtensionHarness | undefined;
+      try {
+        const firstMessages = [userMessage("First question")];
+        const first = await firstApp.stream(firstMessages);
+        assert.equal(first.type, "done");
+        const answer = (first as Extract<AssistantMessageEvent, { type: "done" }>).message;
+        await firstApp.command("reset");
+        const latest = branch.filter((entry) => entry.customType === "vibe-acp-session").at(-1);
+        assert.deepEqual(latest?.data, { version: 1, cleared: true });
+        await firstApp.shutdown();
+
+        secondApp = await startExtension(dir, { branch });
+        await secondApp.useBinary(shim);
+        const second = await secondApp.stream([
+          ...firstMessages,
+          answer,
+          userMessage("Second question"),
+        ]);
+        assert.equal(second.type, "done");
+        await secondApp.command("");
+        assert.match(secondApp.notifications.join("\n"), /last turn: rebuilt · no warm session/);
+        await secondApp.shutdown();
+        const report = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
+        assert.equal(report.loadSession, null);
+        assert.ok(report.newSession);
+      } finally {
+        await firstApp.shutdown();
+        await secondApp?.shutdown();
+      }
+    });
+  }),
+);
+
+test(
+  "a Vibe session that changed no persisted setting survives a model switch",
+  { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
+  withTempDir(async (dir) => {
+    const spawnLog = join(dir, "spawns.log");
+    const shim = writeAgentShim(dir, "--behavior", "provider-multi", "--spawn-log", spawnLog);
+
+    await withBin(shim, async () => {
+      const app = await startExtension(dir);
+      await app.useBinary(shim);
+      try {
+        const firstMessages = [userMessage("First question")];
+        const first = await app.stream(firstMessages);
+        assert.equal(first.type, "done");
+        const answer = (first as Extract<AssistantMessageEvent, { type: "done" }>).message;
+
+        await app.modelSelect("other");
+        await app.modelSelect("vibe");
+        const second = await app.stream([
+          ...firstMessages,
+          answer,
+          userMessage("Second question"),
+        ]);
+        assert.equal(second.type, "done");
+        assert.equal(spawnCount(spawnLog), 1, "the switch away disposed a worker that changed no persisted config");
+
+        await app.command("");
+        assert.match(app.notifications.join("\n"), /last turn: reused · the transcript continued the warm session/);
+      } finally {
+        await app.shutdown();
+      }
+    });
+  }),
+);
+
+test(
   "/vibe reports a failed turn without repeating the agent's error text",
   { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
   withTempDir(async (dir) => {
@@ -603,6 +893,80 @@ test(
         assert.doesNotMatch(report, /exploded/);
       } finally {
         await app.shutdown();
+      }
+    });
+  }),
+);
+
+test(
+  "a rewind to an older branch point does not load the Vibe session ahead of it",
+  { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
+  withTempDir(async (dir) => {
+    // Vibe cannot rewind, so the record on an older branch names a conversation
+    // that already contains the turns the user discarded. Only the records
+    // outside the active branch show that, which is why the check reads them.
+    const spawnLog = join(dir, "spawns.log");
+    const shim = writeAgentShim(dir, "--behavior", "provider-multi", "--spawn-log", spawnLog);
+    const branch: Array<Record<string, unknown>> = [];
+
+    await withBin(shim, async () => {
+      const firstApp = await startExtension(dir, { branch });
+      await firstApp.useBinary(shim);
+      let rewound: ExtensionHarness | undefined;
+      try {
+        const firstInput = [userMessage("First question")];
+        const first = await firstApp.stream(firstInput);
+        assert.equal(first.type, "done");
+        const firstAnswer = (first as Extract<AssistantMessageEvent, { type: "done" }>).message;
+        const second = await firstApp.stream([
+          ...firstInput,
+          firstAnswer,
+          userMessage("Second question"),
+        ]);
+        assert.equal(second.type, "done");
+        await firstApp.shutdown();
+
+        const records = branch.filter((entry) => entry.customType === "vibe-acp-session");
+        assert.equal(records.length, 2, "two completed turns wrote fewer than two records");
+        // Rewind to the first record: the branch loses the second turn, while the
+        // Pi session still holds the record that reached it.
+        const truncated = branch.slice(0, branch.indexOf(records[0]!) + 1);
+        const spawnedBefore = spawnCount(spawnLog);
+
+        rewound = await startExtension(dir, { branch: truncated, entries: [...branch] });
+        await rewound.useBinary(shim);
+        // Starting the session must not spawn anything: a prewarm here would be
+        // the conversation the refusal just rejected.
+        assert.equal(spawnCount(spawnLog), spawnedBefore, "the rewound branch prewarmed anyway");
+        const third = await rewound.stream([
+          ...firstInput,
+          firstAnswer,
+          userMessage("Second question, retried"),
+        ]);
+        assert.equal(third.type, "done");
+        await rewound.command("");
+        assert.match(rewound.notifications.join("\n"), /last turn: rebuilt/);
+        assert.doesNotMatch(
+          rewound.notifications.join("\n"),
+          /restored/,
+          "the rewound branch reported a restore",
+        );
+        await rewound.shutdown();
+        // One cold worker for the rewound turn, and no loaded conversation.
+        assert.equal(
+          spawnCount(spawnLog),
+          spawnedBefore + 1,
+          "the rewound branch restored the conversation anyway",
+        );
+        const report = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
+        assert.equal(
+          report.loadSession,
+          null,
+          "the rewound branch loaded a conversation that is ahead of it",
+        );
+      } finally {
+        await firstApp.shutdown();
+        await rewound?.shutdown();
       }
     });
   }),

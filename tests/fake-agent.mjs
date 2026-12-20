@@ -42,17 +42,28 @@ const exitOnTurn = Number(flag("--exit-on-turn") ?? 0);
 // that gets pasted into a bug report.
 const errorSentinel = flag("--error-sentinel");
 
+// Real Vibe session ids are unique per conversation, and the extension claims one
+// per process on disk. A shared constant here would make the test files, which
+// run as separate processes, fight over the same claim.
+let createdSessions = 0;
+const nextSessionId = () => `fake-session-${process.pid}-${(createdSessions += 1)}`;
+
 const report = {
   behavior,
   methods: [],
   initialize: null,
   newSession: null,
+  loadSession: null,
   prompts: [],
   configOptions: [],
   modes: [],
   permissionOutcomes: [],
   cancelReceived: false,
   closeSession: false,
+  /** Session ids the client opened, in order. */
+  newSessionIds: [],
+  /** Session ids the client closed, in order. */
+  closedSessionIds: [],
   /** Client tools this client advertised, and what it answered for them. */
   clientCapabilities: null,
   clientToolCalls: [],
@@ -696,11 +707,12 @@ function handle(message) {
     case "session/new": {
       report.newSession = message.params;
       const sizing = behavior.startsWith("discovery-window");
-      const sessionId = sizing ? `size-probe-${++discoverySessionCount}` : "fake-session";
+      const sessionId = sizing ? `size-probe-${++discoverySessionCount}` : nextSessionId();
       const secondary = discoverySessionCount > 1;
       if (sizing && !secondary) {
         update(sessionId, { sessionUpdate: "usage_update", used: 0, size: 400_000 });
       }
+      report.newSessionIds.push(sessionId);
       respond(message.id, {
         sessionId,
         modes: {
@@ -722,6 +734,42 @@ function handle(message) {
           update("another-session", { sessionUpdate: "usage_update", used: 0, size: 999_999 });
         }, 10);
       }
+      return;
+    }
+
+    case "session/load": {
+      report.loadSession = message.params;
+      const sessionId = message.params?.sessionId ?? "fake-session";
+      if (behavior === "load-fails") {
+        if (reportPath) writeFileSync(`${reportPath}.load-attempted`, JSON.stringify(message.params));
+        respondError(message.id, -32000, "persisted session unavailable");
+        return;
+      }
+      if (behavior.startsWith("provider")) turnCount = 1;
+      // "load-stale-model" models the agent reporting the values the session
+      // stored rather than the ones the persisted config file holds.
+      const loadedOptions = behavior === "load-stale-model"
+        ? options.map((option) =>
+            option.id === "model" ? { ...option, currentValue: "fake-two" } : option,
+          )
+        : options;
+      update(sessionId, {
+        sessionUpdate: "usage_update",
+        used: 50,
+        size: 1_000,
+        _meta: { promptTokens: 100, completionTokens: 25, cachedTokens: 10, totalTokens: 125 },
+      });
+      respond(message.id, {
+        modes: {
+          currentModeId: "accept-edits",
+          availableModes: [
+            { id: "ask", name: "Ask" },
+            { id: "accept-edits", name: "Accept edits" },
+            { id: "auto-approve", name: "Auto approve" },
+          ],
+        },
+        configOptions: loadedOptions,
+      });
       return;
     }
 
@@ -790,6 +838,7 @@ function handle(message) {
         respondError(message.id, -32601, "session/close unsupported");
         return;
       }
+      report.closedSessionIds.push(message.params?.sessionId ?? "");
       if (closeGate) {
         writeFileSync(`${closeGate}.requested`, "");
         const timer = setInterval(() => {

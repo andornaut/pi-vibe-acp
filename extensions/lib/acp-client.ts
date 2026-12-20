@@ -11,6 +11,7 @@ import {
   type AcpPermissionOutcome,
   type AcpPermissionRequest,
   type AcpPromptResult,
+  type AcpSessionLoadResult,
   type AcpSessionNewResult,
   type AcpSessionUpdate,
   type JsonRpcId,
@@ -260,6 +261,19 @@ export class AcpClient {
     return this.request<AcpSessionNewResult>(
       AGENT_METHODS.newSession,
       { cwd, mcpServers: [] },
+      options,
+    );
+  }
+
+  /** Resume a persisted session when the agent advertised `loadSession`. */
+  async loadSession(
+    cwd: string,
+    sessionId: string,
+    options: { signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<AcpSessionLoadResult> {
+    return this.request<AcpSessionLoadResult>(
+      AGENT_METHODS.loadSession,
+      { cwd, sessionId, mcpServers: [] },
       options,
     );
   }
