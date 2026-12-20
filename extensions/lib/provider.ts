@@ -441,7 +441,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         debugLog("turn.start", { model: model.id, thinking: runtime.thinking });
         const { env, hasUI, permission, mode, thinking } = runtime;
         // Off by default: advertising a capability changes what the agent is
-        // allowed to hand us, and vibe-acp 3.1.5 never delegates (see README).
+        // allowed to hand us, and vibe-acp 3.1.5-3.2.1 never delegates (see README).
         // Opting in is how a future agent, or a different one, gets Pi's tools.
         const capabilities =
           readEnvVar(env, "PI_VIBE_ACP_CLIENT_TOOLS")?.trim() === "1"
