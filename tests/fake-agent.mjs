@@ -66,6 +66,11 @@ const report = {
   closedSessionIds: [],
   /** Client tools this client advertised, and what it answered for them. */
   clientCapabilities: null,
+  /** Launch environment relevant to bridge-only agent selection. */
+  env: {
+    VIBE_DEFAULT_AGENT: process.env.VIBE_DEFAULT_AGENT ?? null,
+    VIBE_AGENT_PATHS: process.env.VIBE_AGENT_PATHS ?? null,
+  },
   clientToolCalls: [],
   clientToolResults: [],
   /** Prompts that arrived while another prompt was still pending. */
@@ -134,6 +139,7 @@ if (thinkingLevelsFlag || thinkingCurrent) {
 }
 let pendingPromptId = null;
 let pendingPromptSession = null;
+let activeMcpServers = [];
 let permissionSequence = 0;
 let pendingPermission = null;
 let slowTimer = null;
@@ -306,6 +312,90 @@ function handlePrompt(message) {
     });
     process.stderr.write("fake agent exploded after replying\n");
     process.exit(3);
+  }
+
+  if (behavior === "mcp-tool" || behavior === "mcp-tool-early-update" || behavior === "mcp-tool-parked-permission") {
+    const server = activeMcpServers[0];
+    const sessionIdForUpdate = sessionId;
+    void (async () => {
+      try {
+        if (!server) throw new Error("no MCP server passed to session/new");
+        const baseHeaders = {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          ...Object.fromEntries((server.headers ?? []).map((h) => [h.name, h.value])),
+        };
+        let sessionId;
+        const post = async (body) => {
+          const headers = sessionId ? { ...baseHeaders, "mcp-session-id": sessionId } : baseHeaders;
+          const res = await fetch(server.url, { method: "POST", headers, body: JSON.stringify(body) });
+          const sid = res.headers.get("mcp-session-id");
+          if (sid) sessionId = sid;
+          if (res.status === 202) return null;
+          const json = await res.json();
+          if (json?.error) throw new Error(`MCP error: ${JSON.stringify(json.error)}`);
+          return json?.result;
+        };
+        await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "1" } } });
+        await post({ jsonrpc: "2.0", method: "notifications/initialized" });
+        const listed = await post({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+        report.mcpTools = (listed?.tools ?? []).map((tool) => tool.name);
+        let earlyTimer;
+        if (behavior === "mcp-tool-early-update") {
+          earlyTimer = setTimeout(() => {
+            update(sessionIdForUpdate, {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "mid-park:" },
+            });
+          }, 200);
+        }
+        if (behavior === "mcp-tool-parked-permission") {
+          // Ask while the Pi turn is parked: once for a bridge tool (title only
+          // in session/update, like Vibe), once for a native tool, and once for
+          // a name that only looks like a bridge tool.
+          setTimeout(async () => {
+            const ask = async (toolCallId, title) => {
+              update(sessionIdForUpdate, { sessionUpdate: "tool_call", toolCallId, title, status: "pending" });
+              const answer = await clientRequest("session/request_permission", {
+                sessionId: sessionIdForUpdate,
+                toolCall: { toolCallId },
+                options: [
+                  { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+                  { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+                ],
+              });
+              const outcome = answer.result?.outcome;
+              return outcome?.outcome === "selected" ? `selected:${outcome.optionId}` : "cancelled";
+            };
+            report.parkedPermissions = {
+              bridge: await ask("poll-1", "mcp_pi.bridge_poll_result"),
+              native: await ask("native-1", "bash"),
+              spoofed: await ask("spoof-1", "mcp_pi.not_a_bridge_tool"),
+            };
+          }, 200);
+        }
+        const called = await post({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: { name: "codemode", arguments: { code: "return 42" } },
+        });
+        if (earlyTimer) clearTimeout(earlyTimer);
+        const text = (called?.content ?? []).map((item) => item.text ?? "").join("");
+        update(sessionIdForUpdate, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `mcp-result:${text}` },
+        });
+        respond(message.id, { stopReason: "end_turn", usage: { inputTokens: 15, outputTokens: 5, totalTokens: 20 } });
+      } catch (error) {
+        update(sessionIdForUpdate, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `mcp-error:${error instanceof Error ? error.message : String(error)}` },
+        });
+        respond(message.id, { stopReason: "end_turn", usage: { inputTokens: 15, outputTokens: 5, totalTokens: 20 } });
+      }
+    })();
+    return;
   }
 
   if (behavior === "client-tools") {
@@ -706,6 +796,7 @@ function handle(message) {
 
     case "session/new": {
       report.newSession = message.params;
+      activeMcpServers = message.params?.mcpServers ?? [];
       const sizing = behavior.startsWith("discovery-window");
       const sessionId = sizing ? `size-probe-${++discoverySessionCount}` : nextSessionId();
       const secondary = discoverySessionCount > 1;
@@ -739,6 +830,7 @@ function handle(message) {
 
     case "session/load": {
       report.loadSession = message.params;
+      activeMcpServers = message.params?.mcpServers ?? [];
       const sessionId = message.params?.sessionId ?? "fake-session";
       if (behavior === "load-fails") {
         if (reportPath) writeFileSync(`${reportPath}.load-attempted`, JSON.stringify(message.params));

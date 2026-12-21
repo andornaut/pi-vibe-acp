@@ -1,0 +1,34 @@
+# Vibe agent profile used by pi-vibe-acp when bridge-only mode is enabled.
+# Vibe keeps its native tools, but its model must route every action through
+# Pi's bridged MCP tools so Pi owns approvals, rendering, and the transcript.
+
+display_name = "Pi Bridge"
+description = "Vibe's model with Pi's bridged tools; Vibe's native tools are disabled."
+
+disabled_tools = [
+  "ask_user_question",
+  "bash",
+  "bash_log_file",
+  "bash_output",
+  "bash_sessions",
+  "bash_stdin",
+  "edit",
+  "git_bash",
+  "git_bash_log_file",
+  "git_bash_output",
+  "git_bash_sessions",
+  "git_bash_stdin",
+  "grep",
+  "powershell",
+  "powershell_log_file",
+  "powershell_output",
+  "powershell_sessions",
+  "powershell_stdin",
+  "read_file",
+  "skill",
+  "task",
+  "todo",
+  "web_fetch",
+  "web_search",
+  "write_file",
+]

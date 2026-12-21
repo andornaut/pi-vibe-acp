@@ -9,6 +9,7 @@ import {
   type AcpConfigOption,
   type AcpImplementation,
   type AcpInitializeResult,
+  type AcpMcpServer,
   type AcpPermissionOutcome,
   type AcpPermissionRequest,
   type AcpPromptResult,
@@ -282,11 +283,11 @@ export class AcpClient {
 
   async newSession(
     cwd: string,
-    options: { signal?: AbortSignal; timeoutMs?: number } = {},
+    options: { signal?: AbortSignal; timeoutMs?: number; mcpServers?: AcpMcpServer[] } = {},
   ): Promise<AcpSessionNewResult> {
     return this.request<AcpSessionNewResult>(
       AGENT_METHODS.newSession,
-      { cwd, mcpServers: [] },
+      { cwd, mcpServers: options.mcpServers ?? [] },
       options,
     );
   }
@@ -295,11 +296,11 @@ export class AcpClient {
   async loadSession(
     cwd: string,
     sessionId: string,
-    options: { signal?: AbortSignal; timeoutMs?: number } = {},
+    options: { signal?: AbortSignal; timeoutMs?: number; mcpServers?: AcpMcpServer[] } = {},
   ): Promise<AcpSessionLoadResult> {
     return this.request<AcpSessionLoadResult>(
       AGENT_METHODS.loadSession,
-      { cwd, sessionId, mcpServers: [] },
+      { cwd, sessionId, mcpServers: options.mcpServers ?? [] },
       options,
     );
   }

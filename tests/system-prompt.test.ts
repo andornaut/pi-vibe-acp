@@ -128,3 +128,43 @@ test("keeps the no-tools note when nothing is delegated", () => {
   assert.match(prompt, /it has no tools for you/);
   assert.doesNotMatch(prompt, /Pi executes these actions for you/);
 });
+
+test("keeps Pi's tooling sections and names the bridge prefix when tools are bridged", () => {
+  const prompt = buildVibeSystemPrompt(
+    [
+      system("pi preamble", {
+        tools: "<tools>\n- codemode: run code\n</tools>",
+        rules: "<rules>\n- use codemode to batch\n</rules>",
+        mcp_servers: "<mcp_servers>\n- mcp__belgian_law\n</mcp_servers>",
+        project_context: "<project_context>\nUse just ci\n</project_context>",
+      }),
+      user("go"),
+    ],
+    { bridged: ["codemode", "bash"] },
+  );
+  assert.ok(prompt.includes("- codemode: run code"), "keeps Pi's tool list");
+  assert.ok(prompt.includes("mcp__belgian_law"), "keeps Pi's MCP inventory");
+  assert.ok(prompt.includes("use codemode to batch"), "keeps Pi's tool rules");
+  assert.match(prompt, /MCP from the server named "pi"/);
+  assert.match(prompt, /mcp_pi\.codemode/);
+  assert.match(prompt, /Prefer these bridged Pi tools/);
+  assert.doesNotMatch(prompt, /it has no tools for you/);
+});
+
+test("omits the codemode batching hint when codemode is not bridged", () => {
+  const prompt = buildVibeSystemPrompt(
+    [system("pi preamble", { project_context: "<project_context>\nUse just ci\n</project_context>" }), user("go")],
+    { bridged: ["bash", "read"] },
+  );
+  assert.match(prompt, /Bridged Pi tools in this session \(names on the "pi" server\): bash, read\./);
+  assert.doesNotMatch(prompt, /`codemode` tool to batch/);
+});
+
+test("bridge-only tells Vibe its native tools are disabled", () => {
+  const prompt = buildVibeSystemPrompt(
+    [system("pi preamble", { project_context: "<project_context>\nUse just ci\n</project_context>" }), user("go")],
+    { bridged: ["codemode", "bash"], bridgeOnly: true },
+  );
+  assert.match(prompt, /built-in tools are disabled/);
+  assert.doesNotMatch(prompt, /own built-in tools only as a fallback/);
+});

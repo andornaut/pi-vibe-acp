@@ -4,6 +4,8 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
+  bridgeEnabled,
+  bridgeOnlyEnabled,
   createVibeRuntime,
   VIBE_PROVIDER_ID,
   type CreateVibeProviderOptions,
@@ -110,6 +112,20 @@ export default function (pi: ExtensionAPI) {
     // Pi's live tool set, so a prewarm can advertise the capabilities the first
     // turn will negotiate and be adopted instead of replaced.
     getActiveToolNames: () => new Set(pi.getActiveTools?.() ?? []),
+    getActiveTools: () => {
+      try {
+        const active = new Set(pi.getActiveTools?.() ?? []);
+        return (pi.getAllTools?.() ?? [])
+          .filter((tool) => active.has(tool.name))
+          .map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.parameters,
+          }));
+      } catch {
+        return [];
+      }
+    },
     getSettings: () => providerSettings,
     ui: {
       hasUI: () => activeHasUI,
@@ -417,7 +433,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("vibe", {
-    description: "Inspect Vibe ACP status, or configure provider mode, permission, or session reset",
+    description: "Inspect Vibe ACP status, or configure provider mode, permission, bridge, bridge-only, or session reset",
     handler: async (args, ctx) => {
       activeCwd = ctx.cwd;
       activeSessionId = ctx.sessionManager?.getSessionId?.();
@@ -462,6 +478,66 @@ export default function (pi: ExtensionAPI) {
         }
         providerSettings.mode = next;
         ctx.ui.notify(`vibe mode: ${next}`, "info");
+        return;
+      }
+
+      if (subcommand === "bridge") {
+        let next = value?.toLowerCase();
+        if (!next && ctx.hasUI) {
+          const picked = await ctx.ui.select("Vibe MCP tool bridge", [
+            "on (Pi tools exposed as bridge MCP tools)",
+            "off (Vibe's own tools only)",
+          ]);
+          if (!picked) return;
+          next = picked.startsWith("on") ? "on" : "off";
+        }
+        if (!next) {
+          const current = bridgeEnabled(providerSettings, process.env) ? "on" : "off";
+          ctx.ui.notify(`vibe bridge: ${current} (Pi tools over loopback MCP)`, "info");
+          return;
+        }
+        if (next !== "on" && next !== "off") {
+          ctx.ui.notify(`vibe: unknown bridge state "${next}" (expected on or off)`, "error");
+          return;
+        }
+        providerSettings.bridge = next === "on";
+        ctx.ui.notify(`vibe bridge: ${next} (rebuilds the warm session on the next turn)`, "info");
+        return;
+      }
+
+      if (subcommand === "bridge-only") {
+        let next = value?.toLowerCase();
+        if (!next && ctx.hasUI) {
+          const picked = await ctx.ui.select("Vibe tools", [
+            "on (disable Vibe's native tools; use only bridged Pi tools)",
+            "off (keep Vibe's native tools as a fallback)",
+          ]);
+          if (!picked) return;
+          next = picked.startsWith("on") ? "on" : "off";
+        }
+        const bridgeActive = bridgeEnabled(providerSettings, process.env);
+        if (!next) {
+          const requested = bridgeOnlyEnabled(providerSettings, process.env);
+          const effective = bridgeActive && requested;
+          ctx.ui.notify(
+            `vibe bridge-only: ${effective ? "on" : "off"}` +
+              (requested && !bridgeActive ? " (bridge is off, so this has no effect)" : "") +
+              " (user opt-in; rebuilds the warm session on the next turn)",
+            "info",
+          );
+          return;
+        }
+        if (next !== "on" && next !== "off") {
+          ctx.ui.notify(`vibe: unknown bridge-only state "${next}" (expected on or off)`, "error");
+          return;
+        }
+        providerSettings.bridgeOnly = next === "on";
+        ctx.ui.notify(
+          `vibe bridge-only: ${next}` +
+            (next === "on" && !bridgeActive ? " (requires bridge on; run /vibe bridge on)" : "") +
+            " (rebuilds the warm session on the next turn)",
+          "info",
+        );
         return;
       }
 
@@ -513,7 +589,7 @@ export default function (pi: ExtensionAPI) {
           `agent: ${doctor.agent?.name ?? "unknown"} ${doctor.agent?.version ?? ""}`.trim(),
           `protocol: v${doctor.protocolVersion}`,
           `auth: ${doctor.authMethods.length ? doctor.authMethods.join(", ") : "none advertised"}`,
-          `provider mode: ${providerSettings.mode ?? "default"} · permission: ${providerSettings.permission ?? "approve (default)"}`,
+          `provider mode: ${providerSettings.mode ?? "default"} · permission: ${providerSettings.permission ?? "approve (default)"} · bridge: ${bridgeEnabled(providerSettings, process.env) ? "on" : "off"} · bridge-only: ${bridgeEnabled(providerSettings, process.env) && bridgeOnlyEnabled(providerSettings, process.env) ? "on" : "off"}`,
           warm
             ? `warm session: ${warm.sessionId} (${[warm.applied.model, warm.applied.mode, warm.applied.thinking].filter(Boolean).join(" / ") || "active"})`
             : "warm session: none",
