@@ -449,6 +449,12 @@ Pushing a `v*.*.*` tag publishes through GitHub Actions; no npm token lives on
 a developer machine. The workflow refuses to republish an existing version and
 waits for the tarball to become downloadable before reporting success.
 
+Release notes should stay around 2-3 rows (about 200 words). The tracked
+pre-push hook checks `## [Unreleased]` on branch pushes and `## [X.Y.Z]` on
+version-tag pushes; enable it once per clone with
+`git config core.hooksPath .githooks`. Run `npm run check:release-notes` to
+check the working tree on demand.
+
 ```bash
 # bump package.json and CHANGELOG.md first
 npm run gate

@@ -22,6 +22,7 @@
   "scripts": {
     "test": "node --import ./tests/resolve-hook.mjs --test tests/*.test.ts",
     "typecheck": "tsc --noEmit --pretty false",
+    "check:release-notes": "node scripts/check-release-notes.mjs",
     "pack:check": "npm pack --dry-run --json",
     "gate": "npm run typecheck && npm test && npm run pack:check",
     "test:live": "node --import ./tests/resolve-hook.mjs tests/live-smoke.ts",
