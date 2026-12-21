@@ -72,7 +72,7 @@ const vibeParameters = Type.Object({
   ),
   timeoutSeconds: Type.Optional(
     Type.Number({
-      description: `Inactivity timeout in seconds (5-3600, default ${DEFAULT_TIMEOUT_SECONDS}); resets on agent activity up to a 2h hard cap.`,
+      description: `Inactivity timeout in seconds (5-3600, default ${DEFAULT_TIMEOUT_SECONDS}); resets on agent activity up to the wall-clock ceiling (8h by default, PI_VIBE_ACP_MAX_PROMPT_MS).`,
       minimum: 5,
       maximum: 3600,
     }),

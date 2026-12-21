@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
-import { AcpAbortError, AcpClient, AcpTimeoutError, resolveCommand } from "../extensions/lib/acp-client.js";
+import {
+  AcpAbortError,
+  AcpClient,
+  AcpTimeoutError,
+  DEFAULT_PROMPT_MAX_TIMEOUT_MS,
+  PROMPT_MAX_TIMEOUT_ENV,
+  resolveCommand,
+  resolvePromptMaxTimeoutMs,
+} from "../extensions/lib/acp-client.js";
 import { explainTurnError } from "../extensions/lib/vibe.js";
 import { supportsSessionClose } from "../extensions/lib/protocol.js";
 import { fakeAgent, delay, waitFor } from "./helpers.js";
@@ -305,6 +313,49 @@ test("aborting session/prompt prevents subsequent session/update notifications f
     await assert.rejects(pending, AcpAbortError);
     // Wait past the inactivity window to verify no stray timer fires.
     await delay(120);
+  } finally {
+    await client.dispose();
+  }
+});
+
+test("PI_VIBE_ACP_MAX_PROMPT_MS overrides the wall-clock ceiling, 0 disables it", () => {
+  assert.equal(DEFAULT_PROMPT_MAX_TIMEOUT_MS, 8 * 60 * 60 * 1_000);
+  assert.equal(resolvePromptMaxTimeoutMs(900_000, {}), DEFAULT_PROMPT_MAX_TIMEOUT_MS);
+  // Unset: an explicitly longer inactivity deadline also raises the ceiling.
+  assert.equal(resolvePromptMaxTimeoutMs(10 * 60 * 60 * 1_000, {}), 10 * 60 * 60 * 1_000);
+  // Set: used as given, even below the inactivity deadline.
+  assert.equal(resolvePromptMaxTimeoutMs(900_000, { [PROMPT_MAX_TIMEOUT_ENV]: "250" }), 250);
+  assert.equal(resolvePromptMaxTimeoutMs(900_000, { [PROMPT_MAX_TIMEOUT_ENV]: "0" }), 0);
+  // A disabled inactivity timer also disables the wall clock.
+  assert.equal(resolvePromptMaxTimeoutMs(0, { [PROMPT_MAX_TIMEOUT_ENV]: "250" }), 0);
+  // Invalid values keep the default guard instead of disabling or crashing.
+  assert.equal(resolvePromptMaxTimeoutMs(900_000, { [PROMPT_MAX_TIMEOUT_ENV]: "soon" }), DEFAULT_PROMPT_MAX_TIMEOUT_MS);
+  assert.equal(resolvePromptMaxTimeoutMs(900_000, { [PROMPT_MAX_TIMEOUT_ENV]: "-1" }), DEFAULT_PROMPT_MAX_TIMEOUT_MS);
+});
+
+test("a configured wall-clock ceiling stops a chatty prompt below the default", async (t) => {
+  const agent = fakeAgent("keepalive-updates");
+  const previous = process.env[PROMPT_MAX_TIMEOUT_ENV];
+  process.env[PROMPT_MAX_TIMEOUT_ENV] = "250";
+  t.after(() => {
+    if (previous === undefined) delete process.env[PROMPT_MAX_TIMEOUT_ENV];
+    else process.env[PROMPT_MAX_TIMEOUT_ENV] = previous;
+    agent.cleanup();
+  });
+  const client = connect(agent);
+  try {
+    const session = await client.newSession(agent.dir);
+    // Updates arrive every 80ms, keeping the 5000ms inactivity timer alive, but
+    // the configured 250ms ceiling must still end the prompt.
+    await assert.rejects(
+      client.prompt(session.sessionId, "chatty forever"),
+      (error: unknown) => {
+        assert.ok(error instanceof AcpTimeoutError);
+        assert.equal(error.kind, "hard-cap");
+        assert.match(error.message, /hard time limit of 250ms/);
+        return true;
+      },
+    );
   } finally {
     await client.dispose();
   }

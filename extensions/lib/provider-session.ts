@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AssistantMessage, Message, ToolResultMessage } from "@earendil-works/pi-ai";
-import { AcpAbortError, AcpClient, AcpTimeoutError, resolveCommand } from "./acp-client.js";
+import { AcpAbortError, AcpClient, AcpTimeoutError, resolveCommand, resolvePromptMaxTimeoutMs } from "./acp-client.js";
 import {
   planClientRequest,
   settleClientResult,
@@ -364,12 +364,6 @@ const DEFAULT_PROVIDER_TIMEOUT_MS = 900_000;
  */
 const LAUNCH_ENV_NAMES = ["PATH", "HOME", "XDG_CONFIG_HOME", "VIBE_HOME"] as const;
 
-/**
- * Hard ceiling for a turn that delegates actions to Pi. Approvals and commands
- * make a single step arbitrarily long, so the inactivity deadline alone would
- * fire mid-thought; this bounds the whole prompt instead, whatever it is doing.
- */
-const BRIDGED_PROMPT_MAX_MS = 2 * 60 * 60 * 1_000;
 /**
  * Deadline for an action parked on Pi.
  *
@@ -1504,13 +1498,13 @@ export class VibeSessionPool {
     options: VibeProviderTurnOptions,
   ): void {
     const abort = new AbortController();
-    const bridging = session.bridgeKey !== "";
     // The inactivity deadline applies to every prompt: an agent that goes quiet
-    // is stuck whether or not it can delegate. A bridged turn is not unbounded —
-    // the parked wait has its own deadline, and this ceiling still caps the whole
-    // prompt whatever it is doing.
+    // is stuck whether or not it can delegate. The wall-clock ceiling is
+    // resolved per prompt from the turn's environment (default 8h, configurable
+    // with PI_VIBE_ACP_MAX_PROMPT_MS), so a long active task is not cut off while
+    // an agent that only emits keepalives still is.
     const timeoutMs = options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
-    const maxTimeoutMs = bridging ? BRIDGED_PROMPT_MAX_MS : undefined;
+    const maxTimeoutMs = resolvePromptMaxTimeoutMs(timeoutMs, effectiveEnv(options));
     session.pending = {
       abort,
       settled: session.client

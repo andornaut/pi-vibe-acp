@@ -13,6 +13,7 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { calculateContextTokens, estimateTokens } from "@earendil-works/pi-coding-agent";
+import { PROMPT_MAX_TIMEOUT_ENV } from "../extensions/lib/acp-client.js";
 import { createVibeProvider, createVibeRuntime, VIBE_API_ID, VIBE_PROVIDER_ID } from "../extensions/lib/provider.js";
 import {
   buildThinkingLevelMap,
@@ -2496,6 +2497,34 @@ test("a prewarm also waits for a reaped worker's settings to be restored", withT
     await warming;
     assert.equal(spawnCount(spawnLog), 2, "prewarm never opened its own agent");
     assert.ok(pool.getStatus(dir), "prewarm left nothing warm");
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("a provider turn honors the wall-clock ceiling from its environment overlay", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  try {
+    await assert.rejects(
+      pool.runTurn({
+        cwd: dir,
+        messages: [systemMessage("Stay brief."), userMessage("Take a long time")],
+        model: "fake-one",
+        permission: "deny",
+        command: process.execPath,
+        args: [FAKE_AGENT, "--behavior", "keepalive-updates", "--report", join(dir, "report.json")],
+        // The overlay, not process.env, is what the turn's agent runs with.
+        env: { ...process.env, [PROMPT_MAX_TIMEOUT_ENV]: "250" },
+        // The inactivity window is far longer, so only the wall clock can fire.
+        timeoutMs: 60_000,
+        abortGraceMs: 50,
+      }),
+      (error: unknown) => {
+        assert.match(String(error), /hard time limit of 250ms/);
+        assert.match(String(error), new RegExp(PROMPT_MAX_TIMEOUT_ENV));
+        return true;
+      },
+    );
   } finally {
     await pool.reset();
   }

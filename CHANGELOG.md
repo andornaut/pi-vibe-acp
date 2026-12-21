@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- The wall-clock ceiling on an active prompt is now 8 hours instead of 2 and is
+  configurable with `PI_VIBE_ACP_MAX_PROMPT_MS` in milliseconds (`0` removes it,
+  leaving the inactivity timeout as the bound). Long Vibe turns no longer fail
+  mid-task at 2h with "session/prompt reached its hard time limit", and the
+  error text names the setting when it does fire.
+
 ## [0.7.0] - 2026-12-20
 
 - Fix: a branch rewound behind the Vibe conversation it belongs to no longer
