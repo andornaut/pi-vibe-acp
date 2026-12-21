@@ -136,7 +136,7 @@ Pi's conversation.
 | `mode` | Vibe's config | Vibe approval policy for the session: `ask`, `accept-edits`, `smart-approve`, `auto-approve`. |
 | `model` | Vibe's config | Vibe model alias, spelled exactly as `vibe-acp` reports it. |
 | `thinking` | Vibe's config | `off`, `low`, `medium`, `high`, `xhigh`, `max`. |
-| `timeoutSeconds` | `900` | Inactivity timeout in seconds, 5–3600 (resets on agent activity, 2h hard cap). |
+| `timeoutSeconds` | `900` | Inactivity timeout in seconds, 5–3600 (resets on agent activity; wall-clock ceiling is 8h by default, see `PI_VIBE_ACP_MAX_PROMPT_MS`). |
 
 The pending call reports what Vibe is doing — `starting vibe-acp`, `thinking`,
 `running tools`, `replying`, and `silent 12s` when the agent has gone quiet. The
@@ -292,14 +292,16 @@ Vibe kept a different model or mode, the tool result says so.
   is dropped and `details.truncated` is set.
 - A turn fails after `timeoutSeconds` without activity for its session and
   reports the silence ("no update from the agent for 12m"). Separate from
-  inactivity, a prompt hits a 2h hard limit even if the agent is still active.
+  inactivity, a prompt hits a wall-clock ceiling even if the agent is still
+  active (8h by default; set `PI_VIBE_ACP_MAX_PROMPT_MS` in milliseconds to
+  change it, or `0` to remove it and keep only the inactivity deadline).
   The tool tears down the agent after either timeout.
 - A provider turn parked on a bridged Pi action runs on its own 30-minute clock
   instead of the inactivity one: Vibe is blocked on Pi — which may be waiting on
   your approval — so its silence there is expected. The same holds while a
-  permission dialog is open. Either way the prompt's 2h ceiling still applies,
-  and an expired parked deadline fails the action with an error and closes the
-  worker rather than holding an agent nobody can resume.
+  permission dialog is open. Either way the prompt's wall-clock ceiling still
+  applies, and an expired parked deadline fails the action with an error and
+  closes the worker rather than holding an agent nobody can resume.
 - A warm worker nothing has prompted for 15 minutes is closed, so leaving
   `/model` on Vibe for hours does not hold a 160-280 MB agent. Set
   `PI_VIBE_ACP_IDLE_REAP_MS` to change the window; `0` keeps it open.
@@ -318,7 +320,7 @@ Vibe kept a different model or mode, the tool result says so.
   work: the error says it is not retried and Pi starts no second attempt.
   Failures before the prompt is sent (spawn, handshake, applying options) keep
   their own wording and whatever Pi makes of it; an abort, a rejected prompt, or
-  the 2h hard limit is final because a replay cannot change the answer.
+  the wall-clock limit is final because a replay cannot change the answer.
 - A finished tool call returns its answer before the agent process has exited
   (measured 1.45s of shutdown). `session_shutdown` waits for any shutdown still
   in flight, so nothing is left behind.
@@ -413,6 +415,12 @@ agent's frames are gone once consumed.
 `PI_VIBE_ACP_NO_PREWARM=1` disables the warm-agent handshake described next, and
 `PI_VIBE_ACP_IDLE_REAP_MS` sets how long a warm worker may sit unprompted before
 it is closed (default 900000; `0` never reaps).
+
+`PI_VIBE_ACP_MAX_PROMPT_MS` sets the wall-clock ceiling for one prompt in
+milliseconds (default 28800000, 8 hours; `0` disables it). It applies to provider
+turns and to the `vibe` tool, which reads the environment of the process rather
+than a per-call value. The inactivity timeout remains the bound for a silent
+agent.
 
 Pi's own cache warmer is always stopped for `vibe/*` models, including when
 `cacheWarming` is enabled globally or for the model: it warms an HTTP provider by

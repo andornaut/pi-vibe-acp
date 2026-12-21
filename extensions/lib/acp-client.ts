@@ -1,5 +1,6 @@
 import { FrameTooLargeError, readFrames, startAgentProcess, type AgentProcess } from "@juanbenjumea/pi-agent-runtime";
 import { debugLog } from "./debug.js";
+import { readEnvVar } from "./env.js";
 import {
   AGENT_METHODS,
   CLIENT_METHODS,
@@ -63,9 +64,34 @@ const STDERR_TAIL_BYTES = 8 * 1024;
 // supply their own budget and session close has its own shorter deadline.
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_ABORT_GRACE_MS = 5_000;
+/** Env var overriding the wall-clock prompt ceiling; `0` removes it. */
+export const PROMPT_MAX_TIMEOUT_ENV = "PI_VIBE_ACP_MAX_PROMPT_MS";
 /** Hard wall-clock ceiling for an active prompt whose inactivity timer keeps resetting. */
-const DEFAULT_PROMPT_MAX_TIMEOUT_MS = 2 * 60 * 60 * 1_000;
+export const DEFAULT_PROMPT_MAX_TIMEOUT_MS = 8 * 60 * 60 * 1_000;
 const TERMINATE_GRACE_MS = 2_500;
+
+/**
+ * Resolve the wall-clock ceiling for one prompt.
+ *
+ * `PROMPT_MAX_TIMEOUT_ENV` overrides the default in milliseconds; `0` disables
+ * the wall clock while keeping the inactivity deadline, so a stuck agent is
+ * still bounded by silence. When set, the value is used as given (it may be
+ * lower than the inactivity deadline, in which case the wall clock wins). When
+ * unset, the default applies and a longer caller-chosen `timeoutMs` extends it.
+ * Invalid values fall back to the default.
+ */
+export function resolvePromptMaxTimeoutMs(
+  timeoutMs: number | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  if (timeoutMs === 0) return 0;
+  const raw = readEnvVar(env, PROMPT_MAX_TIMEOUT_ENV)?.trim();
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.round(parsed);
+  }
+  return Math.max(DEFAULT_PROMPT_MAX_TIMEOUT_MS, timeoutMs ?? 0);
+}
 
 /** Command to spawn. A blank override means "not set", not "spawn nothing". */
 export function resolveCommand(command?: string): string {
@@ -317,9 +343,7 @@ export class AcpClient {
     const maxTimeoutMs =
       options.maxTimeoutMs !== undefined
         ? options.maxTimeoutMs
-        : options.timeoutMs === 0
-          ? 0
-          : Math.max(DEFAULT_PROMPT_MAX_TIMEOUT_MS, options.timeoutMs ?? 0);
+        : resolvePromptMaxTimeoutMs(options.timeoutMs);
     return this.request<AcpPromptResult>(
       AGENT_METHODS.prompt,
       { sessionId, prompt: [{ type: "text", text }] },

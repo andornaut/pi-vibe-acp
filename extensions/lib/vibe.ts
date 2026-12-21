@@ -1,5 +1,11 @@
 import { statSync } from "node:fs";
-import { AcpAbortError, AcpClient, AcpTimeoutError } from "./acp-client.js";
+import {
+  AcpAbortError,
+  AcpClient,
+  AcpTimeoutError,
+  PROMPT_MAX_TIMEOUT_ENV,
+  resolvePromptMaxTimeoutMs,
+} from "./acp-client.js";
 import { piRetriesFailure } from "./retry.js";
 import {
   AGENT_METHODS,
@@ -277,6 +283,7 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
       const result = await client.prompt(sessionId, options.prompt, {
         signal: options.signal,
         timeoutMs,
+        maxTimeoutMs: resolvePromptMaxTimeoutMs(timeoutMs, options.env ?? process.env),
       });
       stopReason = result.stopReason ?? "end_turn";
       cancelled = stopReason === "cancelled";
@@ -758,7 +765,7 @@ function describeFailure(error: unknown, authMethodCount: number, context: TurnE
         return `${error.message}. Vibe did not finish applying its session settings.`;
       case AGENT_METHODS.prompt:
         if (error.kind === "hard-cap") {
-          return `${error.message}. Retry with a smaller task.`;
+          return `${error.message}. Split the task or raise ${PROMPT_MAX_TIMEOUT_ENV}.`;
         }
         break;
       default:
