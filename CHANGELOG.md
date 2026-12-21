@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-21
+
 - Expose Pi's active tools to Vibe over a loopback MCP bridge passed in ACP
   `session/new` (on by default). Vibe sees them as `mcp_pi.*` tools; each call
   is emitted as a real Pi `toolCall`, so Pi renders, approves, and runs it and
