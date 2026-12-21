@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- Expose Pi's active tools to Vibe over a loopback MCP bridge passed in ACP
+  `session/new` (on by default). Vibe sees them as `mcp_pi.*` tools; each call
+  is emitted as a real Pi `toolCall`, so Pi renders, approves, and runs it and
+  resumes the same Vibe turn with its result. `codemode` is included, and long
+  calls escalate to a poll tool inside Vibe's 60s MCP timeout. Toggle with
+  `/vibe bridge on|off` or `PI_VIBE_ACP_BRIDGE=0`. A user opt-in
+  `/vibe bridge-only on|off` or `PI_VIBE_ACP_BRIDGE_ONLY=1` selects a bundled
+  `pi-bridge` Vibe agent profile that disables Vibe's native tools.
+
 ## [0.7.1] - 2026-12-21
 
 - The wall-clock ceiling on an active prompt is now 8 hours instead of 2 and is

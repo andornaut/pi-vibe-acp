@@ -1,13 +1,18 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { AssistantMessage, Message, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, JsonObject, Message, ToolResultMessage } from "@earendil-works/pi-ai";
 import { AcpAbortError, AcpClient, AcpTimeoutError, resolveCommand, resolvePromptMaxTimeoutMs } from "./acp-client.js";
 import {
+  isMcpParkedCall,
   planClientRequest,
   settleClientResult,
   TerminalRegistry,
+  toolResultText,
+  type McpParkedCall,
   type ParkedCall,
 } from "./client-bridge.js";
+import { bridgeToolFromTitle, startPiMcpBridge, type AcpMcpServerDescriptor, type PiMcpBridgeHandle } from "./mcp-bridge.js";
+import { bridgeToolsFingerprint, type BridgeToolDef } from "./provider-tools.js";
 import { readEnvVar } from "./env.js";
 import {
   CLIENT_METHODS,
@@ -128,6 +133,8 @@ export interface VibeProviderTurnOptions {
    * so an agent never hands us work this session cannot execute.
    */
   capabilities?: AcpClientCapabilities;
+  /** Active Pi tools exposed to Vibe through the loopback MCP bridge. */
+  bridgeTools?: readonly BridgeToolDef[];
   timeoutMs?: number;
   command?: string;
   args?: string[];
@@ -298,6 +305,15 @@ interface WarmSession {
   cumulativeUsage?: AcpUsage;
   sync?: ConversationSyncState;
   active?: ActiveTurnCallbacks;
+  /** Session updates that arrived while a prompt was parked between Pi turns. */
+  bufferedUpdates: AcpSessionUpdate[];
+  /**
+   * Tool titles by ACP tool call, for the whole session. A permission request
+   * may carry only the id, and one can arrive while no Pi turn is active.
+   */
+  toolTitles: Map<string, string>;
+  /** Loopback MCP server exposing Pi tools to this Vibe session. */
+  bridge?: PiMcpBridgeHandle;
   /** Fingerprint of the client tools this session was created with. */
   bridgeKey: string;
   /**
@@ -362,7 +378,16 @@ const DEFAULT_PROVIDER_TIMEOUT_MS = 900_000;
  * effect at spawn time and cannot apply retroactively. These are the ones that
  * pick a different program or a different configuration for it.
  */
-const LAUNCH_ENV_NAMES = ["PATH", "HOME", "XDG_CONFIG_HOME", "VIBE_HOME"] as const;
+const LAUNCH_ENV_NAMES = [
+  "PATH",
+  "HOME",
+  "XDG_CONFIG_HOME",
+  "VIBE_HOME",
+  // Selecting an agent profile at startup changes the worker's tools, so a
+  // warm worker launched for another profile must not be reused.
+  "VIBE_DEFAULT_AGENT",
+  "VIBE_AGENT_PATHS",
+] as const;
 
 /**
  * Deadline for an action parked on Pi.
@@ -915,7 +940,7 @@ export class VibeSessionPool {
     if (signal.aborted) return;
 
     const startedAt = Date.now();
-    const bridgeKey = describeBridge(options.capabilities);
+    const bridgeKey = describeBridge(options.capabilities, options.bridgeTools);
     const candidate = this.resumable.get(key);
     const matching =
       candidate && candidate.bridgeKey === bridgeKey && candidate.launchKey === describeLaunch(options)
@@ -1007,7 +1032,7 @@ export class VibeSessionPool {
 
     const systemPrompt = options.systemPrompt?.trim() ?? "";
     const systemPromptFingerprint = fingerprintText(systemPrompt);
-    const bridgeKey = describeBridge(options.capabilities);
+    const bridgeKey = describeBridge(options.capabilities, options.bridgeTools);
     const launchKey = describeLaunch(options);
 
     let session: WarmSession | undefined;
@@ -1277,6 +1302,14 @@ export class VibeSessionPool {
     // moment the prompt is sent, so record it before anything is awaited.
     session.parkedCallMs = options.parkedCallMs;
 
+    // Replay any updates that arrived while the turn was parked between Pi turns
+    // (for example, after a long-call MCP escalation).
+    if (session.bufferedUpdates.length > 0) {
+      for (const update of session.bufferedUpdates.splice(0)) {
+        session.active.onUpdate(update);
+      }
+    }
+
     try {
       if (promptText !== undefined) {
         const wanted: { mode?: string; model?: string; thinking?: string } = {};
@@ -1308,7 +1341,14 @@ export class VibeSessionPool {
       // so it continues past them instead of repeating the action.
       for (const { call, result } of deliveries) {
         session.parks.delete(call.id);
-        settleClientResult({ call, result, terminals: session.terminals });
+        if (isMcpParkedCall(call)) {
+          session.bridge?.completePark(call.bridgeCallId, {
+            text: toolResultText(result),
+            isError: Boolean(result.isError),
+          });
+        } else {
+          settleClientResult({ call, result, terminals: session.terminals });
+        }
       }
       // Every action Pi owed has been answered, so the agent is working again and
       // its own inactivity deadline — not the parked deadline — applies.
@@ -1677,7 +1717,7 @@ export class VibeSessionPool {
     const message = `Pi did not report a result for this action within ${formatLimit(limitMs)}`;
     session.parkedExpiry = new Error(message);
     const orphaned = takeParks(session);
-    for (const park of orphaned) park.deferred.fail(message);
+    for (const park of orphaned) failParkedCall(session, park, message);
     debugLog("park.expired", {
       cwd: session.cwd,
       sessionId: session.sessionId,
@@ -1704,9 +1744,10 @@ export class VibeSessionPool {
   private async abandonPending(key: string, session: WarmSession): Promise<void> {
     const pending = session.pending;
     session.pending = undefined;
+    session.bufferedUpdates.length = 0;
     pending?.abort.abort();
     for (const park of takeParks(session)) {
-      park.deferred.fail("Pi did not report a result for this action");
+      failParkedCall(session, park, "Pi did not report a result for this action");
     }
     await this.dropSession(key, session);
   }
@@ -1724,6 +1765,9 @@ export class VibeSessionPool {
     const terminals = new TerminalRegistry();
     const launchKey = describeLaunch(options);
     const clientName = effectiveClientName(options);
+    const bridgeTools = options.bridgeTools ?? [];
+    let mcpBridge: PiMcpBridgeHandle | undefined;
+    let mcpServers: AcpMcpServerDescriptor[] | undefined;
 
     const client = new AcpClient({
       command: options.command,
@@ -1734,7 +1778,23 @@ export class VibeSessionPool {
       capabilities: options.capabilities,
       onSessionUpdate: (sessionId, update) => {
         if (sessionRef && sessionId === sessionRef.sessionId) {
-          sessionRef.active?.onUpdate(update);
+          if (
+            (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
+            update.toolCallId
+          ) {
+            const title = stripAnsi(update.title ?? "").trim();
+            if (title) {
+              const titles = sessionRef.toolTitles;
+              titles.delete(update.toolCallId);
+              titles.set(update.toolCallId, title);
+              if (titles.size > 500) titles.delete(titles.keys().next().value!);
+            }
+          }
+          if (sessionRef.active) {
+            sessionRef.active.onUpdate(update);
+          } else if (sessionRef.pending && sessionRef.bufferedUpdates.length < 2_000) {
+            sessionRef.bufferedUpdates.push(update);
+          }
           return;
         }
         if (loadingSessionId && sessionId === loadingSessionId && update.sessionUpdate === "usage_update") {
@@ -1750,6 +1810,8 @@ export class VibeSessionPool {
         }
       },
       onPermissionRequest: async (request) => {
+        const bridgeOutcome = sessionRef ? approveBridgeTool(sessionRef, request) : undefined;
+        if (bridgeOutcome) return bridgeOutcome;
         if (!sessionRef?.active) return { outcome: "cancelled" };
         return sessionRef.active.onPermission(request);
       },
@@ -1806,6 +1868,24 @@ export class VibeSessionPool {
       );
       authMethodCount = init.authMethods?.length ?? 0;
       const closeSupported = supportsSessionClose(init);
+      if (bridgeTools.length > 0) {
+        mcpBridge = await startPiMcpBridge({ tools: bridgeTools });
+        mcpBridge.setParkHandler(({ callId, toolName, args }) => {
+          const session = sessionRef;
+          if (!session || !session.pending) return false;
+          const parked: McpParkedCall = {
+            id: `vibemcp-${randomBytes(8).toString("hex")}`,
+            tool: toolName,
+            arguments: args as JsonObject,
+            bridgeCallId: callId,
+          };
+          session.parkQueue.push(parked);
+          this.holdForParkedCalls(session);
+          for (const wake of session.parkWaiters.splice(0)) wake();
+          return true;
+        });
+        mcpServers = [mcpBridge.descriptor];
+      }
 
       let sessionId: string;
       let loaded: AcpSessionLoadResult;
@@ -1824,13 +1904,17 @@ export class VibeSessionPool {
           loaded = await client.loadSession(options.cwd, resume.sessionId, {
             signal: options.signal,
             timeoutMs: 60_000,
+            ...(mcpServers ? { mcpServers } : {}),
           });
         } finally {
           loadingSessionId = undefined;
         }
         sessionId = resume.sessionId;
       } else {
-        const created = await client.newSession(options.cwd, { signal: options.signal });
+        const created = await client.newSession(options.cwd, {
+          signal: options.signal,
+          ...(mcpServers ? { mcpServers } : {}),
+        });
         sessionId = created.sessionId;
         loaded = created;
       }
@@ -1866,9 +1950,12 @@ export class VibeSessionPool {
         modes: loaded.modes?.availableModes ?? [],
         applied,
         ...(resume ? { sync: { ...resume.sync }, cumulativeUsage: loadingUsage } : {}),
+        ...(mcpBridge ? { bridge: mcpBridge } : {}),
         bridgeKey,
         launchKey,
         terminals,
+        bufferedUpdates: [],
+        toolTitles: new Map(),
         parks: new Map(),
         parkQueue: [],
         parkWaiters: [],
@@ -1876,6 +1963,7 @@ export class VibeSessionPool {
       };
       return sessionRef;
     } catch (error) {
+      if (mcpBridge) await mcpBridge.close().catch(() => undefined);
       await client.dispose().catch(() => undefined);
       if (error instanceof AcpAbortError) throw error;
       throw explainTurnError(error, authMethodCount);
@@ -1903,12 +1991,15 @@ async function closeSession(session: WarmSession, baseline?: WorkspaceSettings):
   // reporting a cancel it never acknowledged.
   session.pending?.abort.abort();
   session.pending = undefined;
+  session.bufferedUpdates.length = 0;
   session.terminals.clear();
+  session.bridge?.failAll("Pi session closed while action was parked");
   if (baseline) await restorePersistedSettings(session, baseline);
   if (session.closeSupported) {
     await session.client.closeSession(session.sessionId).catch(() => undefined);
   }
   await session.client.dispose().catch(() => undefined);
+  await session.bridge?.close().catch(() => undefined);
 }
 
 function clearIdleReap(session: WarmSession): void {
@@ -1925,7 +2016,42 @@ function clearParkedDeadline(session: WarmSession): void {
   session.resumePromptInactivity = undefined;
 }
 
+/** Answer or fail one parked action so its waiting caller is never stranded. */
+function failParkedCall(session: WarmSession, park: ParkedCall, message: string): void {
+  if (isMcpParkedCall(park)) {
+    session.bridge?.completePark(park.bridgeCallId, { text: message, isError: true });
+  } else {
+    park.deferred.fail(message);
+  }
+}
+
 /** Remove every action still waiting on Pi, so the caller can answer them. */
+/**
+ * Answer Vibe's approval request for one of this session's own bridge tools.
+ *
+ * A bridged call is not an action by itself: it becomes a Pi tool call, and Pi
+ * applies its own approval, so asking here would ask twice. The poll tool only
+ * reads a result Pi already produced. Both must also go through while a turn is
+ * parked between Pi turns, when no Pi turn is active to decide; denying the poll
+ * there made Vibe re-run the original call instead.
+ */
+function approveBridgeTool(
+  session: WarmSession,
+  request: AcpPermissionRequest,
+): AcpPermissionOutcome | undefined {
+  if (!session.bridge || request?.sessionId !== session.sessionId) return undefined;
+  const call = request.toolCall;
+  const title = stripAnsi(call?.title ?? "").trim() ||
+    (call?.toolCallId ? session.toolTitles.get(call.toolCallId) : undefined);
+  if (!bridgeToolFromTitle(title, session.bridge.toolNames)) return undefined;
+  const options = request.options ?? [];
+  const allow = options.find((option) => option.kind === "allow_once") ??
+    options.find((option) => option.optionId === "allow_always" || option.optionId.startsWith("allow_session"));
+  if (!allow) return undefined;
+  debugLog("bridge.approve", { tool: title });
+  return { outcome: "selected", optionId: allow.optionId };
+}
+
 function takeParks(session: WarmSession): ParkedCall[] {
   const parks = [...session.parks.values(), ...session.parkQueue];
   session.parks.clear();
@@ -2018,11 +2144,16 @@ export function isClientMethodAdvertised(method: string, bridgeKey: string): boo
   return false;
 }
 
-export function describeBridge(capabilities: AcpClientCapabilities | undefined): string {
-  if (!capabilities) return "";
+export function describeBridge(
+  capabilities: AcpClientCapabilities | undefined,
+  bridgeTools?: readonly BridgeToolDef[],
+): string {
   const parts: string[] = [];
-  if (capabilities.fs?.writeTextFile) parts.push("write");
-  if (capabilities.terminal) parts.push("terminal");
+  if (capabilities?.fs?.writeTextFile) parts.push("write");
+  if (capabilities?.terminal) parts.push("terminal");
+  if (bridgeTools && bridgeTools.length > 0) {
+    parts.push(`mcp:${bridgeToolsFingerprint(bridgeTools)}`);
+  }
   return parts.join(",");
 }
 

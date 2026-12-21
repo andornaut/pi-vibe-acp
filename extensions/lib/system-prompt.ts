@@ -43,19 +43,56 @@ function delegatedRuntimeNote(delegated: readonly string[]): string {
 }
 
 /**
+ * The note when Pi's tools are exposed through the loopback MCP bridge.
+ *
+ * Vibe names bridged tools with the server prefix, so the model has to know
+ * both the prefix and that these are the preferred path: they render and run
+ * in Pi, unlike Vibe's own built-ins.
+ */
+function bridgedRuntimeNote(
+  bridged: readonly string[],
+  delegated: readonly string[] | undefined,
+  bridgeOnly: boolean,
+): string {
+  const lines = [
+    "<pi_acp_runtime>",
+    "You are running as the model behind Pi's ACP provider, not inside Pi's own agent loop.",
+    'Pi\'s active tools are exposed to you over MCP from the server named "pi". Depending on the Vibe version they appear as `mcp_pi.<tool>` or `pi_<tool>` (for example `mcp_pi.codemode` or `pi_codemode`).',
+    `Bridged Pi tools in this session (names on the "pi" server): ${bridged.join(", ")}.`,
+    "Prefer these bridged Pi tools for all tool work: Pi executes them with its own permissions, diffs, and rendering, and returns its real result.",
+    ...(bridged.includes("codemode")
+      ? ["Use the pi server's `codemode` tool to batch multiple Pi tool calls in one script when several actions are needed."]
+      : []),
+    bridgeOnly
+      ? "Vibe's own built-in tools are disabled in this session; every action must go through the bridged Pi tools."
+      : "Use Vibe's own built-in tools only as a fallback when no bridged Pi tool covers the action.",
+  ];
+  if (delegated && delegated.length > 0) {
+    lines.push(`Pi also executes these actions through ACP delegation: ${delegated.join(", ")}.`);
+  }
+  lines.push("Put what matters in your reply: Pi displays your text.");
+  lines.push("</pi_acp_runtime>");
+  return lines.join("\n");
+}
+
+/**
  * Build the prompt Pi hands Vibe: the project instructions, minus Pi's tool inventory,
  * plus a note about the runtime Vibe is actually in.
  *
  * Vibe runs its own agent loop with its own tools, so a prompt advertising Pi's tools
  * (`read`, `bash`, `edit`, MCP servers, codemode) describes a harness the model is not
  * in. Everything else Pi contributes — AGENTS.md, skills, cwd, docs — still applies.
+ * With the MCP bridge active those sections describe tools Vibe can call, so they
+ * stay and the runtime note names the "pi" MCP server they come from.
  */
 export function buildVibeSystemPrompt(
   messages: readonly Message[],
-  options: { delegated?: readonly string[] } = {},
+  options: { delegated?: readonly string[]; bridged?: readonly string[]; bridgeOnly?: boolean } = {},
 ): string {
-  const note =
-    options.delegated && options.delegated.length > 0
+  const bridged = options.bridged && options.bridged.length > 0 ? options.bridged : undefined;
+  const note = bridged
+    ? bridgedRuntimeNote(bridged, options.delegated, options.bridgeOnly ?? false)
+    : options.delegated && options.delegated.length > 0
       ? delegatedRuntimeNote(options.delegated)
       : RUNTIME_NOTE;
   const replayed = replaySystemMessages(messages);
@@ -63,7 +100,7 @@ export function buildVibeSystemPrompt(
 
   const sections = Object.fromEntries(
     Object.entries(replayed.sections ?? {}).filter(
-      ([name, value]) => value !== null && !OMITTED_SECTIONS.has(name),
+      ([name, value]) => value !== null && (bridged !== undefined || !OMITTED_SECTIONS.has(name)),
     ),
   ) as Record<string, string>;
 

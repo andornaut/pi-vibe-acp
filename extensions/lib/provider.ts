@@ -2,6 +2,7 @@ import {
   clampThinkingLevel,
   createAssistantMessageEventStream,
   createProvider,
+  getCurrentTools,
   type Api,
   type AssistantMessage,
   type AssistantMessageEventStream,
@@ -16,6 +17,7 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
+import { fileURLToPath } from "node:url";
 import type { AcpClientCapabilities } from "./protocol.js";
 import {
   discoverVibeModels,
@@ -30,6 +32,11 @@ import { debugLog } from "./debug.js";
 import { readEnvVar } from "./env.js";
 import { formatDuration, previewText } from "./render.js";
 import { buildVibeSystemPrompt } from "./system-prompt.js";
+import {
+  projectBridgeTools,
+  type BridgeToolDef,
+  type ProviderToolSource,
+} from "./provider-tools.js";
 import { VIBE_PERMISSIONS, type VibePermission } from "./vibe.js";
 
 /** Coalesce rapid Vibe chunks before pushing to Pi so the TUI does not re-render per token. */
@@ -41,11 +48,25 @@ const PROVIDER_ENV_NAMES = [
   "PI_VIBE_ACP_MODE",
   "PI_VIBE_ACP_PERMISSION",
   "PI_VIBE_ACP_CLIENT_TOOLS",
+  "PI_VIBE_ACP_BRIDGE",
+  "PI_VIBE_ACP_BRIDGE_ONLY",
 ] as const;
+
+/** Vibe agent profile bundled with the extension for bridge-only mode. */
+const BRIDGE_ONLY_AGENT_NAME = "pi-bridge";
+const BRIDGE_ONLY_AGENT_DIR = fileURLToPath(new URL("../agents", import.meta.url));
 
 export interface VibeProviderRuntimeSettings {
   mode?: string;
   permission?: VibePermission;
+  /** Expose Pi tools to Vibe over the loopback MCP bridge (default on). */
+  bridge?: boolean;
+  /**
+   * Run Vibe with its native tools disabled so every action goes through the
+   * bridged Pi tools. Off by default: this is a user opt-in, and requires the
+   * bridge to be on.
+   */
+  bridgeOnly?: boolean;
 }
 
 export interface VibeProviderUiBridge {
@@ -64,6 +85,8 @@ export interface CreateVibeProviderOptions {
    * the first turn will. Without it a bridged turn cannot adopt the prewarm.
    */
   getActiveToolNames?: () => ReadonlySet<string>;
+  /** Pi's active tool definitions, so a prewarm opens the same MCP bridge toolset. */
+  getActiveTools?: () => readonly ProviderToolSource[];
   getSettings: () => VibeProviderRuntimeSettings;
   ui?: VibeProviderUiBridge;
   /** Override for tests. */
@@ -90,6 +113,65 @@ function parsePermissionEnv(raw: string | undefined): VibePermission | undefined
   if (!raw) return undefined;
   const trimmed = raw.trim() as VibePermission;
   return VIBE_PERMISSIONS.includes(trimmed) ? trimmed : undefined;
+}
+
+/** Whether the MCP bridge is on for this turn: explicit setting, then env, default on. */
+export function bridgeEnabled(settings: VibeProviderRuntimeSettings, env: NodeJS.ProcessEnv): boolean {
+  if (typeof settings.bridge === "boolean") return settings.bridge;
+  const raw = readEnvVar(env, "PI_VIBE_ACP_BRIDGE")?.trim().toLowerCase();
+  if (!raw) return true;
+  return raw !== "0" && raw !== "false" && raw !== "off" && raw !== "no";
+}
+
+/** Whether bridge-only mode is requested: explicit setting, then env, default off. */
+export function bridgeOnlyEnabled(
+  settings: VibeProviderRuntimeSettings,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  if (typeof settings.bridgeOnly === "boolean") return settings.bridgeOnly;
+  const raw = readEnvVar(env, "PI_VIBE_ACP_BRIDGE_ONLY")?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "on" || raw === "yes";
+}
+
+function setEnvValue(env: NodeJS.ProcessEnv, name: string, value: string): void {
+  const wanted = name.toUpperCase();
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === wanted) delete env[key];
+  }
+  env[name] = value;
+}
+
+/**
+ * Point the spawned Vibe process at the bundled bridge-only agent profile.
+ *
+ * Both settings go through Vibe's own environment config layer, so nothing is
+ * written to the user's `~/.vibe` config. Existing `VIBE_AGENT_PATHS` entries
+ * are preserved.
+ */
+export function applyBridgeOnlyEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const rawPaths = readEnvVar(env, "VIBE_AGENT_PATHS");
+  const paths: string[] = [];
+  if (rawPaths) {
+    try {
+      const parsed = JSON.parse(rawPaths);
+      if (Array.isArray(parsed)) {
+        for (const entry of parsed) {
+          if (typeof entry === "string" && entry) paths.push(entry);
+        }
+      }
+    } catch {
+      // Vibe parses this list as JSON; an unreadable value was already ignored.
+    }
+  }
+  if (!paths.includes(BRIDGE_ONLY_AGENT_DIR)) paths.push(BRIDGE_ONLY_AGENT_DIR);
+  setEnvValue(env, "VIBE_DEFAULT_AGENT", BRIDGE_ONLY_AGENT_NAME);
+  setEnvValue(env, "VIBE_AGENT_PATHS", JSON.stringify(paths));
+  return env;
+}
+
+/** Project the transcript's current Pi tools into bridge definitions. */
+export function bridgeToolsForMessages(messages: readonly Message[]): BridgeToolDef[] {
+  return projectBridgeTools(getCurrentTools(messages) as unknown as ProviderToolSource[]);
 }
 
 function resolveThinkingLevel(
@@ -234,11 +316,16 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
     permission: VibePermission;
     mode: string | undefined;
     thinking: string | undefined;
+    bridge: boolean;
+    bridgeOnly: boolean;
   } => {
     const env = mergedEnv();
     const settings = deps.getSettings();
     const configuredPermission =
       settings.permission ?? parsePermissionEnv(readEnvVar(env, "PI_VIBE_ACP_PERMISSION"));
+    const bridge = bridgeEnabled(settings, env);
+    const bridgeOnly = bridge && bridgeOnlyEnabled(settings, env);
+    if (bridgeOnly) applyBridgeOnlyEnv(env);
     return {
       env,
       hasUI: deps.ui?.hasUI() ?? false,
@@ -248,6 +335,8 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
       permission: configuredPermission ?? "approve",
       mode: settings.mode ?? (readEnvVar(env, "PI_VIBE_ACP_MODE")?.trim() || undefined),
       thinking: resolveThinkingLevel(model, options),
+      bridge,
+      bridgeOnly,
     };
   };
 
@@ -272,6 +361,10 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
       readEnvVar(runtime.env, "PI_VIBE_ACP_CLIENT_TOOLS")?.trim() === "1" && activeTools
         ? capabilitiesFromToolNames(activeTools)
         : undefined;
+    const bridgeSources =
+      deps.getActiveTools?.() ??
+      [...(activeTools ?? [])].map((name) => ({ name, description: name, parameters: {} }));
+    const bridgeTools = runtime.bridge ? projectBridgeTools(bridgeSources) : [];
     return deps.pool.prewarm({
       cwd: deps.getCwd(),
       sessionId: deps.getSessionId?.(),
@@ -282,6 +375,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
       mode: runtime.mode,
       permission: runtime.permission,
       capabilities,
+      bridgeTools,
       command: readEnvVar(runtime.env, "VIBE_ACP_BIN"),
       args: deps.args,
       env: runtime.env,
@@ -439,7 +533,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
 
         const runtime = resolveRuntime(model, options);
         debugLog("turn.start", { model: model.id, thinking: runtime.thinking });
-        const { env, hasUI, permission, mode, thinking } = runtime;
+        const { env, hasUI, permission, mode, thinking, bridgeOnly } = runtime;
         // Off by default: advertising a capability changes what the agent is
         // allowed to hand us, and vibe-acp 3.1.5-3.2.1 never delegates (see README).
         // Opting in is how a future agent, or a different one, gets Pi's tools.
@@ -451,7 +545,9 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
           ...(capabilities?.fs?.writeTextFile ? ["write"] : []),
           ...(capabilities?.terminal ? ["bash"] : []),
         ];
-        const systemPrompt = buildVibeSystemPrompt(context.messages, { delegated });
+        const bridgeTools = runtime.bridge ? bridgeToolsForMessages(context.messages) : [];
+        const bridged = bridgeTools.map((tool) => tool.name);
+        const systemPrompt = buildVibeSystemPrompt(context.messages, { delegated, bridged, bridgeOnly });
 
         // Name the stage from the first moment: the run starts with a silent
         // handshake that costs seconds, and an empty status bar over a still
@@ -468,6 +564,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
           mode,
           permission: permission === "ask" && !hasUI ? "deny" : permission,
           capabilities,
+          bridgeTools,
           command: readEnvVar(env, "VIBE_ACP_BIN"),
           args: deps.args,
           env,

@@ -231,6 +231,14 @@ export function readUsageMeta(update: AcpSessionUpdate): AcpUsageUpdateMeta | un
   return raw as AcpUsageUpdateMeta;
 }
 
+/** One HTTP MCP server passed to `session/new` or `session/load`. */
+export interface AcpMcpServer {
+  name: string;
+  type: "http";
+  url: string;
+  headers: Array<{ name: string; value: string }>;
+}
+
 /** `session/close` exists in v1 only when the agent advertises it. */
 export function supportsSessionClose(init: AcpInitializeResult): boolean {
   const sessionCapabilities = init.agentCapabilities?.sessionCapabilities;

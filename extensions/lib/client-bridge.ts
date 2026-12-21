@@ -19,13 +19,17 @@ import type { JsonObject, ToolResultMessage } from "@earendil-works/pi-ai";
 import { CLIENT_METHODS } from "./protocol.js";
 import type { DeferredClientRequest } from "./acp-client.js";
 
-/** A client-tool request waiting on a Pi tool result. */
-export interface ParkedCall {
+/** Fields shared by every action parked on Pi, regardless of transport. */
+export interface ParkedCallBase {
   /** Shadow `toolCallId`: what Pi's transcript carries and what we match on. */
   id: string;
   /** Pi tool to run in Vibe's place. */
   tool: string;
   arguments: JsonObject;
+}
+
+/** A client-tool request waiting on a Pi tool result (ACP client methods). */
+export interface AcpParkedCall extends ParkedCallBase {
   /** The ACP request to answer once Pi reports back. */
   deferred: DeferredClientRequest;
   method: string;
@@ -33,8 +37,20 @@ export interface ParkedCall {
   terminalId?: string;
 }
 
+/** A Pi tool call parked by the loopback MCP bridge. */
+export interface McpParkedCall extends ParkedCallBase {
+  /** Bridge call id whose waiting MCP request settles with Pi's result. */
+  bridgeCallId: string;
+}
+
+export type ParkedCall = AcpParkedCall | McpParkedCall;
+
+export function isMcpParkedCall(call: ParkedCall): call is McpParkedCall {
+  return typeof (call as McpParkedCall).bridgeCallId === "string";
+}
+
 export type BridgeDecision =
-  | { kind: "call"; call: ParkedCall }
+  | { kind: "call"; call: AcpParkedCall }
   | { kind: "immediate"; result: unknown; error?: string };
 
 /** What one finished terminal left behind, for `output` and `wait_for_exit`. */
@@ -170,7 +186,7 @@ export function planClientRequest(input: {
  * result into the shape ACP asked for.
  */
 export function settleClientResult(input: {
-  call: ParkedCall;
+  call: AcpParkedCall;
   result: ToolResultMessage;
   terminals: TerminalRegistry;
 }): void {

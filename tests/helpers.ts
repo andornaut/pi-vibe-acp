@@ -34,6 +34,9 @@ export type FakeBehavior =
   | "usage-split"
   | "config-stale"
   | "client-tools"
+  | "mcp-tool"
+  | "mcp-tool-early-update"
+  | "mcp-tool-parked-permission"
   | "no-close"
   | "load-fails"
   // Provider and tool behaviours: reasoning plus a tool call, no permission ask.
@@ -77,6 +80,8 @@ export interface FakeReport {
   unexpectedClientMethods: Array<{ method: string; error?: { code?: number } | null }>;
   /** Client tools this client advertised at initialize. */
   clientCapabilities: Record<string, unknown> | null;
+  /** Remote names the fake agent saw from the MCP bridge's tools/list. */
+  mcpTools?: string[];
   /** Answers this client gave to the agent's fs and terminal requests. */
   clientToolResults: Array<{
     method: string;

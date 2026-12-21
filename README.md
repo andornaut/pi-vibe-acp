@@ -92,25 +92,45 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   own tool calls; `ask` restores a dialog per action pattern, and `deny` refuses
   them. Set it with `/vibe mode`, `/vibe permission`, or the env vars
   `PI_VIBE_ACP_MODE` / `PI_VIBE_ACP_PERMISSION`.
-- **Vibe's own tool loop**: Vibe decides and executes tool work with its own
-  tools, so Pi's tool inventory is not forwarded. Pi sends the project
-  instructions (AGENTS.md, skills, cwd) and a note stating that Pi supplies no
-  tools. Pi's tool list, MCP inventory, Pi-tool rules ("always pass a reasoning
-  phrase to bash", codemode batching) and Pi's docs index are dropped, because
-  the model cannot act on any of it and it buries the tools Vibe really has.
+- **Pi tools over the loopback MCP bridge (on by default)**: Pi's active tools
+  are exposed to Vibe as MCP tools on a token-authenticated `127.0.0.1` server
+  passed in ACP `session/new`. Vibe 3.2.1 shows them as `mcp_pi.<tool>` (for
+  example `mcp_pi.codemode`); the prompt tells Vibe to prefer them, especially
+  `codemode` for batching. Vibe's approval request for a bridge tool is
+  answered automatically, since Pi applies its own approval to the call it
+  emits and the poll tool only fetches a result. When Vibe calls one, the provider
+  emits a real Pi toolCall: Pi renders it in the stream, applies its approvals
+  and diffs, runs it, and resumes the same Vibe turn with Pi's result. Long calls
+  return `STILL RUNNING` after 45s and are fetched with the bridge's poll tool
+  within Vibe's 60s MCP timeout. Vibe's own built-in tools remain available as
+  a fallback when a bridged tool does not cover the action. Disable with
+  `/vibe bridge off` or `PI_VIBE_ACP_BRIDGE=0`.
+- **Bridge-only mode (opt-in, off by default)**: `/vibe bridge-only on` or
+  `PI_VIBE_ACP_BRIDGE_ONLY=1` launches Vibe with the bundled `pi-bridge` agent
+  profile, which disables Vibe's native tools so every action must go through
+  Pi's bridged tools (and Pi's approvals and rendering). The profile is passed
+  through Vibe's `VIBE_AGENT_PATHS` / `VIBE_DEFAULT_AGENT` environment settings,
+  so nothing is written to your `~/.vibe` config. Requires the bridge on.
+- **Vibe's own tool loop (bridge off)**: without the bridge, Vibe decides and
+  executes tool work with its own tools, so Pi's tool inventory is not
+  forwarded. Pi sends the project instructions (AGENTS.md, skills, cwd) and a
+  note stating that Pi supplies no tools. Pi's tool list, MCP inventory,
+  Pi-tool rules and Pi's docs index are dropped from the prompt, because the
+  model cannot act on any of it at that point.
 
-What you see in Pi is Vibe's text. Its tool calls are not Pi tool calls, so they
-appear as a status-bar line while a turn runs rather than as `bash`/`read`/`edit`
-blocks. The status bar names the stage (`vibe · starting`, `thinking`,
-`replying`, or the tool Vibe is running) and reports silence when nothing has
-arrived for a while (`vibe · silent 40s`) instead of leaving the screen still.
-If you want Pi to own the tool loop — every action rendered and approved
-by Pi — use `pi-claude-code`-style providers; ACP agents bring their own.
+With the bridge on, bridged Pi tool calls appear as normal Pi `codemode`,
+`bash`, `read`, and `edit` blocks in the transcript. Vibe-native tool activity
+still appears only as a status-bar line naming the stage (`vibe · starting`,
+`thinking`, `replying`, or the tool Vibe is running) and reports silence when
+nothing has arrived for a while (`vibe · silent 40s`). With the bridge off,
+what you see in Pi is Vibe's text and a status line only.
 
 Commands:
 - `/vibe` — print agent identity, protocol version, provider settings, warm session status, why the last turn reused or rebuilt it, and session options (no prompt, no token spend).
 - `/vibe mode [ask|accept-edits|smart-approve|auto-approve|default]` — set or pick Vibe's approval policy for provider turns.
 - `/vibe permission [deny|ask|approve|default]` — set or pick how provider turns answer Vibe's permission requests.
+- `/vibe bridge [on|off]` — expose Pi's active tools to Vibe over the loopback MCP bridge (default on); toggling rebuilds the warm session on the next turn.
+- `/vibe bridge-only [on|off]` — disable Vibe's native tools and route every action through the bridged Pi tools (user opt-in, default off); requires the bridge on and rebuilds the warm session on the next turn.
 - `/vibe reset` — close and clear this Pi session's warm ACP worker.
 
 ### As a delegation tool (`vibe`)
