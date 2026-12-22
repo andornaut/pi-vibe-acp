@@ -86,6 +86,14 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   sending nothing and silently using whatever `~/.vibe/config.toml` persisted —
   which is how "minimal" used to run at the model's stored `medium`. Leaving Pi
   at `off` still omits the option, so a preference set in the Vibe CLI survives.
+- **Pi-first compaction**: Vibe's `auto_compact_threshold` is raised in the
+  worker's staged `config.toml` to the maximum Vibe allows for the model's
+  context window (`window - min(24k, ceil(window/4))`), so Vibe does not
+  compact its own history early. If Vibe starts internal compaction anyway (or
+  fails compaction with ACP code `-31006`), the provider cancels the turn,
+  drops the tainted Vibe session, and reports a context-overflow error; Pi
+  compacts its own transcript and retries on a fresh Vibe session instead of
+  the model answering from Vibe's summary.
 - **Permissions like Pi's own tools**: a provider turn does not open a dialog
   per action. Requests default to `approve`, the same posture Pi takes for its
   own tool calls; `ask` restores a dialog per action pattern, and `deny` refuses
@@ -290,7 +298,10 @@ Two paths, two rules, because the model attribution differs.
 The provider uses Vibe's context reading, or estimates from Pi's transcript if
 Vibe doesn't report it. A single Vibe turn can make many model calls;
 summing their usage would inflate Pi's context meter and trigger unnecessary
-compaction. A turn's cached reads cannot be assigned to the last model call
+compaction. Vibe's own compaction is kept behind Pi's: its threshold is staged
+to the maximum for the model's window, and any Vibe-side compaction is turned
+into a context-overflow error so Pi compacts instead of the model answering
+from Vibe's summary. A turn's cached reads cannot be assigned to the last model call
 from these counters, even if the turn's usage fits inside the context. See
 `/vibe` for warm-session model-call totals, including reported cache reads and
 their hit percentage, and use the dashboard as the billing record. See
