@@ -106,8 +106,10 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   `/vibe bridge off` or `PI_VIBE_ACP_BRIDGE=0`.
 - **Bridge-only mode (opt-in, off by default)**: `/vibe bridge-only on` or
   `PI_VIBE_ACP_BRIDGE_ONLY=1` launches Vibe with the bundled `pi-bridge` agent
-  profile, which disables Vibe's native tools so every action must go through
-  Pi's bridged tools (and Pi's approvals and rendering). The profile is passed
+  profile, whose `enabled_tools = ["pi_*", "mcp_pi.*"]` allowlist disables
+  Vibe's native tools (including any added in future Vibe releases) so every
+  action must go through Pi's bridged tools (and Pi's approvals and rendering).
+  The profile is passed
   through Vibe's `VIBE_AGENT_PATHS` / `VIBE_DEFAULT_AGENT` environment settings,
   so nothing is written to your `~/.vibe` config. Requires the bridge on.
 - **Vibe's own tool loop (bridge off)**: without the bridge, Vibe decides and
