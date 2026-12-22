@@ -57,6 +57,8 @@ export interface StartPiMcpBridgeOptions {
   tools: readonly BridgeToolDef[];
   escalateAfterMs?: number;
   pollWaitMs?: number;
+  /** Called when a bridged tool result exceeds `MAX_RESULT_CHARS` and is truncated. */
+  onResultTruncated?: (info: { tool: string; chars: number; limit: number }) => void;
 }
 
 /**
@@ -80,8 +82,13 @@ export function bridgeToolFromTitle(
   return undefined;
 }
 
-function truncateResult(text: string): string {
+function truncateResult(
+  text: string,
+  tool: string,
+  onTruncated?: (info: { tool: string; chars: number; limit: number }) => void,
+): string {
   if (text.length <= MAX_RESULT_CHARS) return text;
+  onTruncated?.({ tool, chars: text.length, limit: MAX_RESULT_CHARS });
   const head = Math.floor(MAX_RESULT_CHARS * 0.7);
   const tail = MAX_RESULT_CHARS - head - 80;
   return `${text.slice(0, head)}\n\n[bridge result truncated: ${text.length - MAX_RESULT_CHARS} chars dropped]\n\n${text.slice(-tail)}`;
@@ -213,7 +220,10 @@ export async function startPiMcpBridge(options: StartPiMcpBridgeOptions): Promis
           }
           escalations.delete(callId);
           debugLog("bridge.poll.result", { callId, isError: record.result.isError });
-          return toolText(truncateResult(record.result.text), record.result.isError);
+          return toolText(
+            truncateResult(record.result.text, record.name, options.onResultTruncated),
+            record.result.isError,
+          );
         }
 
         const bridged = tools.find((tool) => tool.name === name);
@@ -285,7 +295,10 @@ export async function startPiMcpBridge(options: StartPiMcpBridgeOptions): Promis
         if (!parked) {
           return toolText("Pi turn is not awaiting tool calls; the call was not executed.", true);
         }
-        return toolText(truncateResult(parked.text), parked.isError);
+        return toolText(
+          truncateResult(parked.text, bridged.piName, options.onResultTruncated),
+          parked.isError,
+        );
       } catch (error) {
         return toolText(
           `Bridge tool failed: ${error instanceof Error ? error.message : String(error)}`,

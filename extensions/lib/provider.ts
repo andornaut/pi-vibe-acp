@@ -31,7 +31,17 @@ import { VibeSessionPool, type VibeProviderTurnResult } from "./provider-session
 import { debugLog } from "./debug.js";
 import { readEnvVar } from "./env.js";
 import { formatDuration, previewText } from "./render.js";
-import { buildVibeSystemPrompt } from "./system-prompt.js";
+import { buildVibeSystemPrompt, strippedPromptSections } from "./system-prompt.js";
+import {
+  DisclosureLedger,
+  promptSectionsStrippedDisclosure,
+  strictDisclosures,
+  thinkingLevelClampedDisclosure,
+  unsupportedControlDisclosure,
+  unsupportedControls,
+  type Disclosure,
+  type DisclosureRecord,
+} from "./disclosures.js";
 import {
   projectBridgeTools,
   type BridgeToolDef,
@@ -73,6 +83,8 @@ export interface VibeProviderUiBridge {
   hasUI: () => boolean;
   confirm?: (title: string, message: string, opts?: { signal?: AbortSignal }) => Promise<boolean>;
   setStatus?: (key: string, text: string | undefined) => void;
+  /** Show a disclosure notice (once per session per cause). */
+  notify?: (message: string) => void;
 }
 
 export interface CreateVibeProviderOptions {
@@ -89,6 +101,8 @@ export interface CreateVibeProviderOptions {
   getActiveTools?: () => readonly ProviderToolSource[];
   getSettings: () => VibeProviderRuntimeSettings;
   ui?: VibeProviderUiBridge;
+  /** Record a disclosure in Pi's session ledger (custom entry, outside LLM context). */
+  recordDisclosure?: (entry: DisclosureRecord) => void;
   /** Override for tests. */
   discoverModels?: typeof discoverVibeModels;
   /** Override for tests. */
@@ -177,13 +191,13 @@ export function bridgeToolsForMessages(messages: readonly Message[]): BridgeTool
 function resolveThinkingLevel(
   model: Model<Api>,
   options: SimpleStreamOptions | undefined,
-): string | undefined {
+): { value?: string; clamped?: { requested: string; applied?: string } } {
   const reasoning = options?.reasoning;
   // No explicit level means Pi did not pick one: leave Vibe's own thinking
   // setting alone rather than overwriting a preference the user set in the CLI.
-  if (!reasoning) return undefined;
+  if (!reasoning) return {};
   const mapped = model.thinkingLevelMap?.[reasoning];
-  if (typeof mapped === "string" && mapped) return mapped;
+  if (typeof mapped === "string" && mapped) return { value: mapped };
   // An explicit level this model does not offer used to send nothing, which
   // left Vibe at whatever `~/.vibe/config.toml` persisted — so asking for
   // "low" against a model that only has off/high ran at high. Snap to the
@@ -191,8 +205,10 @@ function resolveThinkingLevel(
   // own providers, so the choice on screen is the choice that runs.
   const snapped = clampThinkingLevel(model, reasoning as ModelThinkingLevel);
   const snappedValue = model.thinkingLevelMap?.[snapped];
-  if (typeof snappedValue === "string" && snappedValue) return snappedValue;
-  return undefined;
+  if (typeof snappedValue === "string" && snappedValue) {
+    return { value: snappedValue, clamped: { requested: reasoning, applied: snapped } };
+  }
+  return { clamped: { requested: reasoning } };
 }
 
 /**
@@ -300,6 +316,20 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
   // `process.env` drops the Windows proxy's case folding, so the real key may be
   // spelled `Path` while `env.PATH` is undefined.
   const mergedEnv = (): NodeJS.ProcessEnv => ({ ...process.env, ...lastProviderEnv });
+  const disclosureLedger = new DisclosureLedger();
+
+  const disclose = (
+    disclosure: Disclosure,
+    env: NodeJS.ProcessEnv,
+    sessionId?: string,
+  ): void => {
+    disclosureLedger.emit(disclosure, {
+      sessionId: sessionId ?? deps.getSessionId?.(),
+      strict: strictDisclosures(env),
+      notify: deps.ui?.notify,
+      record: deps.recordDisclosure,
+    });
+  };
 
   /**
    * Everything a turn needs from settings, environment, and the model.
@@ -316,6 +346,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
     permission: VibePermission;
     mode: string | undefined;
     thinking: string | undefined;
+    thinkingClamped?: { requested: string; applied?: string };
     bridge: boolean;
     bridgeOnly: boolean;
   } => {
@@ -326,6 +357,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
     const bridge = bridgeEnabled(settings, env);
     const bridgeOnly = bridge && bridgeOnlyEnabled(settings, env);
     if (bridgeOnly) applyBridgeOnlyEnv(env);
+    const resolvedThinking = resolveThinkingLevel(model, options);
     return {
       env,
       hasUI: deps.ui?.hasUI() ?? false,
@@ -334,7 +366,8 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
       // restores a per-pattern review when you want one.
       permission: configuredPermission ?? "approve",
       mode: settings.mode ?? (readEnvVar(env, "PI_VIBE_ACP_MODE")?.trim() || undefined),
-      thinking: resolveThinkingLevel(model, options),
+      thinking: resolvedThinking.value,
+      ...(resolvedThinking.clamped ? { thinkingClamped: resolvedThinking.clamped } : {}),
       bridge,
       bridgeOnly,
     };
@@ -534,6 +567,21 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         const runtime = resolveRuntime(model, options);
         debugLog("turn.start", { model: model.id, thinking: runtime.thinking });
         const { env, hasUI, permission, mode, thinking, bridgeOnly } = runtime;
+        const sessionId = options?.sessionId ?? deps.getSessionId?.();
+        for (const control of unsupportedControls(options)) {
+          disclose(unsupportedControlDisclosure(control), env, sessionId);
+        }
+        if (runtime.thinkingClamped) {
+          disclose(
+            thinkingLevelClampedDisclosure(
+              model.id,
+              runtime.thinkingClamped.requested,
+              runtime.thinkingClamped.applied,
+            ),
+            env,
+            sessionId,
+          );
+        }
         // Off by default: advertising a capability changes what the agent is
         // allowed to hand us, and vibe-acp 3.1.5-3.2.1 never delegates (see README).
         // Opting in is how a future agent, or a different one, gets Pi's tools.
@@ -547,6 +595,10 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         ];
         const bridgeTools = runtime.bridge ? bridgeToolsForMessages(context.messages) : [];
         const bridged = bridgeTools.map((tool) => tool.name);
+        const strippedSections = strippedPromptSections(context.messages, { bridged });
+        if (strippedSections.length > 0) {
+          disclose(promptSectionsStrippedDisclosure(strippedSections), env, sessionId);
+        }
         const systemPrompt = buildVibeSystemPrompt(context.messages, { delegated, bridged, bridgeOnly });
 
         // Name the stage from the first moment: the run starts with a silent
@@ -556,7 +608,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
 
         const result = await deps.pool.runTurn({
           cwd: deps.getCwd(),
-          sessionId: options?.sessionId ?? deps.getSessionId?.(),
+          sessionId,
           messages: context.messages,
           systemPrompt,
           model: model.id,
@@ -597,6 +649,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
             const quiet = formatDuration(silentMs);
             if (quiet) setStatus(`vibe · silent ${quiet}`);
           },
+          onDisclosure: (disclosure) => disclose(disclosure, env, sessionId),
         });
 
         setStatus(undefined);

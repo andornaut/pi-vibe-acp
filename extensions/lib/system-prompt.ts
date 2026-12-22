@@ -109,6 +109,25 @@ export function buildVibeSystemPrompt(
 }
 
 /**
+ * Pi prompt sections present in `messages` that the prompt builder drops.
+ *
+ * Returns the names of `OMITTED_SECTIONS` with a non-null value when the MCP
+ * bridge is off; with bridged tools every section is kept, so nothing is lost.
+ */
+export function strippedPromptSections(
+  messages: readonly Message[],
+  options: { bridged?: readonly string[] } = {},
+): string[] {
+  const bridged = options.bridged && options.bridged.length > 0 ? options.bridged : undefined;
+  if (bridged !== undefined) return [];
+  const replayed = replaySystemMessages(messages);
+  if (!replayed?.sections) return [];
+  return Object.entries(replayed.sections)
+    .filter(([name, value]) => value !== null && OMITTED_SECTIONS.has(name))
+    .map(([name]) => name);
+}
+
+/**
  * Replay every system message into one, as Pi does before a request: later `content`
  * is appended, `sections` are patched by name, and `null` removes one.
  */
