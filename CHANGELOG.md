@@ -2,8 +2,8 @@
 
 ## [Unreleased]
 
-- Prefix single user prompts starting with `/` or `$` with `User:` so Vibe's
-  command controller and `/loop` / `/skill` parsers do not intercept them.
+- Prefix single `/` or `$` user prompts with `User:` so Vibe's command and
+  `/loop` / `/skill` parsers do not intercept them.
 
 ## [0.8.0] - 2026-12-21
 
