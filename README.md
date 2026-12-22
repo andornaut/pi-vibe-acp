@@ -293,6 +293,14 @@ their hit percentage, and use the dashboard as the billing record. See
 [docs/cache.md](docs/cache.md) for measuring prompt-cache hit rates with
 `npm run cache:report`.
 
+**Usage format is verified per Vibe version**: `3.1.5` echoes
+session-cumulative totals in the prompt result, while `3.2.0`, `3.2.1`,
+`3.2.4`, and `3.2.7` report per-turn deltas
+(mistralai/mistral-vibe#1447). Counters are reconciled by shape, so an
+unverified version still reports correctly when it matches either shape; it is
+recorded as a log-only disclosure and flagged in `/vibe` and `vibe` tool
+results as unverified.
+
 Older saved sessions can still show the inflated count until the next successful
 Vibe reply. If you're resuming one and want to avoid a compaction based on the
 old count, turn off automatic compaction for one Vibe reply, then turn it back on.
@@ -325,6 +333,9 @@ and a notice is shown once per Pi session and cause:
   does, and the snap is disclosed.
 - A bridged Pi tool result over 64,000 characters is truncated (head and tail
   kept) before Vibe sees it; Pi keeps the full result.
+- An agent version outside the verified usage-format set is recorded as a
+  log-only ledger entry once per session (no on-screen notice) and flagged in
+  `/vibe` and `vibe` tool results.
 
 Set `PI_VIBE_ACP_STRICT=1` to refuse instead: any disclosure becomes an error
 before the prompt is sent (or an error tool result for an oversized bridged

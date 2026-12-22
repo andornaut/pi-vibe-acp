@@ -106,8 +106,12 @@ test("log disclosures record without notifying, and strict mode refuses after re
     { key: "standing", message: "standing fact", surface: "log" },
     { notify: (m) => notified.push(m), record: (r) => records.push(r) },
   );
+  ledger.emit(
+    { key: "standing", message: "standing fact", surface: "log" },
+    { notify: (m) => notified.push(m), record: (r) => records.push(r) },
+  );
   assert.equal(notified.length, 0);
-  assert.equal(records.length, 1);
+  assert.equal(records.length, 1, "a deduped log disclosure is recorded once per session");
 
   assert.throws(
     () =>

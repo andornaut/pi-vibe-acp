@@ -7,6 +7,7 @@ import {
   resolvePromptMaxTimeoutMs,
 } from "./acp-client.js";
 import { piRetriesFailure } from "./retry.js";
+import { usageVersionInfo, type UsageVersionInfo } from "./usage-version.js";
 import {
   AGENT_METHODS,
   readUsageMeta,
@@ -71,6 +72,8 @@ export interface VibeRunResult extends VibeProgress {
   stopReason: string;
   cancelled: boolean;
   agent?: { name?: string; version?: string };
+  /** Whether the agent's version has a verified prompt-result usage format. */
+  usageVersion?: UsageVersionInfo;
   applied: { mode?: string; model?: string; thinking?: string };
   /** Options Vibe accepted but set to something other than what was requested. */
   adjusted?: VibeAdjustment[];
@@ -310,6 +313,7 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
       stopReason,
       cancelled,
       agent,
+      usageVersion: usageVersionInfo(agent?.version),
       applied,
       adjusted: adjusted.length ? adjusted : undefined,
       durationMs: Date.now() - startedAt,
@@ -331,6 +335,7 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
         stopReason: "cancelled",
         cancelled: true,
         agent,
+        usageVersion: usageVersionInfo(agent?.version),
         applied,
         adjusted: adjusted.length ? adjusted : undefined,
         durationMs: Date.now() - startedAt,
