@@ -20,6 +20,7 @@ import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import { fileURLToPath } from "node:url";
 import type { AcpClientCapabilities } from "./protocol.js";
 import {
+  clearVibeModelsCache,
   discoverVibeModels,
   isVibeAcpAvailable,
   VIBE_API_ID,
@@ -288,10 +289,11 @@ export function createVibeProvider(deps: CreateVibeProviderOptions): VibeProvide
   return createVibeRuntime(deps).provider;
 }
 
-/** The provider plus the prewarm hook the extension host schedules. */
+/** The provider plus the prewarm and refresh hooks the extension host schedules. */
 export function createVibeRuntime(deps: CreateVibeProviderOptions): {
   provider: VibeProviderHandle;
   prewarm: (model: Model<Api>) => Promise<void>;
+  refreshModels: (signal?: AbortSignal) => Promise<VibeModel[]>;
 } {
   let lastProviderEnv: NodeJS.ProcessEnv | undefined;
   let discoveredIds: Set<string> | undefined;
@@ -385,6 +387,23 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
 
   const discover = deps.discoverModels ?? discoverVibeModels;
   const checkAvailable = deps.checkAvailable ?? isVibeAcpAvailable;
+
+  const refreshModels = async (signal?: AbortSignal): Promise<VibeModel[]> => {
+    clearVibeModelsCache();
+    const env = mergedEnv();
+    const models = await discover({
+      cwd: deps.getCwd(),
+      command: readEnvVar(env, "VIBE_ACP_BIN"),
+      args: deps.args,
+      env,
+      clientName: readEnvVar(env, "PI_VIBE_ACP_CLIENT_NAME") ?? "pi",
+      signal,
+      fresh: true,
+    });
+    // Accept removals as well as additions when explicitly refreshing.
+    discoveredIds = new Set(models.map((model) => model.id));
+    return models;
+  };
 
   function streamVibe(
     model: Model<Api>,
@@ -741,7 +760,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
       lastProviderEnv = env;
     },
   });
-  return { provider, prewarm };
+  return { provider, prewarm, refreshModels };
 }
 
 export { VIBE_API_ID, VIBE_PROVIDER_ID };
