@@ -992,6 +992,10 @@ export class VibeSessionPool {
     let reusedSession = false;
     let createdInTurn = false;
     let deliveries: Array<{ call: ParkedCall; result: ToolResultMessage }> = [];
+    // Emitted inside the try block below: a strict-mode refusal must drop a
+    // freshly created or restored worker through the same cleanup as any other
+    // pre-dispatch failure, not leave it warm with no prompt ever sent.
+    const promptDisclosureSlices: Array<readonly Message[]> = [];
     // Named once per turn and recorded in `finally`, so every exit path — reuse,
     // rebuild, park, cancel, timeout — explains itself the same way.
     let selection: { reason: SessionDecisionReason; detail: string } | undefined;
@@ -1097,7 +1101,7 @@ export class VibeSessionPool {
         debugLog("session.adopt", { cwd: options.cwd, sessionId: current.sessionId });
         session = current;
         promptText = renderColdPrompt(systemPrompt, options.messages);
-        emitPromptOmissions(options.messages, options.onDisclosure);
+        promptDisclosureSlices.push(options.messages);
         selection ??= {
           reason: "adopted",
           detail: "adopted the prewarmed agent before its first prompt",
@@ -1110,7 +1114,7 @@ export class VibeSessionPool {
         promptText = instructionsChanged
           ? renderInstructionsUpdatePrompt(systemPrompt, deltaMessages)
           : renderDeltaPrompt(deltaMessages);
-        emitPromptOmissions(deltaMessages, options.onDisclosure);
+        promptDisclosureSlices.push(deltaMessages);
         selection ??= instructionsChanged
           ? {
               reason: "instructions-updated",
@@ -1158,7 +1162,7 @@ export class VibeSessionPool {
         this.sessions.set(key, session);
         this.armIdleReap(key, session);
         promptText = renderColdPrompt(systemPrompt, options.messages);
-        emitPromptOmissions(options.messages, options.onDisclosure);
+        promptDisclosureSlices.push(options.messages);
       }
     }
 
@@ -1167,7 +1171,7 @@ export class VibeSessionPool {
       promptText = restoredSync.systemPromptFingerprint !== systemPromptFingerprint
         ? renderInstructionsUpdatePrompt(systemPrompt, deltaMessages)
         : renderDeltaPrompt(deltaMessages);
-      emitPromptOmissions(deltaMessages, options.onDisclosure);
+      promptDisclosureSlices.push(deltaMessages);
     }
 
     // Verify signed-in account/workspace before reusing or adopting a warm
@@ -1303,6 +1307,9 @@ export class VibeSessionPool {
     }
 
     try {
+      for (const slice of promptDisclosureSlices) {
+        emitPromptOmissions(slice, options.onDisclosure);
+      }
       if (promptText !== undefined) {
         const wanted: { mode?: string; model?: string; thinking?: string } = {};
         if (options.mode && options.mode !== session.applied.mode) wanted.mode = options.mode;
