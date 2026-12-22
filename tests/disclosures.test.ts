@@ -336,6 +336,45 @@ test("provider discloses image placeholders, omitted thinking, and stripped prom
   assert.ok(records.some((record) => record.key === "vibe-prompt-sections-stripped"));
 }));
 
+test("strict mode prompt-omission refusal drops the freshly created warm session", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  const provider = createVibeProvider({
+    pool,
+    getCwd: () => dir,
+    getSessionId: () => "s1",
+    getSettings: () => ({ permission: "deny", bridge: false }),
+    ui: { hasUI: () => false, notify: () => undefined },
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--agent-version", "3.2.1"],
+  });
+  provider.setEnv({ VIBE_ACP_BIN: process.execPath, PI_VIBE_ACP_STRICT: "1" });
+
+  try {
+    const events = await collectEvents(
+      provider.streamSimple!(
+        fakeModel("fake-one"),
+        transcript([
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "look" },
+              { type: "image", data: "aGk=", mimeType: "image/png" },
+            ],
+            timestamp: 1,
+          },
+        ]),
+        {},
+      ),
+    );
+    const last = events.at(-1);
+    assert.equal(last?.type, "error");
+    const errorMessage = (last as Extract<AssistantMessageEvent, { type: "error" }>).error.errorMessage ?? "";
+    assert.match(errorMessage, /reached Vibe only as text placeholders/);
+    assert.equal(pool.getStatus(dir, "s1"), undefined, "refused turn left a warm worker behind");
+  } finally {
+    await pool.reset();
+  }
+}));
+
 test("strict mode refuses an unsupported Pi control before prompting Vibe", withTempDir(async (dir) => {
   const reportPath = join(dir, "report.json");
   const pool = new VibeSessionPool();
