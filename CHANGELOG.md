@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Guard single user prompts starting with `/` or `$` with a `User:` prefix so
+  Vibe's ACP command controller and `/loop` / `/skill` parsers do not intercept
+  them as instructions to Vibe.
+
 ## [0.8.0] - 2026-12-21
 
 - Expose Pi's active tools to Vibe over a loopback MCP bridge passed in ACP
