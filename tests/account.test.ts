@@ -9,6 +9,7 @@ import {
   describeScope,
   formatAccountStatusLines,
   isSignedOut,
+  openUrlInBrowser,
   runVibeLogin,
   scopeFingerprint,
   scopesConflict,
@@ -338,6 +339,17 @@ test("VibeSessionPool refuses persisted session/load when scopeKey changed", wit
   } finally {
     await pool2.reset();
   }
+}));
+
+test("openUrlInBrowser reports spawn success and missing openers", withTempDir(async (dir) => {
+  assert.equal(
+    await openUrlInBrowser("https://example.com", { command: process.execPath, args: ["-e", ""] }),
+    true,
+  );
+  assert.equal(
+    await openUrlInBrowser("https://example.com", { command: join(dir, "no-such-browser"), args: [] }),
+    false,
+  );
 }));
 
 test("runVibeLogin runs delegated browser-auth flow and returns post-login attestation", withTempDir(async (dir) => {
