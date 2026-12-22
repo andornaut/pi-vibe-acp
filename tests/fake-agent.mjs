@@ -76,8 +76,9 @@ const report = {
   closedSessionIds: [],
   /** Client tools this client advertised, and what it answered for them. */
   clientCapabilities: null,
-  /** Launch environment relevant to bridge-only agent selection. */
+  /** Launch environment relevant to staged VIBE_HOME and bridge-only selection. */
   env: {
+    VIBE_HOME: process.env.VIBE_HOME ?? null,
     VIBE_DEFAULT_AGENT: process.env.VIBE_DEFAULT_AGENT ?? null,
     VIBE_AGENT_PATHS: process.env.VIBE_AGENT_PATHS ?? null,
   },
@@ -714,6 +715,30 @@ function handlePrompt(message) {
     kind: "execute",
     status: "pending",
   });
+
+  if (behavior === "vibe-compaction") {
+    pendingPromptId = message.id;
+    pendingPromptSession = sessionId;
+    update(sessionId, {
+      sessionUpdate: "tool_call",
+      toolCallId: "compact-1",
+      title: "Compacting conversation history...",
+      kind: "think",
+      status: "in_progress",
+      _meta: { checkpoint_kind: "compaction" },
+    });
+    slowTimer = setTimeout(() => finishTurn(message.id, sessionId), 30_000);
+    return;
+  }
+
+  if (behavior === "compaction-failed") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      error: { code: -31006, message: "Compaction failed: context too large" },
+    });
+    return;
+  }
 
   if (behavior === "slow" || (behavior === "slow-first" && turnCount === 1)) {
     pendingPromptId = message.id;

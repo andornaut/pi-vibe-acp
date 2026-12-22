@@ -62,12 +62,11 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   the live `vibe-acp` session and send only the incremental delta, computing
   per-turn token deltas from Vibe's session-cumulative usage counters. A branch
   switch, compaction, or `/vibe reset` starts a fresh session cleanly. Switching
-  to another provider keeps a warm worker alive until its idle reap when it
-  never changed Vibe's persisted model/thinking level, so a quick switch back
-  keeps its prompt cache. A worker that changed config still closes immediately
-  to restore it, then returning loads its persisted Vibe session with
+  to another provider or another Vibe model keeps a warm worker alive until its
+  idle reap, so a quick switch back keeps its prompt cache. Returning after the
+  worker was closed or reaped loads its persisted Vibe session with
   `session/load` and sends only the delta instead of replaying the transcript.
-  That restore buys history fidelity, not cache: measured on real Vibe, the
+  That reload buys history fidelity, not cache: measured on real Vibe, the
   return turn re-sent the whole conversation and only the ~3.1k static prefix
   was cached (11,015 input, 3,072 cached).
   Completed sync points are stored as custom entries in Pi's session (hashes
@@ -87,6 +86,20 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   sending nothing and silently using whatever `~/.vibe/config.toml` persisted —
   which is how "minimal" used to run at the model's stored `medium`. Leaving Pi
   at `off` still omits the option, so a preference set in the Vibe CLI survives.
+- **Pi-first compaction**: Vibe's `auto_compact_threshold` is raised in the
+  worker's staged `config.toml` to the maximum Vibe allows for the model's
+  context window (`window - min(24k, ceil(window/4))`), so Vibe does not
+  compact its own history early. If Vibe starts internal compaction anyway (or
+  fails compaction with ACP code `-31006`), the provider cancels the turn,
+  drops the tainted Vibe session, and reports a context-overflow error; Pi
+  compacts its own transcript and retries on a fresh Vibe session instead of
+  the model answering from Vibe's summary.
+- **Prompts that look like Vibe commands stay text**: a single user prompt
+  starting with `/` or `$` (for example `/compact` or a `$skill` name) is
+  prefixed with `User:\n` before it is sent, so Vibe's ACP command controller
+  and app-server `/loop` / `/skill` parsers treat it as user text instead of
+  intercepting it as an instruction to Vibe. Leading whitespace before the token
+  is guarded the same way.
 - **Permissions like Pi's own tools**: a provider turn does not open a dialog
   per action. Requests default to `approve`, the same posture Pi takes for its
   own tool calls; `ask` restores a dialog per action pattern, and `deny` refuses
@@ -115,8 +128,10 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   `/vibe bridge off` or `PI_VIBE_ACP_BRIDGE=0`.
 - **Bridge-only mode (opt-in, off by default)**: `/vibe bridge-only on` or
   `PI_VIBE_ACP_BRIDGE_ONLY=1` launches Vibe with the bundled `pi-bridge` agent
-  profile, which disables Vibe's native tools so every action must go through
-  Pi's bridged tools (and Pi's approvals and rendering). The profile is passed
+  profile, whose `enabled_tools = ["pi_*", "mcp_pi.*"]` allowlist disables
+  Vibe's native tools (including any added in future Vibe releases) so every
+  action must go through Pi's bridged tools (and Pi's approvals and rendering).
+  The profile is passed
   through Vibe's `VIBE_AGENT_PATHS` / `VIBE_DEFAULT_AGENT` environment settings,
   so nothing is written to your `~/.vibe` config. Requires the bridge on.
 - **Vibe's own tool loop (bridge off)**: without the bridge, Vibe decides and
@@ -253,26 +268,31 @@ permanent one, which would rewrite your Vibe config.
 
 ## What changes in your Vibe install
 
-Setting `mode` applies to the session only. Setting `model` or `thinking` goes
-through Vibe's config mutation, which **persists** to `~/.vibe/config.toml` —
-exactly as choosing a model in Vibe's own UI does. Pass them only when you want
-that to stick.
+Nothing writes to your `~/.vibe/config.toml`. Each provider worker, delegation
+run, and discovery probe runs against a private staged `VIBE_HOME` mirrored
+from your real Vibe home (`$VIBE_HOME`, or `~/.vibe`), so model and thinking
+changes persist only for that worker and vanish when it closes. A crashed Pi or
+concurrent Pi sessions cannot leave your CLI defaults changed.
 
-ACP exposes no session-scoped model option, so provider turns have to go
-through the same mutation. Two guards keep that off your CLI defaults:
+The staged directory is created `0700` in the system temp directory and holds:
 
-- Model *listing* probes each model's thinking levels on a scratch session and
-  then restores your original model, so opening `/model` changes nothing.
-- Closing a warm session restores the model and thinking level that were
-  persisted before it — every `/vibe reset`, session end, idle reap, and abort.
-  While a Pi session runs on a `vibe/*` model, `~/.vibe/config.toml` names that
-  model; it goes back when the session does. The snapshot belongs to the
-  workspace, so workers sharing it restore once, when the last one closes, and a
-  worker opened while an old one is still restoring waits for that write instead
-  of reading the value it is replacing.
+- `0600` copies of `config.toml`, `oidc_tokens.json`, and `mcp_oauth_tokens.json`
+  (Vibe mutates `config.toml`, and its token store refuses symlinks).
+- Symlinks for `.env`, `auth_mechanism.json`, `trusted_folders.toml`, and the
+  startup caches, so credential bytes are never copied.
+- A `logs/session` link to your Vibe session logs for provider workers and
+  delegation runs (probes omit it), so `session/load` across Pi restarts and
+  `cache:report` still see Vibe's session history.
+
+Workers also pin isolation env flags: telemetry, update checks, auto-update, and
+session-title generation are off; with the bridge on, Vibe's own project
+context and commit signature are off because Pi supplies them in the prompt; in
+bridge-only mode subagents, background processes, and connectors are off.
+Probes additionally disable session logging, MCP, connectors, and project
+context. API key (`.env`) and OS keyring auth work unchanged.
 
 Thinking is only sent when Pi actually picked a level. With no level selected,
-Vibe keeps whatever it had, instead of being reset to `off`.
+Vibe keeps whatever its staged copy had, instead of being reset to `off`.
 
 ## Metering
 
@@ -297,7 +317,10 @@ Two paths, two rules, because the model attribution differs.
 The provider uses Vibe's context reading, or estimates from Pi's transcript if
 Vibe doesn't report it. A single Vibe turn can make many model calls;
 summing their usage would inflate Pi's context meter and trigger unnecessary
-compaction. A turn's cached reads cannot be assigned to the last model call
+compaction. Vibe's own compaction is kept behind Pi's: its threshold is staged
+to the maximum for the model's window, and any Vibe-side compaction is turned
+into a context-overflow error so Pi compacts instead of the model answering
+from Vibe's summary. A turn's cached reads cannot be assigned to the last model call
 from these counters, even if the turn's usage fits inside the context. See
 `/vibe` for warm-session model-call totals, including reported cache reads and
 their hit percentage, and use the dashboard as the billing record. See
@@ -370,10 +393,10 @@ Vibe kept a different model or mode, the tool result says so.
   system prompt is not one of those: it is delivered as an instructions update
   inside the same conversation, so the warm session and its prompt cache
   survive the change.
-- Idle workers are reaped, but the pool has no hard worker-count cap. Workers in
-  one workspace share a single snapshot of Vibe's persisted model and thinking
-  level, restored when the last of them closes; workers in separate workspaces
-  or Pi processes can still share those settings.
+- Idle workers are reaped, but the pool has no hard worker-count cap. Each
+  worker's model and thinking settings live in its own staged `VIBE_HOME`, so
+  workers in the same workspace and separate Pi processes cannot overwrite each
+  other's settings.
 - One Pi process at a time owns a Vibe conversation. Each claiming process
   publishes its own file under `$VIBE_HOME/.pi-vibe-acp/locks/<hash>/`
   (`~/.vibe` when `VIBE_HOME` is unset or empty) naming its pid, boot id,
@@ -422,11 +445,12 @@ name looks fast — `medium` or `flash` — else the first one discovered).
 `test:live:verify` covers the four behaviors the offline suite can only simulate,
 each of which can affect user data: a changed launch profile must rebuild through
 the new binary instead of reusing the warm worker, a turn that fails after
-`session/prompt` was dispatched must not be replayed, an idle reap must put
-back the `~/.vibe/config.toml` a turn really wrote, and switching away from a
-config-changing Vibe model must restore config then reload the persisted
-session with `session/load`, send only the next delta, and carry the earlier
-spend forward in its cumulative usage. It spawns every agent
+`session/prompt` was dispatched must not be replayed, a model turn must leave the
+user's `~/.vibe/config.toml` untouched in its staged `VIBE_HOME` and survive an
+idle reap the same way, and switching Vibe models must keep the warm worker
+until an idle reap, after which returning reloads the persisted session with
+`session/load`, sends only the next delta, and carries the earlier spend forward
+in its cumulative usage. It spawns every agent
 through a small stdio proxy that records pids, exits, and each `session/prompt`
 and `session/load` frame, so "the new binary served turn 2", "nothing was
 replayed", and "session/load really ran" are measured from outside the extension

@@ -5,6 +5,7 @@ import { AcpClient, resolveCommand } from "./acp-client.js";
 import { readEnvVar } from "./env.js";
 import { supportsSessionClose, type AcpConfigOption } from "./protocol.js";
 import { explainTurnError } from "./vibe.js";
+import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
 
 export const VIBE_PROVIDER_ID = "vibe";
 export const VIBE_API_ID = "vibe-acp";
@@ -140,11 +141,11 @@ export async function discoverVibeModels(
   options: DiscoverVibeModelsOptions,
 ): Promise<VibeModel[]> {
   let client: AcpClient | undefined;
+  let stagedHome: StagedVibeHome | undefined;
   let sessionId: string | undefined;
   let closeSupported = false;
   let authMethodCount = 0;
   let initialModelId: string | undefined;
-  let attemptedSwitch = false;
   const cacheKey = discoveryCacheKey(options);
   if (!options.fresh && discoveryCache?.key === cacheKey) {
     if (Date.now() - discoveryCache.at < DISCOVERY_CACHE_TTL_MS) {
@@ -164,11 +165,17 @@ export async function discoverVibeModels(
   const closeTasks: Promise<unknown>[] = [];
 
   try {
+    stagedHome = stageVibeHome({ env: options.env, shareSessions: false });
+    const stagedEnv = buildStagedVibeEnv({
+      baseEnv: options.env,
+      stagedHome: stagedHome.path,
+      mode: "probe",
+    });
     client = new AcpClient({
       command: options.command,
       args: options.args,
       cwd: options.cwd,
-      env: options.env,
+      env: stagedEnv,
       onSessionUpdate(id, update) {
         const size = update.size;
         if (update.sessionUpdate === "usage_update" && typeof size === "number" && Number.isSafeInteger(size) && size > 0) {
@@ -212,7 +219,6 @@ export async function discoverVibeModels(
       let thinkingLevels = initialThinkingLevels;
       let appliedModel = initialModelId;
       if (choice.value !== initialModelId) {
-        attemptedSwitch = true;
         const updated = await client.setConfigOption(sessionId, "model", choice.value, {
           signal: options.signal,
         });
@@ -266,17 +272,12 @@ export async function discoverVibeModels(
   } catch (error) {
     throw explainTurnError(error, authMethodCount);
   } finally {
-    // Vibe persists model selection. Restore even if discovery fails or is cancelled.
-    if (attemptedSwitch && sessionId && initialModelId) {
-      await client?.setConfigOption(sessionId, "model", initialModelId, {
-        timeoutMs: WINDOW_PROBE_TIMEOUT_MS,
-      }).catch(() => undefined);
-    }
     if (sessionId && closeSupported) {
       await client?.closeSession(sessionId).catch(() => undefined);
     }
     await Promise.all(closeTasks);
     await client?.dispose();
+    stagedHome?.dispose();
   }
 }
 
