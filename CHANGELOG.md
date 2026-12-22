@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Make `/vibe status refresh` and `/vibe login` refresh models through
+  Pi's model registry instead of only this extension's cache, and let an
+  explicitly empty refresh prune previously discovered models.
+
 ## [0.9.4] - 2026-12-22
 
 - Retain the last known account scope when a later attestation read is
