@@ -69,6 +69,14 @@ const STDERR_TAIL_BYTES = 8 * 1024;
 // supply their own budget and session close has its own shorter deadline.
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_ABORT_GRACE_MS = 5_000;
+/** Env var overriding the initialize deadline in milliseconds; `0` removes it. */
+export const INIT_TIMEOUT_ENV = "PI_VIBE_ACP_INIT_TIMEOUT_MS";
+/**
+ * Vibe 3.2.x `initialize` loads remote config layers (org config, experiments,
+ * catalog) and can take 15-25s on a cold or slow network, so it gets twice the
+ * generic control-request deadline.
+ */
+export const DEFAULT_INIT_TIMEOUT_MS = 60_000;
 /** Env var overriding the wall-clock prompt ceiling; `0` removes it. */
 export const PROMPT_MAX_TIMEOUT_ENV = "PI_VIBE_ACP_MAX_PROMPT_MS";
 /** Hard wall-clock ceiling for an active prompt whose inactivity timer keeps resetting. */
@@ -85,6 +93,16 @@ const TERMINATE_GRACE_MS = 2_500;
  * unset, the default applies and a longer caller-chosen `timeoutMs` extends it.
  * Invalid values fall back to the default.
  */
+/** Resolve the initialize deadline; `0` disables the deadline. */
+export function resolveInitTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = readEnvVar(env, INIT_TIMEOUT_ENV)?.trim();
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.round(parsed);
+  }
+  return DEFAULT_INIT_TIMEOUT_MS;
+}
+
 export function resolvePromptMaxTimeoutMs(
   timeoutMs: number | undefined,
   env: NodeJS.ProcessEnv = process.env,
@@ -261,7 +279,7 @@ export class AcpClient {
         clientCapabilities: this.describeCapabilities(),
         clientInfo,
       },
-      options,
+      { ...options, timeoutMs: options.timeoutMs ?? resolveInitTimeoutMs() },
     );
   }
 
