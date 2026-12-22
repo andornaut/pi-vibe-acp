@@ -11,7 +11,8 @@
 - Keep compaction Pi-first: stage Vibe's maximum `auto_compact_threshold`; if
   Vibe compacts anyway (or fails with ACP `-31006`), cancel the turn and report
   context overflow.
-
+- Prefix single `/` or `$` user prompts with `User:` so Vibe's command and
+  `/loop` / `/skill` parsers do not intercept them.
 ## [0.8.0] - 2026-12-21
 
 - Expose Pi's active tools to Vibe over a loopback MCP bridge passed in ACP
