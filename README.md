@@ -87,6 +87,12 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   sending nothing and silently using whatever `~/.vibe/config.toml` persisted —
   which is how "minimal" used to run at the model's stored `medium`. Leaving Pi
   at `off` still omits the option, so a preference set in the Vibe CLI survives.
+- **Prompts that look like Vibe commands stay text**: a single user prompt
+  starting with `/` or `$` (for example `/compact` or a `$skill` name) is
+  prefixed with `User:\n` before it is sent, so Vibe's ACP command controller
+  and app-server `/loop` / `/skill` parsers treat it as user text instead of
+  intercepting it as an instruction to Vibe. Leading whitespace before the token
+  is guarded the same way.
 - **Permissions like Pi's own tools**: a provider turn does not open a dialog
   per action. Requests default to `approve`, the same posture Pi takes for its
   own tool calls; `ask` restores a dialog per action pattern, and `deny` refuses
