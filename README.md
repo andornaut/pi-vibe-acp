@@ -94,12 +94,14 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   drops the tainted Vibe session, and reports a context-overflow error; Pi
   compacts its own transcript and retries on a fresh Vibe session instead of
   the model answering from Vibe's summary.
-- **Prompts that look like Vibe commands stay text**: a single user prompt
-  starting with `/` or `$` (for example `/compact` or a `$skill` name) is
-  prefixed with `User:\n` before it is sent, so Vibe's ACP command controller
-  and app-server `/loop` / `/skill` parsers treat it as user text instead of
-  intercepting it as an instruction to Vibe. Leading whitespace before the token
-  is guarded the same way.
+- **Prompts that look like Vibe commands stay text**: any token Vibe would act
+  on — a leading `/command` or `/loop`, a leading `$skill`, and every
+  `/<skill>` mention outside inline/fenced code — is wrapped in backticks
+  before the prompt is sent, so Vibe's command controller and app-server skill
+  / loop parsers pass it to the model literally. Live command and skill names
+  come from Vibe's `available_commands_update`; until that arrives every
+  candidate is quoted. Quoted token counts are recorded as a log-only
+  disclosure.
 - **Permissions like Pi's own tools**: a provider turn does not open a dialog
   per action. Requests default to `approve`, the same posture Pi takes for its
   own tool calls; `ask` restores a dialog per action pattern, and `deny` refuses
@@ -375,6 +377,8 @@ and a notice is shown once per Pi session and cause:
 - An agent version outside the verified usage-format set is recorded as a
   log-only ledger entry once per session (no on-screen notice) and flagged in
   `/vibe` and `vibe` tool results.
+- Prompt tokens wrapped in backticks so Vibe does not act on them as commands or
+  skill mentions are counted in a log-only ledger entry per prompt.
 - Vibe's own internal compaction is cancelled and reported as a context
   overflow so Pi compacts its own transcript and retries; the interception is
   disclosed.

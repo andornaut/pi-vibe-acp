@@ -265,6 +265,8 @@ export interface AcpSessionUpdate {
   used?: number;
   size?: number;
   cost?: { amount: number; currency: string } | null;
+  /** Present on `available_commands_update`: registry commands plus user skills. */
+  availableCommands?: Array<{ name?: string; description?: string }> | null;
   _meta?: Record<string, unknown> | null;
   fieldMeta?: Record<string, unknown> | null;
 }
