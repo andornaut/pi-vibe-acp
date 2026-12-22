@@ -1,0 +1,223 @@
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { readEnvVar } from "./env.js";
+
+/**
+ * Private per-worker `VIBE_HOME` staging.
+ *
+ * Vibe writes model and thinking changes back to `$VIBE_HOME/config.toml`.
+ * Running each ACP worker (and each discovery/doctor probe) against a staged
+ * private `VIBE_HOME` keeps the user's `~/.vibe/config.toml` untouched even if
+ * Pi crashes or runs concurrent sessions, while still honoring the user's
+ * configured providers, auth, and persisted session logs.
+ */
+
+export interface StagedVibeHome {
+  /** Absolute path to the private staged `VIBE_HOME` directory. */
+  readonly path: string;
+  /** Resolved source Vibe home that this staged directory mirrored. */
+  readonly sourceHome: string;
+  /** Remove the staged directory without touching any symlinked source files. */
+  dispose(): void;
+}
+
+export interface StageVibeHomeOptions {
+  env?: NodeJS.ProcessEnv;
+  sourceHome?: string;
+  /**
+   * Link `$STAGED/logs/session` to `$SOURCE/logs/session` so `session/load`
+   * across Pi restarts and `cache-report` continue to see the session logs.
+   * Defaults to `true`; probes pass `false` so they leave no session logs.
+   */
+  shareSessions?: boolean;
+}
+
+export interface BuildStagedVibeEnvOptions {
+  baseEnv?: NodeJS.ProcessEnv;
+  stagedHome: string;
+  mode: "provider" | "probe" | "delegation";
+  /** True when Pi's MCP tool bridge is active on a provider session. */
+  bridge?: boolean;
+  /** True when Vibe's native tools are disabled via the bundled `pi-bridge` profile. */
+  bridgeOnly?: boolean;
+}
+
+/**
+ * Files copied into the staged home as private `0600` regular files:
+ * - `config.toml`: Vibe mutates it when switching model/thinking.
+ * - `oidc_tokens.json` / `mcp_oauth_tokens.json`: Vibe's `token_store.py` opens
+ *   them with `O_NOFOLLOW` and rejects symlinks.
+ */
+const COPIED_FILES = [
+  "config.toml",
+  "oidc_tokens.json",
+  "mcp_oauth_tokens.json",
+] as const;
+
+/**
+ * Files symlinked into the staged home without reading their contents:
+ * - `.env`: API key file; stat-only symlink so credential bytes are never copied.
+ * - `auth_mechanism.json`, `trusted_folders.toml`, and startup caches.
+ */
+const SYMLINKED_FILES = [
+  ".env",
+  "auth_mechanism.json",
+  "trusted_folders.toml",
+  "model_catalog_cache.json",
+  "whoami_cache.json",
+  "managed_config_cache.json",
+] as const;
+
+/**
+ * Resolve the user's Vibe home the same way Vibe does: `$VIBE_HOME` when set
+ * and non-empty (expanding a leading `~`), `~/.vibe` otherwise.
+ */
+export function resolveVibeHome(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = readEnvVar(env, "VIBE_HOME")?.trim();
+  const home = readEnvVar(env, "HOME")?.trim() || homedir();
+  if (configured) return resolve(expandHome(configured, home));
+  return join(home, ".vibe");
+}
+
+function expandHome(target: string, home: string): string {
+  if (target === "~") return home;
+  if (target.startsWith("~/") || target.startsWith("~\\")) return join(home, target.slice(2));
+  return target;
+}
+
+function tryChmod(target: string, mode: number): void {
+  try {
+    chmodSync(target, mode);
+  } catch {
+    // Windows and some virtual filesystems do not support POSIX chmod.
+  }
+}
+
+function isReadableFile(target: string): boolean {
+  try {
+    return statSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Create an isolated `0700` Vibe home directory mirrored from `sourceHome`.
+ *
+ * The caller owns `dispose()` and should invoke it when the child process exits.
+ */
+export function stageVibeHome(options: StageVibeHomeOptions = {}): StagedVibeHome {
+  const sourceHome = options.sourceHome
+    ? resolve(options.sourceHome)
+    : resolveVibeHome(options.env ?? process.env);
+  const stagedPath = mkdtempSync(join(tmpdir(), "pi-vibe-home-"));
+  tryChmod(stagedPath, 0o700);
+
+  try {
+    if (existsSync(sourceHome)) {
+      for (const name of COPIED_FILES) {
+        const src = join(sourceHome, name);
+        if (!isReadableFile(src)) continue;
+        const dst = join(stagedPath, name);
+        copyFileSync(src, dst);
+        tryChmod(dst, 0o600);
+      }
+
+      for (const name of SYMLINKED_FILES) {
+        const src = join(sourceHome, name);
+        if (!existsSync(src)) continue;
+        try {
+          symlinkSync(src, join(stagedPath, name));
+        } catch {
+          // Best-effort: skip if symlinks are unavailable on this filesystem.
+        }
+      }
+
+      if (options.shareSessions !== false) {
+        const sourceSessionLogs = join(sourceHome, "logs", "session");
+        try {
+          mkdirSync(sourceSessionLogs, { recursive: true });
+          const stagedLogs = join(stagedPath, "logs");
+          mkdirSync(stagedLogs, { recursive: true });
+          tryChmod(stagedLogs, 0o700);
+          symlinkSync(
+            sourceSessionLogs,
+            join(stagedLogs, "session"),
+            process.platform === "win32" ? "junction" : "dir",
+          );
+        } catch {
+          // Fall back to private session logs inside the staged directory.
+        }
+      }
+    }
+  } catch (error) {
+    rmSync(stagedPath, { recursive: true, force: true });
+    throw error;
+  }
+
+  let disposed = false;
+  return {
+    path: stagedPath,
+    sourceHome,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      try {
+        rmSync(stagedPath, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup on shutdown.
+      }
+    },
+  };
+}
+
+/**
+ * Build the child-process environment for a staged `VIBE_HOME`, pinning
+ * isolation flags appropriate to the launch mode while preserving auth,
+ * OS keyring access, and caller-supplied `VIBE_DEFAULT_AGENT` / `VIBE_AGENT_PATHS`.
+ */
+export function buildStagedVibeEnv(options: BuildStagedVibeEnvOptions): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = { ...process.env, ...options.baseEnv };
+  // Drop any case-variant of VIBE_HOME before setting the staged path.
+  for (const key of Object.keys(merged)) {
+    if (key.toUpperCase() === "VIBE_HOME" && key !== "VIBE_HOME") {
+      delete merged[key];
+    }
+  }
+
+  merged.VIBE_HOME = options.stagedHome;
+  merged.VIBE_ENABLE_UPDATE_CHECKS = "false";
+  merged.VIBE_ENABLE_AUTO_UPDATE = "false";
+  merged.VIBE_ENABLE_TELEMETRY = "false";
+  merged.VIBE_SESSION_LOGGING__GENERATE_TITLES = "false";
+
+  if (options.mode === "probe") {
+    merged.VIBE_SESSION_LOGGING__ENABLED = "false";
+    merged.VIBE_INCLUDE_PROJECT_CONTEXT = "false";
+    merged.VIBE_ENABLE_MCP = "false";
+    merged.VIBE_ENABLE_CONNECTORS = "false";
+  } else if (options.mode === "provider") {
+    if (options.bridge !== false) {
+      // Pi already supplies project instructions (AGENTS.md, skills, cwd) in the system prompt.
+      merged.VIBE_INCLUDE_PROJECT_CONTEXT = "false";
+      merged.VIBE_INCLUDE_COMMIT_SIGNATURE = "false";
+    }
+    if (options.bridgeOnly) {
+      merged.VIBE_ENABLE_SUBAGENTS = "false";
+      merged.VIBE_ENABLE_BACKGROUND_PROCESSES = "false";
+      merged.VIBE_ENABLE_CONNECTORS = "false";
+    }
+  }
+
+  return merged;
+}

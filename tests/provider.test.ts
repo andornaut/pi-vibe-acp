@@ -175,12 +175,13 @@ test("discoverVibeModels queries models and per-model thinking levels over ACP",
 
   const report = JSON.parse(readFileSync(reportPath, "utf8"));
   assert.equal(report.closeSession, true);
-  // fake-one is already current on session/new: switch to fake-two to probe thinking,
-  // then restore fake-one so ~/.vibe/config.toml is left untouched.
+  // Discovery runs in a staged private VIBE_HOME, so switching to fake-two to
+  // probe thinking levels never touches ~/.vibe/config.toml and needs no restore.
   assert.deepEqual(report.configOptions, [
     { configId: "model", value: "fake-two" },
-    { configId: "model", value: "fake-one" },
   ]);
+  assert.notEqual(report.env.VIBE_HOME, process.env.VIBE_HOME);
+  assert.equal(existsSync(report.env.VIBE_HOME), false, "staged VIBE_HOME was not cleaned up");
 }));
 
 for (const [behavior, secondaryWindow] of [
@@ -200,7 +201,7 @@ for (const [behavior, secondaryWindow] of [
     ]);
     const report = JSON.parse(readFileSync(reportPath, "utf8"));
     assert.deepEqual(report.prompts, []);
-    assert.deepEqual(report.configOptions.map(({ value }: { value: string }) => value), ["fake-two", "fake-one"]);
+    assert.deepEqual(report.configOptions.map(({ value }: { value: string }) => value), ["fake-two"]);
     assert.equal(report.methods.filter((method: string) => method === "session/close").length, 2);
   }));
 }
@@ -717,7 +718,7 @@ test("provider aborts cleanly and drops the warm session", withTempDir(async (di
   assert.equal(pool.getStatus(dir), undefined);
 }));
 
-test("provider restores the persisted model when the warm session closes", withTempDir(async (dir) => {
+test("provider runs in a staged VIBE_HOME so model switches need no config restore", withTempDir(async (dir) => {
   const reportPath = join(dir, "report.json");
   const pool = new VibeSessionPool();
   const provider = createVibeProvider({
@@ -738,12 +739,13 @@ test("provider restores the persisted model when the warm session closes", withT
 
   await pool.reset();
   const report = JSON.parse(readFileSync(reportPath, "utf8"));
-  // ACP has no session-scoped model option, so the switch persisted to the
-  // user's config; closing the session must put the original value back.
+  // The worker ran in its own staged VIBE_HOME, so switching models never
+  // mutates ~/.vibe/config.toml and closing needs no restore write.
   assert.deepEqual(report.configOptions, [
     { configId: "model", value: "fake-two" },
-    { configId: "model", value: "fake-one" },
   ]);
+  assert.notEqual(report.env.VIBE_HOME, process.env.VIBE_HOME);
+  assert.equal(existsSync(report.env.VIBE_HOME), false, "staged VIBE_HOME was not cleaned up on reset");
 }));
 
 test("provider keeps the persisted model when the turn never changed it", withTempDir(async (dir) => {
@@ -897,7 +899,7 @@ function reportFor(dir: string, prompt: string): FakeReport {
 test("a suspended worker loads its persisted Vibe session and sends only the delta", withTempDir(async (dir) => {
   const reportPath = join(dir, "report.json");
   const spawnLog = join(dir, "spawns.log");
-  const pool = new VibeSessionPool();
+  const pool = new VibeSessionPool({ idleReapMs: 60 });
   const spec = {
     cwd: dir,
     model: "fake-two",
@@ -916,10 +918,8 @@ test("a suspended worker loads its persisted Vibe session and sends only the del
     const answer = reply(first.text);
     first.commitSync(answer);
 
-    // Changing model altered persisted config, so switch-away must close the
-    // worker to restore it; the completed session is remembered.
-    await pool.suspendOnModelSwitch(dir, "s1");
-    assert.equal(pool.getStatus(dir, "s1"), undefined);
+    // Idle reap closes the worker and remembers its completed session.
+    await waitFor(() => pool.getStatus(dir, "s1") === undefined, "worker to be idle-reaped");
     assert.equal(readFileSync(spawnLog, "utf8").trim().split("\n").length, 1);
 
     const second = await pool.runTurn({
@@ -937,72 +937,10 @@ test("a suspended worker loads its persisted Vibe session and sends only the del
     await pool.reset();
     const report = JSON.parse(readFileSync(reportPath, "utf8"));
     assert.deepEqual(report.loadSession, { cwd: dir, sessionId: live, mcpServers: [] });
-    // The restore also reads the persisted config through one unprompted
-    // session/new probe, so the cold session for this conversation is the one
-    // that matters: the transcript must not have been sent into it.
     assert.equal(report.prompts.length, 1, "the restored turn replayed the transcript into a fresh session");
     assert.deepEqual(report.prompts, ["Second question"], "the restored turn replayed the transcript");
-    // The probe exists to read one value, so it is closed rather than left in
-    // the agent's session history as an empty conversation.
-    assert.equal(report.newSessionIds.length, 1, "the restore opened no separate settings probe");
-    assert.notEqual(report.newSessionIds[0], live, "the probe reused the restored conversation");
-    assert.ok(
-      report.closedSessionIds.includes(report.newSessionIds[0]!),
-      "the settings probe was left open in the agent",
-    );
-  } finally {
-    await pool.reset();
-  }
-}));
-
-test("a restored worker puts back the persisted model, not the one the session stored", withTempDir(async (dir) => {
-  const reportPath = join(dir, "report.json");
-  const pool = new VibeSessionPool();
-  const spec = {
-    cwd: dir,
-    // fake-two differs from the persisted value, so the first turn really
-    // writes config and switching away therefore has to close the worker.
-    model: "fake-two",
-    permission: "deny" as const,
-    command: process.execPath,
-    args: [FAKE_AGENT, "--behavior", "load-stale-model", "--report", reportPath],
-  };
-  const answerTo = (text: string): AssistantMessage => ({
-    role: "assistant",
-    content: [{ type: "text", text }],
-    timestamp: Date.now(),
-  }) as unknown as AssistantMessage;
-  try {
-    const firstInput = [systemMessage("Stay brief."), userMessage("First question")];
-    const first = await pool.runTurn({ ...spec, sessionId: "s1", messages: firstInput });
-    const answer = answerTo(first.text);
-    first.commitSync(answer);
-    await pool.suspendOnModelSwitch(dir, "s1");
-
-    // Returning under the persisted model: the loaded session reports fake-two,
-    // the config it is restored against holds fake-one.
-    const second = await pool.runTurn({
-      ...spec,
-      model: "fake-one",
-      sessionId: "s1",
-      messages: [...firstInput, answer, userMessage("Second question")],
-    });
-    assert.equal(second.reusedSession, true);
-    assert.equal(pool.getLastDecision(dir, "s1")?.reason, "restored");
-
-    await pool.reset();
-    const writes = (JSON.parse(readFileSync(reportPath, "utf8")) as {
-      configOptions: Array<{ configId: string; value: string }>;
-    }).configOptions;
-    assert.ok(
-      writes.some((write) => write.configId === "model" && write.value === "fake-one"),
-      "the restored turn never applied the model Pi asked for",
-    );
-    assert.equal(
-      writes.filter((write) => write.configId === "model" && write.value === "fake-two").length,
-      0,
-      "the close wrote the loaded session's stored model back into the persisted config",
-    );
+    // No throwaway session/new settings probe is needed with a staged VIBE_HOME.
+    assert.equal(report.newSessionIds.length, 0, "the restore opened an unnecessary session/new probe");
   } finally {
     await pool.reset();
   }
@@ -1154,7 +1092,7 @@ test("a Vibe session another Pi process holds is not restored here", withTempDir
 test("a conversation this process runs is claimed for it, and freed on close", withTempDir(async (dir) => {
   // The claim has to exist for a conversation that was never resumed, or a
   // second Pi reading its persisted entry later would load and append to it.
-  const pool = new VibeSessionPool();
+  const pool = new VibeSessionPool({ idleReapMs: 250 });
   const spec = {
     cwd: dir,
     model: "fake-two",
@@ -1168,6 +1106,12 @@ test("a conversation this process runs is claimed for it, and freed on close", w
     const first = await pool.runTurn({ ...spec, sessionId: "s1", messages });
     live = pool.getStatus(dir, "s1")?.sessionId;
     assert.ok(live, "the turn left no warm session to claim");
+    const reply = {
+      role: "assistant",
+      content: [{ type: "text", text: first.text }],
+      timestamp: Date.now(),
+    } as unknown as AssistantMessage;
+    first.commitSync(reply);
 
     const seen = await claimOutside(live);
     assert.equal(seen.ok, false, "another process could claim a conversation this one is running");
@@ -1175,14 +1119,7 @@ test("a conversation this process runs is claimed for it, and freed on close", w
     assert.equal(seen.owner?.pid, process.pid, "the claim names the wrong owner");
 
     // A suspended conversation stays claimed: returning may resume it.
-    const reply = {
-      role: "assistant",
-      content: [{ type: "text", text: first.text }],
-      timestamp: Date.now(),
-    } as unknown as AssistantMessage;
-    first.commitSync(reply);
-    await pool.suspendOnModelSwitch(dir, "s1");
-    assert.equal(pool.getStatus(dir, "s1"), undefined);
+    await waitFor(() => pool.getStatus(dir, "s1") === undefined, "worker to be idle-reaped");
     assert.ok(sessionClaimFiles(live).length > 0, "the suspended conversation lost its claim");
     assert.equal((await claimOutside(live)).ok, false, "a suspended conversation was claimable");
 
@@ -1254,7 +1191,7 @@ test("a completed restore never replaces a worker that is already live", withTem
 
 test("a failed session load falls back to a cold session instead of failing the turn", withTempDir(async (dir) => {
   const reportPath = join(dir, "report.json");
-  const pool = new VibeSessionPool();
+  const pool = new VibeSessionPool({ idleReapMs: 60 });
   const spec = {
     cwd: dir,
     model: "fake-two",
@@ -1271,16 +1208,17 @@ test("a failed session load falls back to a cold session instead of failing the 
       timestamp: Date.now(),
     } as unknown as AssistantMessage;
     first.commitSync(answer);
-    await pool.suspendOnModelSwitch(dir, "s1");
+    await waitFor(() => pool.getStatus(dir, "s1") === undefined, "worker to be idle-reaped");
 
     const second = await pool.runTurn({
       ...spec,
       sessionId: "s1",
       messages: [...firstInput, answer, userMessage("Second question")],
     });
-    // Load failed (-32000), so the turn rebuilt cold with the full transcript.
+    // Load failed (-32000), so the turn rebuilt cold with the full transcript,
+    // reporting the idle-expiry that closed the previous worker.
     assert.equal(second.reusedSession, false);
-    assert.equal(pool.getLastDecision(dir, "s1")?.reason, "cold-start");
+    assert.equal(pool.getLastDecision(dir, "s1")?.reason, "idle-expiry");
     await pool.reset();
     assert.equal(existsSync(`${reportPath}.load-attempted`), true, "the failed load was never attempted");
     const report = JSON.parse(readFileSync(reportPath, "utf8"));
@@ -1293,7 +1231,7 @@ test("a failed session load falls back to a cold session instead of failing the 
 
 test("a suspended session is not loaded after its transcript diverges", withTempDir(async (dir) => {
   const reportPath = join(dir, "report.json");
-  const pool = new VibeSessionPool();
+  const pool = new VibeSessionPool({ idleReapMs: 60 });
   const spec = {
     cwd: dir,
     model: "fake-two",
@@ -1310,7 +1248,7 @@ test("a suspended session is not loaded after its transcript diverges", withTemp
       timestamp: Date.now(),
     } as unknown as AssistantMessage;
     first.commitSync(answer);
-    await pool.suspendOnModelSwitch(dir, "s1");
+    await waitFor(() => pool.getStatus(dir, "s1") === undefined, "worker to be idle-reaped");
 
     const second = await pool.runTurn({
       ...spec,
@@ -1330,7 +1268,7 @@ test("a suspended session is not loaded after its transcript diverges", withTemp
 test("prewarm restores a suspended session instead of opening a cold worker", withTempDir(async (dir) => {
   const reportPath = join(dir, "report.json");
   const spawnLog = join(dir, "spawns.log");
-  const pool = new VibeSessionPool();
+  const pool = new VibeSessionPool({ idleReapMs: 60 });
   const spec = {
     cwd: dir,
     model: "fake-two",
@@ -1347,7 +1285,7 @@ test("prewarm restores a suspended session instead of opening a cold worker", wi
       timestamp: Date.now(),
     } as unknown as AssistantMessage;
     first.commitSync(answer);
-    await pool.suspendOnModelSwitch(dir, "s1");
+    await waitFor(() => pool.getStatus(dir, "s1") === undefined, "worker to be idle-reaped");
 
     await pool.prewarm({ ...spec, sessionId: "s1", messages: [] });
     assert.ok(pool.getStatus(dir, "s1"), "prewarm did not open a restored worker");
@@ -1472,7 +1410,7 @@ test("completed sync points persist without prompt text and restore in a new poo
   }
 }));
 
-test("a warm session that changed no persisted setting survives a model switch, one that did does not", withTempDir(async (dir) => {
+test("idle warm sessions survive a model switch even after changing model", withTempDir(async (dir) => {
   const spawnLog = join(dir, "spawns.log");
   const pool = new VibeSessionPool();
   const spec = {
@@ -1483,22 +1421,15 @@ test("a warm session that changed no persisted setting survives a model switch, 
     args: [FAKE_AGENT, "--behavior", "provider-multi", "--spawn-log", spawnLog],
   };
   try {
-    // Selecting the model already persisted in Vibe (fake-one is the fake
-    // agent's current option) writes nothing, so retaining the worker cannot
-    // leave ~/.vibe/config.toml changed.
     await pool.runTurn({ ...spec, sessionId: "s1", messages: [userMessage("First")] });
     assert.equal(pool.canRetainOnModelSwitch(dir, "s1"), true);
 
-    // Selecting a different model does mutate the persisted config; the worker
-    // must close on switch-away so its close restores the original value.
+    // Selecting a different model only writes to the worker's staged VIBE_HOME,
+    // so both idle workers can stay warm until the ordinary idle reap.
     const changed = await pool.runTurn({ ...spec, model: "fake-two", sessionId: "s2", messages: [userMessage("Second")] });
     assert.ok(changed.sessionId);
-    assert.equal(pool.canRetainOnModelSwitch(dir, "s2"), false);
-
-    // With another live worker in the workspace, the close is serialized through
-    // the shared baseline and must not be deferred.
-    assert.equal(pool.getStatus(dir, "s1") !== undefined, true);
-    assert.equal(pool.canRetainOnModelSwitch(dir, "s1"), false);
+    assert.equal(pool.canRetainOnModelSwitch(dir, "s2"), true);
+    assert.equal(pool.canRetainOnModelSwitch(dir, "s1"), true);
   } finally {
     await pool.reset();
   }
@@ -1580,7 +1511,7 @@ test("provider passes Pi's session id into the warm-session key", withTempDir(as
   }
 }));
 
-test("two live workers in one workspace restore the settings baseline once", withTempDir(async (dir) => {
+test("two live workers in one workspace each run in their own staged VIBE_HOME", withTempDir(async (dir) => {
   const pool = new VibeSessionPool();
   const provider = createVibeProvider({
     pool,
@@ -1590,17 +1521,15 @@ test("two live workers in one workspace restore the settings baseline once", wit
   });
   provider.setEnv({ VIBE_ACP_BIN: process.execPath });
 
-  /** Config writes the fake workers recorded, each worker writing its own file. */
-  const writes = (configId: string, value: string): number =>
+  const reports = () =>
     readdirSync(dir)
       .filter((name) => name.startsWith("report-"))
-      .flatMap((name) =>
-        (JSON.parse(readFileSync(join(dir, name), "utf8")) as {
+      .map((name) =>
+        JSON.parse(readFileSync(join(dir, name), "utf8")) as {
+          env: Record<string, string>;
           configOptions: Array<{ configId: string; value: string }>;
-        }).configOptions,
-      )
-      .filter((option) => option.configId === configId && option.value === value).length;
-  const exited = (count: number): boolean => readdirSync(dir).filter((name) => name.startsWith("report-")).length >= count;
+        },
+      );
 
   try {
     const turn = (sessionId: string) =>
@@ -1612,16 +1541,18 @@ test("two live workers in one workspace restore the settings baseline once", wit
     assert.ok(pool.getStatus(dir, "session-a"), "session A has no warm worker");
     assert.ok(pool.getStatus(dir, "session-b"), "session B has no warm worker");
 
-    // Two workers changed the same file. The first one to close must leave it
-    // alone: the other is still running under the model it set, and putting the
-    // original back mid-session would change what that session is using.
     await pool.reset(dir, "session-a");
-    await waitFor(() => exited(1), "the first worker to exit");
-    assert.equal(writes("model", "fake-one"), 0, "the first close restored settings another worker still needed");
-
-    // The last worker to close owns the restore, and performs it exactly once.
+    await waitFor(() => reports().length >= 1, "the first worker to exit");
     await pool.reset(dir, "session-b");
-    await waitFor(() => writes("model", "fake-one") === 1, "the last worker to restore the model it changed");
+    await waitFor(() => reports().length >= 2, "the second worker to exit");
+
+    const all = reports();
+    assert.notEqual(all[0].env.VIBE_HOME, all[1].env.VIBE_HOME, "workers shared the same staged VIBE_HOME");
+    for (const report of all) {
+      assert.notEqual(report.env.VIBE_HOME, process.env.VIBE_HOME);
+      assert.equal(existsSync(report.env.VIBE_HOME), false, "staged VIBE_HOME was not cleaned up");
+      assert.deepEqual(report.configOptions, [{ configId: "model", value: "fake-two" }]);
+    }
   } finally {
     await pool.reset();
   }
@@ -2236,7 +2167,7 @@ function toolResultMessage(toolCallId: string, text: string): Message {
   };
 }
 
-test("an idle warm session is reaped and restores the persisted model", withTempDir(async (dir) => {
+test("an idle warm session is reaped and cleans up its staged VIBE_HOME", withTempDir(async (dir) => {
   const spawnLog = join(dir, "spawns.log");
   const reportPath = join(dir, "report.json");
   const pool = new VibeSessionPool({ idleReapMs: 120 });
@@ -2250,8 +2181,6 @@ test("an idle warm session is reaped and restores the persisted model", withTemp
   try {
     provider.setEnv({ VIBE_ACP_BIN: process.execPath });
 
-    // fake-one is the agent's persisted model; ask for fake-two so closing the
-    // worker has a persisted setting to put back.
     const other = modelFromDiscovery({ id: "fake-two", name: "Fake two", thinkingLevels: ["off", "low", "high"] });
     const events = await collectEvents(
       provider.streamSimple!(other, transcript([userMessage("Switch models")])),
@@ -2265,18 +2194,18 @@ test("an idle warm session is reaped and restores the persisted model", withTemp
     assert.equal(pool.getLastDecision(dir)?.reason, "idle-expiry");
     await waitFor(() => {
       try {
-        return JSON.parse(readFileSync(reportPath, "utf8")).configOptions.length === 2;
+        return JSON.parse(readFileSync(reportPath, "utf8")).closeSession === true;
       } catch {
         return false;
       }
-    }, "the reaped session to restore the persisted model");
+    }, "the reaped session to close");
 
     const report = JSON.parse(readFileSync(reportPath, "utf8"));
     assert.deepEqual(report.configOptions, [
       { configId: "model", value: "fake-two" },
-      { configId: "model", value: "fake-one" },
     ]);
     assert.equal(report.closeSession, true, "the reaped session was not closed");
+    await waitFor(() => !existsSync(report.env.VIBE_HOME), "the reaped session's staged VIBE_HOME to be removed");
 
     // The next turn pays a fresh handshake: reaping disposed the old worker
     // rather than only forgetting it.
@@ -2392,111 +2321,6 @@ test("a parked turn is not reaped while Pi still owes it an action", withTempDir
     assert.equal(resumed.stopReason, "end_turn");
     assert.match(resumed.text, /write=ok/, "the resumed turn never saw Pi's result");
     await waitFor(() => pool.getStatus(dir) === undefined, "the worker to be reaped once idle");
-  } finally {
-    await pool.reset();
-  }
-}));
-
-test("a reaped worker finishes restoring its settings before a new turn opens one", withTempDir(async (dir) => {
-  const spawnLog = join(dir, "spawns.log");
-  const gate = join(dir, "config-gate");
-  const pool = new VibeSessionPool({ idleReapMs: 60 });
-  const provider = createVibeProvider({
-    pool,
-    getCwd: () => dir,
-    getSettings: () => ({ permission: "deny" }),
-    args: [
-      FAKE_AGENT,
-      "--behavior",
-      "provider-multi",
-      "--report",
-      join(dir, "report.json"),
-      "--spawn-log",
-      spawnLog,
-      // Hold the write that puts the persisted model back, so the window between
-      // "worker released" and "settings restored" is one the test controls.
-      "--config-gate",
-      gate,
-      "--config-gate-value",
-      "fake-one",
-    ],
-  });
-
-  try {
-    provider.setEnv({ VIBE_ACP_BIN: process.execPath });
-
-    const other = modelFromDiscovery({ id: "fake-two", name: "Fake two", thinkingLevels: ["off", "low", "high"] });
-    const events = await collectEvents(
-      provider.streamSimple!(other, transcript([userMessage("Switch models")])),
-    );
-    assert.equal(events.at(-1)?.type, "done");
-
-    // The reaper released the workspace and is now restoring the model the
-    // worker changed. A prompt arriving here must not open a second worker while
-    // the config file still names what the first one is putting back.
-    await waitFor(() => existsSync(`${gate}.requested`), "the reaped worker's settings restore to start");
-    assert.equal(pool.getStatus(dir), undefined, "the reaper left the worker resident");
-
-    const pending = collectEvents(
-      provider.streamSimple!(fakeModel("fake-two"), transcript([userMessage("Second question")])),
-    );
-    await delay(200);
-    assert.equal(spawnCount(spawnLog), 1, "a new agent opened while the old one was restoring settings");
-
-    writeFileSync(gate, "");
-    const again = await pending;
-    assert.equal(again.at(-1)?.type, "done");
-    assert.equal(spawnCount(spawnLog), 2, "the turn never opened a worker of its own");
-  } finally {
-    await pool.reset();
-  }
-}));
-
-test("a prewarm also waits for a reaped worker's settings to be restored", withTempDir(async (dir) => {
-  const spawnLog = join(dir, "spawns.log");
-  const gate = join(dir, "config-gate");
-  const pool = new VibeSessionPool({ idleReapMs: 60 });
-  const spec = {
-    cwd: dir,
-    model: "fake-one",
-    permission: "deny" as const,
-    command: process.execPath,
-    args: [
-      FAKE_AGENT,
-      "--behavior",
-      "provider-multi",
-      "--report",
-      join(dir, "report.json"),
-      "--spawn-log",
-      spawnLog,
-      "--config-gate",
-      gate,
-      "--config-gate-value",
-      "fake-one",
-    ],
-  };
-
-  try {
-    // A turn that switches the persisted model, so closing the worker has
-    // something to restore.
-    const poolStatus = await pool.runTurn({
-      ...spec,
-      messages: [systemMessage("Stay brief."), userMessage("Switch models")],
-      model: "fake-two",
-    });
-    assert.equal(poolStatus.stopReason, "end_turn");
-    await waitFor(() => existsSync(`${gate}.requested`), "the reaped worker's settings restore to start");
-
-    // Warming while the restore is still open must not read the value it is
-    // replacing.
-    const warming = pool.prewarm({ ...spec, messages: [] });
-    await delay(200);
-    assert.equal(spawnCount(spawnLog), 1, "prewarm opened a second agent mid-restore");
-
-    writeFileSync(gate, "");
-    await warming;
-    assert.equal(spawnCount(spawnLog), 2, "prewarm never opened its own agent");
-    assert.ok(pool.getStatus(dir), "prewarm left nothing warm");
   } finally {
     await pool.reset();
   }
@@ -2621,7 +2445,7 @@ test("prewarm drops a resume point it cannot restore and frees its claim", withT
   // A live worker holds the key, so the snapshot can never be consulted again;
   // keeping it would freeze its process-wide claim on a conversation this
   // process will never load.
-  const pool = new VibeSessionPool();
+  const pool = new VibeSessionPool({ idleReapMs: 60 });
   const spec = {
     cwd: dir,
     model: "fake-two",
@@ -2640,7 +2464,7 @@ test("prewarm drops a resume point it cannot restore and frees its claim", withT
       content: [{ type: "text", text: first.text }],
       timestamp: Date.now(),
     } as unknown as AssistantMessage);
-    await pool.suspendOnModelSwitch(dir, "s1");
+    await waitFor(() => pool.getStatus(dir, "s1") === undefined, "worker to be idle-reaped");
     assert.ok(sessionClaimFiles(live).length > 0, "the suspended conversation lost its claim");
 
     // A settled tool set the snapshot was not taken with: it can never match.
