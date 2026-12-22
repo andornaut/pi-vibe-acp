@@ -2,9 +2,9 @@
 
 ## [Unreleased]
 
-- Keep compaction Pi-first: stage Vibe's maximum `auto_compact_threshold`, and
-  if Vibe compacts anyway (or fails with ACP `-31006`), cancel the turn and
-  report context overflow so Pi compacts and retries.
+- Keep compaction Pi-first: stage Vibe's maximum `auto_compact_threshold`; if
+  Vibe compacts anyway (or fails with ACP `-31006`), cancel the turn and report
+  context overflow.
 - Run every ACP worker and probe in a private per-worker staged `VIBE_HOME`
   instead of mutating and restoring `~/.vibe/config.toml`. Model and thinking
   changes stay per worker, credential files are linked without copying bytes,
