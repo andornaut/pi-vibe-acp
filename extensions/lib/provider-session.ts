@@ -14,11 +14,19 @@ import {
 import { bridgeToolFromTitle, startPiMcpBridge, type AcpMcpServerDescriptor, type PiMcpBridgeHandle } from "./mcp-bridge.js";
 import { bridgeToolsFingerprint, type BridgeToolDef } from "./provider-tools.js";
 import {
+  isVibeCompactionError,
+  isVibeCompactionUpdate,
+  maxVibeAutoCompactThreshold,
+  VIBE_COMPACTION_OVERFLOW_MESSAGE,
+} from "./compaction.js";
+import {
   emitPromptOmissions,
   toolResultTruncatedDisclosure,
+  vibeCompactionDisclosure,
   type Disclosure,
 } from "./disclosures.js";
 import { readEnvVar } from "./env.js";
+import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
 import {
   CLIENT_METHODS,
   readUsageMeta,
@@ -30,7 +38,6 @@ import {
   type AcpPromptResult,
   type AcpSessionLoadResult,
   type AcpSessionMode,
-  type AcpSessionNewResult,
   type AcpSessionUpdate,
   type AcpUsage,
 } from "./protocol.js";
@@ -42,11 +49,21 @@ import {
   mergeUsage,
   reconcileTurnUsage,
   stripAnsi,
+  VibeAcpError,
   type VibeDoctorResult,
   type VibePermission,
 } from "./vibe.js";
 import { formatDuration } from "./render.js";
 import { debugLog } from "./debug.js";
+import {
+  describeScope,
+  isSignedOut,
+  readSessionAttestation,
+  scopesConflict,
+  signedOutMessage,
+  type VibeAttestation,
+} from "./account.js";
+import { clearVibeModelsCache } from "./provider-models.js";
 import { claimSessionLock, isLockOwnerAlive, releaseSessionLock } from "./session-lock.js";
 
 export interface ConversationSyncState {
@@ -64,6 +81,8 @@ export interface PersistedVibeSession {
   sync: ConversationSyncState;
   bridgeKey: string;
   launchKey: string;
+  /** Attested account/workspace scope fingerprint at the time this sync point was saved. */
+  scopeKey?: string;
 }
 
 export type PersistedVibeSessionRecord =
@@ -108,6 +127,10 @@ export function parsePersistedVibeSession(data: unknown): PersistedVibeSession |
   ) {
     return undefined;
   }
+  const scopeKey =
+    typeof value.scopeKey === "string" && value.scopeKey.length > 0 && value.scopeKey.length <= 1024
+      ? value.scopeKey
+      : undefined;
   return {
     version: 1,
     sessionId,
@@ -120,6 +143,7 @@ export function parsePersistedVibeSession(data: unknown): PersistedVibeSession |
     },
     bridgeKey,
     launchKey,
+    ...(scopeKey ? { scopeKey } : {}),
   };
 }
 
@@ -130,6 +154,8 @@ export interface VibeProviderTurnOptions {
   messages: readonly Message[];
   systemPrompt?: string;
   model: string;
+  /** Model's context window in tokens, used to raise Vibe's auto_compact_threshold. */
+  contextWindow?: number;
   thinking?: string;
   mode?: string;
   permission: VibePermission;
@@ -269,28 +295,10 @@ interface ActiveTurnCallbacks {
   onPermission: (request: AcpPermissionRequest) => Promise<AcpPermissionOutcome>;
 }
 
-/**
- * The persisted model and thinking level a workspace had before any live worker
- * changed them, shared by those workers.
- *
- * Vibe has no session-scoped model option: applying one rewrites the user's
- * `~/.vibe/config.toml`, which every worker in the workspace shares. Two live
- * workers that each snapshot what they read would put back each other's values
- * — the second worker reads the first worker's write, and whichever closes last
- * restores a value the user never chose. One baseline per workspace, restored
- * when its last worker closes, cannot.
- */
-interface WorkspaceSettings {
-  /** Values as persisted before the first claimant touched the file. */
-  initial: { model?: string; thinking?: string };
-  /** Values the file holds now, from whichever workers wrote it. */
-  applied: { model?: string; thinking?: string };
-  /** Live workers whose close must keep the baseline alive. */
-  live: number;
-}
-
 interface WarmSession {
   client: AcpClient;
+  /** Private staged VIBE_HOME owned by this worker, removed on close. */
+  stagedHome: StagedVibeHome;
   /** Pool key: cwd, or [cwd, Pi session id] when Pi supplied one. */
   key: string;
   sessionId: string;
@@ -300,15 +308,11 @@ interface WarmSession {
   configOptions: AcpConfigOption[];
   /** Identity and options captured at initialize/session-new for `/vibe`. */
   doctor: VibeDoctorResult;
+  /** Last attested account/workspace/budget state for this worker. */
+  attestation?: VibeAttestation;
   modes: AcpSessionMode[];
-  /**
-   * Model and thinking levels this session currently has written, as far as it
-   * knows. The value to put back on close belongs to the workspace, not to this
-   * session: see `WorkspaceSettings`.
-   */
+  /** Model, mode, and thinking levels currently applied on this session. */
   applied: { mode?: string; model?: string; thinking?: string };
-  /** Set once this worker's claim on the workspace settings was released. */
-  settingsReleased?: boolean;
   cumulativeUsage?: AcpUsage;
   sync?: ConversationSyncState;
   active?: ActiveTurnCallbacks;
@@ -364,7 +368,11 @@ interface ResumableSession {
   sync: ConversationSyncState;
   bridgeKey: string;
   launchKey: string;
+  scopeKey?: string;
 }
+
+/** Raised when attestation fails (signed out or account/workspace changed). */
+class VibeAttestationError extends VibeAcpError {}
 
 type SettledPrompt =
   | { ok: true; result: AcpPromptResult }
@@ -447,20 +455,8 @@ export class VibeSessionPool {
   private readonly prewarming = new Map<string, { abort: AbortController; task: Promise<void>; cwd: string }>();
   /** Why the last turn for each key kept or rebuilt its session. */
   private readonly decisions = new Map<string, { cwd: string; decision: SessionDecision }>();
-  /**
-   * Teardowns in flight, keyed by workspace.
-   *
-   * Disposal restores the model and thinking level this worker changed, and that
-   * write goes to the user's `~/.vibe/config.toml` — one file shared by every
-   * worker in that workspace. A new worker opened mid-restore reads the value the
-   * old one is still putting back, so it would snapshot (and later restore) the
-   * wrong default. Opening therefore waits for the teardown it would race, which
-   * matters most for the background ones: an idle reap or a parked deadline
-   * removes the session from the pool while the agent is still closing.
-   */
+  /** Teardowns still finishing, keyed by workspace so reset can wait for them. */
   private readonly teardowns = new Map<string, Promise<void>>();
-  /** Persisted settings baseline per workspace, shared by its live workers. */
-  private readonly settings = new Map<string, WorkspaceSettings>();
   /**
    * Vibe session ids this process has claimed on disk.
    *
@@ -506,7 +502,8 @@ export class VibeSessionPool {
 
   /** Agent identity and options from the warm session, so `/vibe` need not spawn one. */
   getDoctor(cwd: string, sessionId?: string): VibeDoctorResult | undefined {
-    const doctor = this.sessions.get(sessionKey(cwd, sessionId))?.doctor;
+    const session = this.sessions.get(sessionKey(cwd, sessionId));
+    const doctor = session?.doctor;
     if (!doctor) return undefined;
     return {
       agent: doctor.agent ? { ...doctor.agent } : undefined,
@@ -516,28 +513,37 @@ export class VibeSessionPool {
         ...option,
         ...(option.options ? { options: option.options.map((choice) => ({ ...choice })) } : {}),
       })),
+      attestation: session.attestation,
     };
+  }
+
+  /** Refresh account/workspace/budget attestation on an idle warm worker without spawning a new process. */
+  async refreshAttestation(
+    cwd: string,
+    sessionId?: string,
+    signal?: AbortSignal,
+  ): Promise<VibeAttestation | undefined> {
+    const session = this.sessions.get(sessionKey(cwd, sessionId));
+    if (!session) return undefined;
+    if (session.pending || session.active) return session.attestation;
+    const fresh = await readSessionAttestation(session.client, session.sessionId, { signal });
+    session.attestation = fresh;
+    return fresh;
   }
 
   /**
    * Whether a warm worker may outlive a switch to another provider.
    *
-   * A worker that wrote no persisted setting (model or thinking) can stay warm
-   * until the ordinary idle reap, preserving its conversation and prompt cache
-   * if the user switches back. One that changed either setting must close now:
-   * its close is what restores `~/.vibe/config.toml`. A workspace with other
-   * live workers or with work in flight keeps the existing immediate close.
+   * Because each worker runs in its own private staged `VIBE_HOME`, switching
+   * models never mutates `~/.vibe/config.toml`. Any idle worker with no work in
+   * flight can stay warm until the ordinary idle reap, preserving its
+   * conversation and prompt cache if the user switches back.
    */
   canRetainOnModelSwitch(cwd: string, sessionId?: string): boolean {
     const key = sessionKey(cwd, sessionId);
     const session = this.sessions.get(key);
     if (!session || this.prewarming.has(key) || this.ownsWork(key, session)) return false;
-    const baseline = this.settings.get(session.cwd);
-    if (!baseline || baseline.live !== 1) return false;
-    return (
-      session.applied.model === baseline.initial.model &&
-      session.applied.thinking === baseline.initial.thinking
-    );
+    return true;
   }
 
   /** Adopt a persisted completed session when a Pi session starts or resumes. */
@@ -574,6 +580,7 @@ export class VibeSessionPool {
       sync: { ...persisted.sync },
       bridgeKey: persisted.bridgeKey,
       launchKey: persisted.launchKey,
+      ...(persisted.scopeKey ? { scopeKey: persisted.scopeKey } : {}),
     });
   }
 
@@ -682,6 +689,7 @@ export class VibeSessionPool {
       sync: { ...session.sync },
       bridgeKey: session.bridgeKey,
       launchKey: session.launchKey,
+      ...(session.attestation?.scopeKey ? { scopeKey: session.attestation.scopeKey } : {}),
     };
   }
 
@@ -693,11 +701,8 @@ export class VibeSessionPool {
   /**
    * Handle a switch away from a `vibe/*` model.
    *
-   * An unchanged worker stays warm until the idle reaper. A worker that changed
-   * persisted config closes now so `~/.vibe/config.toml` is restored, but its
-   * completed conversation and sync point are remembered so returning quickly
-   * can load the persisted Vibe session instead of replaying the transcript
-   * cold. Nothing is remembered from a turn still in flight or never completed.
+   * An idle worker stays warm until the idle reaper. A worker with work in
+   * flight or prewarming closes now.
    */
   async suspendOnModelSwitch(cwd: string, sessionId?: string): Promise<void> {
     const key = sessionKey(cwd, sessionId);
@@ -758,15 +763,12 @@ export class VibeSessionPool {
     this.releaseClaims();
   }
 
-  /**
-   * Dispose a worker, chained behind any teardown already running for its
-   * workspace so two workers never restore the same config file at once.
-   */
+  /** Dispose a worker and track the in-flight teardown for this workspace. */
   private teardown(cwd: string, session: WarmSession): Promise<void> {
     const previous = this.teardowns.get(cwd) ?? Promise.resolve();
     const task = previous
       .catch(() => undefined)
-      .then(() => this.disposeSession(session))
+      .then(() => closeSession(session))
       .catch(() => undefined);
     this.teardowns.set(cwd, task);
     void task.then(() => {
@@ -775,66 +777,7 @@ export class VibeSessionPool {
     return task;
   }
 
-  /**
-   * Close one worker, restoring the workspace's settings only when it is the
-   * last live worker there.
-   *
-   * A worker owns exactly one claim. Two close paths racing on the same session
-   * would release it twice and consume the other workers' claims, so the last
-   * real worker's close would find `live` at zero and put the file back while a
-   * worker was still running.
-   */
-  private async disposeSession(session: WarmSession): Promise<void> {
-    const baseline = session.settingsReleased ? undefined : this.releaseSettings(session.cwd);
-    session.settingsReleased = true;
-    await closeSession(session, baseline);
-  }
-
-  /**
-   * Join the workspace's settings baseline, or start it from what this worker
-   * read before it changed anything.
-   *
-   * Reading the file here is only correct for the first live worker: a later one
-   * reads whatever that worker wrote, not the user's value.
-   */
-  private claimSettings(cwd: string, observed: { model?: string; thinking?: string }): void {
-    const existing = this.settings.get(cwd);
-    if (existing) {
-      existing.live += 1;
-      return;
-    }
-    this.settings.set(cwd, {
-      initial: { model: observed.model, thinking: observed.thinking },
-      applied: { model: observed.model, thinking: observed.thinking },
-      live: 1,
-    });
-  }
-
-  /** Record what the workspace's config file now holds, whichever worker wrote it. */
-  private noteApplied(cwd: string, applied: { model?: string; thinking?: string }): void {
-    const record = this.settings.get(cwd);
-    if (!record) return;
-    for (const id of ["model", "thinking"] as const) {
-      const value = applied[id];
-      if (value !== undefined) record.applied[id] = value;
-    }
-  }
-
-  /**
-   * Drop one worker's claim. Returns the baseline when this was the last live
-   * worker in the workspace, which is the only close that has anything to put
-   * back.
-   */
-  private releaseSettings(cwd: string): WorkspaceSettings | undefined {
-    const record = this.settings.get(cwd);
-    if (!record) return undefined;
-    record.live -= 1;
-    if (record.live > 0) return undefined;
-    this.settings.delete(cwd);
-    return record;
-  }
-
-  /** Wait for teardowns still finishing: they restore the settings an open reads. */
+  /** Wait for teardowns still finishing in this workspace (or all workspaces). */
   private async awaitTeardowns(cwd?: string): Promise<void> {
     const pending = cwd === undefined
       ? [...this.teardowns.values()]
@@ -981,7 +924,7 @@ export class VibeSessionPool {
         cancelled: signal.aborted,
         sessionTaken: this.sessions.has(key),
       });
-      await this.disposeSession(session);
+      await closeSession(session);
       // A reset may have released this id before it was claimed here.
       this.releaseClaims();
       return;
@@ -1045,6 +988,7 @@ export class VibeSessionPool {
     let session: WarmSession | undefined;
     let promptText: string | undefined;
     let reusedSession = false;
+    let createdInTurn = false;
     let deliveries: Array<{ call: ParkedCall; result: ToolResultMessage }> = [];
     // Named once per turn and recorded in `finally`, so every exit path — reuse,
     // rebuild, park, cancel, timeout — explains itself the same way.
@@ -1118,6 +1062,10 @@ export class VibeSessionPool {
             this.armIdleReap(key, session);
           } catch (error) {
             if (error instanceof AcpAbortError) throw error;
+            if (error instanceof VibeAttestationError) {
+              this.resumable.delete(key);
+              throw error;
+            }
             debugLog("session.restore-failed", { cwd: options.cwd, sessionId: candidate.sessionId });
             this.resumable.delete(key);
             session = undefined;
@@ -1193,6 +1141,7 @@ export class VibeSessionPool {
         }
         try {
           session = await this.createSession(options, bridgeKey);
+          createdInTurn = true;
         } catch (error) {
           if (!options.signal?.aborted) {
             this.recordDecision(key, options.cwd, {
@@ -1219,6 +1168,30 @@ export class VibeSessionPool {
       emitPromptOmissions(deltaMessages, options.onDisclosure);
     }
 
+    // Verify signed-in account/workspace before reusing or adopting a warm
+    // worker. Mid-turn tool deliveries resume an already-running prompt and
+    // newly created sessions were just attested in `createSession`.
+    if (deliveries.length === 0 && !createdInTurn && !restoredSync) {
+      const fresh = await readSessionAttestation(session.client, session.sessionId, {
+        signal: options.signal,
+      });
+      if (isSignedOut(fresh)) {
+        await this.dropSession(key, session);
+        clearVibeModelsCache();
+        throw new VibeAttestationError(signedOutMessage(fresh));
+      }
+      if (scopesConflict(session.attestation?.scopeKey, fresh.scopeKey)) {
+        const previous = describeScope(session.attestation?.scope);
+        const current = describeScope(fresh.scope);
+        await this.dropSession(key, session);
+        clearVibeModelsCache();
+        throw new VibeAttestationError(
+          `Mistral Vibe account changed (${previous} -> ${current}). The warm session was reset; retry to start a fresh session under the new account, or run /vibe status refresh.`,
+        );
+      }
+      session.attestation = fresh;
+    }
+
     const previousUsage = session.cumulativeUsage;
     let latestUsage = previousUsage;
     let usageDelta: AcpUsage | undefined;
@@ -1235,6 +1208,7 @@ export class VibeSessionPool {
      * not be replayed.
      */
     let dispatched = false;
+    let compactionIntercepted = false;
     const toolTitles = new Map<string, string>();
     // Client-tool requests are separate from Vibe's own tool-permission flow.
     // Keep the configured policy for Vibe-native actions even when this session
@@ -1243,6 +1217,11 @@ export class VibeSessionPool {
 
     session.active = {
       onUpdate: (update) => {
+        if (isVibeCompactionUpdate(update)) {
+          compactionIntercepted = true;
+          session.pending?.abort.abort();
+          return;
+        }
         const kind = update.sessionUpdate;
         if (kind === "usage_update") {
           // Occupancy is a gauge, not a counter: it can shrink after compaction.
@@ -1342,7 +1321,6 @@ export class VibeSessionPool {
             { signal: options.signal },
           );
           session.applied = { ...session.applied, ...applied };
-          this.noteApplied(session.cwd, applied);
           session.configOptions = configOptions;
           session.doctor.configOptions = configOptions;
         }
@@ -1382,6 +1360,9 @@ export class VibeSessionPool {
       const boundary = await this.withIdleReport(session, options, () =>
         this.awaitBoundary(session, options),
       );
+      if (compactionIntercepted) {
+        throw new VibeAcpError(VIBE_COMPACTION_OVERFLOW_MESSAGE);
+      }
       if (boundary.kind === "done") {
         // The request is finished, so the next turn is a new prompt rather than
         // a resume of this one.
@@ -1454,6 +1435,7 @@ export class VibeSessionPool {
                 sync: { ...session.sync },
                 bridgeKey: session.bridgeKey,
                 launchKey: session.launchKey,
+                ...(session.attestation?.scopeKey ? { scopeKey: session.attestation.scopeKey } : {}),
               });
             } catch {
               // Persistence is an optimization; a session file must never break a turn.
@@ -1464,6 +1446,11 @@ export class VibeSessionPool {
     } catch (error) {
       if (session.parkedExpiry) await this.awaitTeardowns(options.cwd);
       else await this.dropSession(key, session);
+      if (compactionIntercepted || isVibeCompactionError(error)) {
+        dropNote = "error";
+        options.onDisclosure?.(vibeCompactionDisclosure());
+        throw new VibeAcpError(VIBE_COMPACTION_OVERFLOW_MESSAGE);
+      }
       // A turn that failed or timed out took its session with it; naming which
       // one is what explains the rebuild the next turn has to pay for. The error
       // text itself is not kept: `/vibe` reports fixed reasons only.
@@ -1779,12 +1766,28 @@ export class VibeSessionPool {
     const bridgeTools = options.bridgeTools ?? [];
     let mcpBridge: PiMcpBridgeHandle | undefined;
     let mcpServers: AcpMcpServerDescriptor[] | undefined;
+    const bridgeOnly = Boolean(
+      options.env && readEnvVar(options.env, "VIBE_DEFAULT_AGENT") === "pi-bridge",
+    );
+    const stagedHome = stageVibeHome({
+      env: options.env,
+      shareSessions: true,
+      model: options.model,
+      autoCompactThreshold: maxVibeAutoCompactThreshold(options.contextWindow),
+    });
+    const stagedEnv = buildStagedVibeEnv({
+      baseEnv: options.env,
+      stagedHome: stagedHome.path,
+      mode: "provider",
+      bridge: bridgeTools.length > 0,
+      bridgeOnly,
+    });
 
     const client = new AcpClient({
       command: options.command,
       args: options.args,
       cwd: options.cwd,
-      env: options.env,
+      env: stagedEnv,
       abortGraceMs: options.abortGraceMs,
       capabilities: options.capabilities,
       onSessionUpdate: (sessionId, update) => {
@@ -1906,16 +1909,10 @@ export class VibeSessionPool {
 
       let sessionId: string;
       let loaded: AcpSessionLoadResult;
-      let persisted: WarmSession["applied"] | undefined;
       if (resume) {
         if (init.agentCapabilities?.loadSession !== true) {
           throw new Error(`vibe-acp does not support session/load for ${resume.sessionId}`);
         }
-        // A loaded session reports the model and thinking level it stored, not
-        // what `~/.vibe/config.toml` holds, and the file is what the close has to
-        // put back. Ask a fresh session for the persisted values first: it is the
-        // same source the cold path trusts, and it changes nothing on disk.
-        persisted = await readPersistedSettings(client, options.cwd, options.signal, closeSupported);
         loadingSessionId = resume.sessionId;
         try {
           loaded = await client.loadSession(options.cwd, resume.sessionId, {
@@ -1942,12 +1939,22 @@ export class VibeSessionPool {
         if (typeof current === "string") applied[id] = current;
       }
 
-      // Claimed last, once nothing else can fail: a handshake that never opened
-      // a session wrote no config option, so it owns nothing to release.
-      this.claimSettings(options.cwd, persisted ?? applied);
-
+      const attestation = await readSessionAttestation(client, sessionId, {
+        signal: options.signal,
+      });
+      if (isSignedOut(attestation)) {
+        clearVibeModelsCache();
+        throw new VibeAttestationError(signedOutMessage(attestation));
+      }
+      if (resume?.scopeKey && scopesConflict(resume.scopeKey, attestation.scopeKey)) {
+        clearVibeModelsCache();
+        throw new VibeAttestationError(
+          `Mistral Vibe account changed since this session was saved (now ${describeScope(attestation.scope)}). Retry to start a fresh session under the current account, or run /vibe status refresh.`,
+        );
+      }
       sessionRef = {
         client,
+        stagedHome,
         key: sessionKey(options.cwd, options.sessionId),
         sessionId,
         cwd: options.cwd,
@@ -1963,7 +1970,9 @@ export class VibeSessionPool {
           protocolVersion: init.protocolVersion,
           authMethods: (init.authMethods ?? []).map((method) => method.id),
           configOptions,
+          attestation,
         },
+        attestation,
         modes: loaded.modes?.availableModes ?? [],
         applied,
         ...(resume ? { sync: { ...resume.sync }, cumulativeUsage: loadingUsage } : {}),
@@ -1982,7 +1991,8 @@ export class VibeSessionPool {
     } catch (error) {
       if (mcpBridge) await mcpBridge.close().catch(() => undefined);
       await client.dispose().catch(() => undefined);
-      if (error instanceof AcpAbortError) throw error;
+      stagedHome.dispose();
+      if (error instanceof AcpAbortError || error instanceof VibeAttestationError) throw error;
       throw explainTurnError(error, authMethodCount);
     }
   }
@@ -1991,15 +2001,13 @@ export class VibeSessionPool {
     if (this.sessions.get(key) === session) {
       this.sessions.delete(key);
     }
-    // Teardowns still serialize on the real workspace: every worker in it
-    // restores the same persisted ~/.vibe/config.toml.
     await this.teardown(session.cwd, session);
     // A closed worker that was not snapshotted leaves no holder of its id.
     this.releaseClaims();
   }
 }
 
-async function closeSession(session: WarmSession, baseline?: WorkspaceSettings): Promise<void> {
+async function closeSession(session: WarmSession): Promise<void> {
   // Teardown owns every clock: a reaper that fires here would race the disposal
   // it was meant to trigger, and the parked deadline has nothing left to fail.
   clearIdleReap(session);
@@ -2011,12 +2019,12 @@ async function closeSession(session: WarmSession, baseline?: WorkspaceSettings):
   session.bufferedUpdates.length = 0;
   session.terminals.clear();
   session.bridge?.failAll("Pi session closed while action was parked");
-  if (baseline) await restorePersistedSettings(session, baseline);
   if (session.closeSupported) {
     await session.client.closeSession(session.sessionId).catch(() => undefined);
   }
   await session.client.dispose().catch(() => undefined);
   await session.bridge?.close().catch(() => undefined);
+  session.stagedHome.dispose();
 }
 
 function clearIdleReap(session: WarmSession): void {
@@ -2081,65 +2089,6 @@ function formatLimit(ms: number): string {
   if (ms < 1_000) return `${Math.round(ms)}ms`;
   if (ms < 60_000) return `${Math.round(ms / 1_000)}s`;
   return `${Math.round(ms / 60_000)}m`;
-}
-
-/**
- * Put back the model and thinking level Vibe had persisted before this
- * workspace's session started.
- *
- * ACP exposes no session-scoped model option: `session/set_config_option` on
- * `model` or `thinking` writes the user's `~/.vibe/config.toml`, which would
- * otherwise leave Pi's `/model` pick changing the default of the `vibe` CLI.
- * Only values a live worker changed are restored, compared against what the
- * file holds now rather than what this closing worker happened to write, and
- * failures are swallowed so teardown never fails because the agent refused a
- * write.
- */
-/**
- * Read the model and thinking level `~/.vibe/config.toml` currently holds.
- *
- * A fresh session starts from the persisted config, so its reported options are
- * the file's values, while a loaded session reports the ones it stored. Only the
- * first is a safe baseline to restore. The probe session is never prompted, so
- * Vibe stores nothing for it.
- */
-async function readPersistedSettings(
-  client: AcpClient,
-  cwd: string,
-  signal?: AbortSignal,
-  closeSession?: boolean,
-): Promise<WarmSession["applied"] | undefined> {
-  let created: AcpSessionNewResult;
-  try {
-    created = await client.newSession(cwd, { signal, timeoutMs: 30_000 });
-  } catch (error) {
-    if (error instanceof AcpAbortError) throw error;
-    return undefined;
-  }
-  const applied: WarmSession["applied"] = {};
-  try {
-    for (const id of ["model", "thinking"] as const) {
-      const current = created.configOptions?.find((option) => option.id === id)?.currentValue;
-      if (typeof current === "string") applied[id] = current;
-    }
-  } finally {
-    // The probe exists only to read the file's values. Leaving it open would put
-    // an empty conversation in the agent's history for every restore.
-    if (closeSession) await client.closeSession(created.sessionId).catch(() => undefined);
-  }
-  // Nothing read is not the same as "the file is empty": the caller must fall
-  // back to what the loaded session reports rather than skip restoring.
-  return applied.model === undefined && applied.thinking === undefined ? undefined : applied;
-}
-
-async function restorePersistedSettings(session: WarmSession, baseline: WorkspaceSettings): Promise<void> {
-  for (const id of ["model", "thinking"] as const) {
-    const original = baseline.initial[id];
-    if (!original || original === baseline.applied[id]) continue;
-    await session.client
-      .setConfigOption(session.sessionId, id, original, { timeoutMs: 5_000 })
-      .catch(() => undefined);
-  }
 }
 
 /**
@@ -2423,7 +2372,8 @@ export function renderColdPrompt(
   }
 
   if (conversation.length === 1 && conversation[0].role === "user") {
-    sections.push(extractMessageText(conversation[0]));
+    const text = extractMessageText(conversation[0]);
+    sections.push(trimmedSystem ? text : guardLeadingCommand(text));
     return sections.join("\n\n");
   }
 
@@ -2465,11 +2415,23 @@ export function renderInstructionsUpdatePrompt(
   ].join("\n\n");
 }
 
+/**
+ * Vibe's ACP command controller and app-server skill/loop parsers intercept
+ * prompts whose first non-whitespace token starts with `/` or `$`. Wrapping
+ * such single-user messages under `User:\n` keeps them as ordinary model input.
+ */
+const VIBE_LEADING_COMMAND_RE = /^\s*[/$]/;
+
+function guardLeadingCommand(text: string): string {
+  return VIBE_LEADING_COMMAND_RE.test(text) ? `User:\n${text}` : text;
+}
+
 /** Render only the new messages appended since the last synced turn. */
 export function renderDeltaPrompt(messages: readonly Message[]): string {
   const conversation = messages.filter((message) => message.role !== "system");
   if (conversation.length === 1 && conversation[0].role === "user") {
-    return extractMessageText(conversation[0]) || "Continue.";
+    const text = extractMessageText(conversation[0]);
+    return text ? guardLeadingCommand(text) : "Continue.";
   }
 
   const lines = conversation.map((message) => {

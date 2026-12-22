@@ -155,6 +155,16 @@ export function promptThinkingOmittedDisclosure(count: number): Disclosure {
   };
 }
 
+export function vibeCompactionDisclosure(): Disclosure {
+  return {
+    key: "vibe-compaction-intercepted",
+    surface: "screen",
+    message:
+      "Mistral Vibe started its own internal compaction; the turn was cancelled and reported as a context overflow " +
+      "so Pi compacts its own transcript and retries instead of the model answering from Vibe's summary.",
+  };
+}
+
 export function toolResultTruncatedDisclosure(
   tool: string,
   chars: number,

@@ -21,6 +21,10 @@ export const AGENT_METHODS = {
   prompt: "session/prompt",
   cancel: "session/cancel",
   closeSession: "session/close",
+  /** Vibe ACP extension methods (underscore-prefixed per ACP spec). */
+  authStatus: "_auth/status",
+  identityRead: "_identity/read",
+  accountRead: "_account/read",
 } as const;
 
 export const CLIENT_METHODS = {
@@ -43,6 +47,8 @@ export const CLIENT_METHODS = {
 export interface AcpClientCapabilities {
   fs?: { readTextFile?: boolean; writeTextFile?: boolean };
   terminal?: boolean;
+  /** Optional ACP capability flags such as `{ "browser-auth-delegated": true }`. */
+  _meta?: Record<string, unknown>;
 }
 
 export interface AcpReadTextFileParams {
@@ -123,6 +129,58 @@ export interface AcpInitializeResult {
   agentInfo?: AcpImplementation;
   agentCapabilities?: Record<string, unknown>;
   authMethods?: AcpAuthMethod[];
+}
+
+export interface AcpAuthenticateResult {
+  _meta?: Record<string, unknown> | null;
+}
+
+export interface AcpAuthStatus {
+  authenticated: boolean;
+  authState?: string;
+  signOutAvailable?: boolean;
+  customDomain?: string | null;
+  customDomainLocked?: boolean;
+  configError?: string | null;
+}
+
+export interface AcpIdentityEntity {
+  id: string;
+  name: string;
+}
+
+export interface AcpIdentity {
+  id: string;
+  email?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
+  workspace?: AcpIdentityEntity | null;
+  organization?: AcpIdentityEntity | null;
+}
+
+export interface AcpAccountPlan {
+  kind: string;
+  name: string;
+  title?: string | null;
+}
+
+export interface AcpAccountApiKey {
+  preview: string;
+  scope: string;
+  accessScope?: string | null;
+}
+
+export interface AcpAccountBudget {
+  usagePercentage: number;
+  resetAt?: string | null;
+  paygEnabled?: boolean;
+}
+
+export interface AcpAccount {
+  status: string;
+  plan?: AcpAccountPlan | null;
+  apiKey?: AcpAccountApiKey | null;
+  budget?: AcpAccountBudget | null;
 }
 
 export interface AcpConfigSelectOption {
@@ -207,6 +265,7 @@ export interface AcpSessionUpdate {
   used?: number;
   size?: number;
   cost?: { amount: number; currency: string } | null;
+  _meta?: Record<string, unknown> | null;
   fieldMeta?: Record<string, unknown> | null;
 }
 

@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+- Bridge-only uses an `enabled_tools = ["pi_*", "mcp_pi.*"]` allowlist in
+  `pi-bridge.toml`, so future Vibe tools stay disabled.
+- Run every ACP worker and probe in a private per-worker staged `VIBE_HOME`
+  instead of mutating and restoring `~/.vibe/config.toml`. Model and thinking
+  changes stay per worker, credential files are linked without copying bytes,
+  isolation flags are pinned, and idle workers survive model switches.
+- Keep compaction Pi-first: stage Vibe's maximum `auto_compact_threshold`; if
+  Vibe compacts anyway (or fails with ACP `-31006`), cancel the turn and report
+  context overflow.
+- Prefix single `/` or `$` user prompts with `User:` so Vibe's command and
+  `/loop` / `/skill` parsers do not intercept them.
+- Attest the signed-in account and workspace before turns and reuse: signed-out
+  turns are refused, and a scope change drops the warm worker and refuses a
+  stale `session/load`. `/vibe status` shows plan, budget, reset, and PAYG;
+  `/vibe login` runs delegated browser sign-in.
 - Disclose lossy ACP behavior (image placeholders, omitted thinking, dropped
   prompt sections, ignored controls, snapped levels, truncated results) as a
   session ledger entry plus one notice per session; `PI_VIBE_ACP_STRICT=1`

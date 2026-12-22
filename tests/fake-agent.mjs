@@ -6,7 +6,7 @@
  * occasionally badly-behaved) agent, and writes a JSON report on exit so tests
  * can assert what the client actually sent it.
  */
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const argv = process.argv.slice(2);
@@ -41,6 +41,16 @@ const exitOnTurn = Number(flag("--exit-on-turn") ?? 0);
 // Text planted in an agent failure, so a test can prove it never reaches output
 // that gets pasted into a bug report.
 const errorSentinel = flag("--error-sentinel");
+// Dynamic JSON file returning { authStatus, identity, account } for attestation tests.
+const accountFile = flag("--account-file");
+const readAccountFixture = () => {
+  if (!accountFile || !existsSync(accountFile)) return null;
+  try {
+    return JSON.parse(readFileSync(accountFile, "utf8"));
+  } catch {
+    return null;
+  }
+};
 
 // Real Vibe session ids are unique per conversation, and the extension claims one
 // per process on disk. A shared constant here would make the test files, which
@@ -66,8 +76,9 @@ const report = {
   closedSessionIds: [],
   /** Client tools this client advertised, and what it answered for them. */
   clientCapabilities: null,
-  /** Launch environment relevant to bridge-only agent selection. */
+  /** Launch environment relevant to staged VIBE_HOME and bridge-only selection. */
   env: {
+    VIBE_HOME: process.env.VIBE_HOME ?? null,
     VIBE_DEFAULT_AGENT: process.env.VIBE_DEFAULT_AGENT ?? null,
     VIBE_AGENT_PATHS: process.env.VIBE_AGENT_PATHS ?? null,
   },
@@ -705,6 +716,30 @@ function handlePrompt(message) {
     status: "pending",
   });
 
+  if (behavior === "vibe-compaction") {
+    pendingPromptId = message.id;
+    pendingPromptSession = sessionId;
+    update(sessionId, {
+      sessionUpdate: "tool_call",
+      toolCallId: "compact-1",
+      title: "Compacting conversation history...",
+      kind: "think",
+      status: "in_progress",
+      _meta: { checkpoint_kind: "compaction" },
+    });
+    slowTimer = setTimeout(() => finishTurn(message.id, sessionId), 30_000);
+    return;
+  }
+
+  if (behavior === "compaction-failed") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      error: { code: -31006, message: "Compaction failed: context too large" },
+    });
+    return;
+  }
+
   if (behavior === "slow" || (behavior === "slow-first" && turnCount === 1)) {
     pendingPromptId = message.id;
     pendingPromptSession = sessionId;
@@ -776,7 +811,16 @@ function handle(message) {
           // "no-close" models an agent that never advertised session/close.
           ...(behavior === "no-close" ? {} : { sessionCapabilities: { close: {} } }),
         },
-        authMethods: [{ id: "browser-auth", name: "Sign in" }],
+        authMethods:
+          behavior === "no-browser-auth"
+            ? []
+            : [
+                { id: "browser-auth", name: "Sign in" },
+                ...(behavior !== "browser-auth-only" &&
+                message.params?.clientCapabilities?._meta?.["browser-auth-delegated"] === true
+                  ? [{ id: "browser-auth-delegated", name: "Sign in (delegated)" }]
+                  : []),
+              ],
       };
       if (initDelay > 0) {
         setTimeout(() => respond(message.id, initResult), initDelay);
@@ -898,6 +942,78 @@ function handle(message) {
         return;
       }
       applyConfigOption(message.id, configId, value);
+      return;
+    }
+
+    case "authenticate": {
+      const { methodId, _meta } = message.params ?? {};
+      if (methodId === "browser-auth-delegated") {
+        const action = _meta?.action ?? "start";
+        if (action === "start") {
+          respond(message.id, {
+            _meta: {
+              "browser-auth-delegated": {
+                attemptId: "fake-attempt-1",
+                signInUrl: "https://console.mistral.ai/sign-in?attempt=fake-attempt-1",
+                expiresAt: "2027-01-01T00:00:00Z",
+              },
+            },
+          });
+          return;
+        }
+        if (action === "complete") {
+          if (_meta?.attemptId !== "fake-attempt-1") {
+            respondError(message.id, -32602, "Unknown browser sign-in attempt");
+            return;
+          }
+          respond(message.id, {
+            _meta: {
+              "browser-auth-delegated": {
+                attemptId: "fake-attempt-1",
+                status: "completed",
+              },
+            },
+          });
+          return;
+        }
+        respondError(message.id, -32602, `Unsupported delegated action: ${action}`);
+        return;
+      }
+      if (methodId === "browser-auth") {
+        respond(message.id, { _meta: { "browser-auth": { status: "completed" } } });
+        return;
+      }
+      respondError(message.id, -32602, `Unsupported auth method: ${methodId}`);
+      return;
+    }
+
+    case "_auth/status": {
+      const fixture = readAccountFixture();
+      if (!fixture?.authStatus) {
+        respondError(message.id, -32601, "Method not found: _auth/status");
+        return;
+      }
+      respond(message.id, fixture.authStatus);
+      return;
+    }
+
+    case "_identity/read": {
+      const fixture = readAccountFixture();
+      if (!fixture || !("identity" in fixture)) {
+        respondError(message.id, -32601, "Method not found: _identity/read");
+        return;
+      }
+      respond(message.id, fixture.identity ?? {});
+      return;
+    }
+
+    case "_account/read": {
+      const fixture = readAccountFixture();
+      if (!fixture?.account) {
+        respondError(message.id, -32601, "Method not found: _account/read");
+        return;
+      }
+      respond(message.id, fixture.account);
       return;
     }
 
