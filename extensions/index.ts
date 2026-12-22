@@ -463,8 +463,8 @@ export default function (pi: ExtensionAPI) {
             cwd: ctx.cwd,
             command: process.env.VIBE_ACP_BIN,
             clientName: process.env.PI_VIBE_ACP_CLIENT_NAME ?? "pi",
-            onSignInUrl: ({ signInUrl }) => {
-              const opened = openUrlInBrowser(signInUrl);
+            onSignInUrl: async ({ signInUrl }) => {
+              const opened = await openUrlInBrowser(signInUrl);
               ctx.ui.notify(
                 opened
                   ? `Opening Mistral Vibe sign-in in your browser:\n${signInUrl}`
