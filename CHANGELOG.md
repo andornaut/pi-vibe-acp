@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-22
+
 - Make `/vibe status refresh` and `/vibe login` refresh models through
   Pi's model registry instead of only this extension's cache, and let an
   explicitly empty refresh prune previously discovered models.
