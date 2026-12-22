@@ -560,6 +560,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
           messages: context.messages,
           systemPrompt,
           model: model.id,
+          contextWindow: model.contextWindow,
           thinking,
           mode,
           permission: permission === "ask" && !hasUI ? "deny" : permission,
