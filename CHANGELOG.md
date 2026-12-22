@@ -2,10 +2,10 @@
 
 ## [Unreleased]
 
-- Attest the signed-in account and workspace before turns and session reuse:
-  signed-out turns are refused, and a scope change drops the warm worker and
-  refuses a stale `session/load`. `/vibe status` shows plan, budget, reset, and
-  PAYG; `/vibe login` runs Vibe's delegated browser sign-in.
+- Attest the signed-in account and workspace before turns and reuse: signed-out
+  turns are refused, and a scope change drops the warm worker and refuses a
+  stale `session/load`. `/vibe status` shows plan, budget, reset, and PAYG;
+  `/vibe login` runs delegated browser sign-in.
 
 ## [0.8.0] - 2026-12-21
 
