@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const FAKE_AGENT = fileURLToPath(new URL("./fake-agent.mjs", import.meta.url));
-const LOCK_MODULE = fileURLToPath(new URL("../extensions/lib/session-lock.ts", import.meta.url));
+// A file:// URL, not a bare path: generated child modules import this, and on
+// Windows an absolute path like D:\... is rejected by the ESM loader as a scheme.
+const LOCK_MODULE = new URL("../extensions/lib/session-lock.ts", import.meta.url).href;
 
 export type FakeBehavior =
   | "normal"
