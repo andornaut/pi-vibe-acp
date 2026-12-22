@@ -162,7 +162,8 @@ test("VibeSessionPool refuses signed-out turns and mid-session account/workspace
     account: { status: "missing_key" },
   });
 
-  const pool = new VibeSessionPool();
+  const persisted: PersistedVibeSessionRecord[] = [];
+  const pool = new VibeSessionPool({ onPersist: (record) => persisted.push(record) });
   try {
     await assert.rejects(
       () =>
@@ -258,6 +259,9 @@ test("VibeSessionPool refuses signed-out turns and mid-session account/workspace
       /account changed.*Alpha.*Beta/i,
     );
     assert.equal(pool.getStatus(dir), undefined);
+    // The persisted session must be marked cleared so the next turn does not
+    // re-adopt it and hit the same refusal forever.
+    assert.deepEqual(persisted.at(-1), { version: 1, cleared: true });
   } finally {
     await pool.reset();
   }
@@ -321,7 +325,8 @@ test("VibeSessionPool refuses persisted session/load when scopeKey changed", wit
     }),
   );
 
-  const pool2 = new VibeSessionPool();
+  const cleared: PersistedVibeSessionRecord[] = [];
+  const pool2 = new VibeSessionPool({ onPersist: (record) => cleared.push(record) });
   try {
     pool2.adoptPersisted(dir, undefined, parsed);
     await assert.rejects(
@@ -336,6 +341,7 @@ test("VibeSessionPool refuses persisted session/load when scopeKey changed", wit
         }),
       /account changed since this session was saved.*Beta/i,
     );
+    assert.deepEqual(cleared.at(-1), { version: 1, cleared: true });
   } finally {
     await pool2.reset();
   }

@@ -1199,6 +1199,7 @@ export class VibeSessionPool {
         const current = describeScope(fresh.scope);
         await this.dropSession(key, session);
         clearVibeModelsCache();
+        this.clearPersisted();
         throw new VibeAttestationError(
           `Mistral Vibe account changed (${previous} -> ${current}). The warm session was reset; retry to start a fresh session under the new account, or run /vibe status refresh.`,
         );
@@ -1995,6 +1996,7 @@ export class VibeSessionPool {
       }
       if (resume?.scopeKey && scopesConflict(resume.scopeKey, attestation.scopeKey)) {
         clearVibeModelsCache();
+        this.clearPersisted();
         throw new VibeAttestationError(
           `Mistral Vibe account changed since this session was saved (now ${describeScope(attestation.scope)}). Retry to start a fresh session under the current account, or run /vibe status refresh.`,
         );
@@ -2042,6 +2044,19 @@ export class VibeSessionPool {
       stagedHome.dispose();
       if (error instanceof AcpAbortError || error instanceof VibeAttestationError) throw error;
       throw explainTurnError(error, authMethodCount);
+    }
+  }
+
+  /**
+   * Mark the durable Vibe session cleared so a resume refused for an account
+   * change is not adopted again on the next turn (which would repeat the refusal).
+   */
+  private clearPersisted(): void {
+    if (!this.onPersist) return;
+    try {
+      this.onPersist({ version: 1, cleared: true });
+    } catch {
+      // Persistence is an optimization; a session file must never break a turn.
     }
   }
 

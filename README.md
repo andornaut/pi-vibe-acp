@@ -112,9 +112,9 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   `_identity/read`, `_account/read`). A signed-out session is refused with a
   message pointing at `/vibe login`. If the account, workspace, organization,
   or endpoint changed outside Pi, the warm worker is dropped and the turn is
-  refused once, so a worker never keeps talking under an old scope; retrying
-  starts a fresh session, and a persisted `session/load` from the old scope is
-  refused too.
+  refused once, so a worker never keeps talking under an old scope; the
+  persisted resume point is cleared and retrying starts a fresh session, so a
+  stale `session/load` from the old scope is not adopted again.
 - **Pi tools over the loopback MCP bridge (on by default)**: Pi's active tools
   are exposed to Vibe as MCP tools on a token-authenticated `127.0.0.1` server
   passed in ACP `session/new`. Vibe 3.2.1 shows them as `mcp_pi.<tool>` (for
