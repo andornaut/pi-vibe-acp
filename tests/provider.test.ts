@@ -279,6 +279,13 @@ test("prompt renderers format cold transcripts and keep single-user deltas clean
   const delta = renderDeltaPrompt([userMessage("Follow up")]);
   assert.equal(delta, "Follow up");
 
+  // Leading `/` or `$` would be intercepted by Vibe's ACP command/skill/loop parser.
+  assert.equal(renderDeltaPrompt([userMessage("/compact is broken")]), "User:\n/compact is broken");
+  assert.equal(renderDeltaPrompt([userMessage("  /loop 5m check")]), "User:\n  /loop 5m check");
+  assert.equal(renderDeltaPrompt([userMessage("$my-skill explain")]), "User:\n$my-skill explain");
+  assert.equal(renderColdPrompt(undefined, [userMessage("/help me")]), "User:\n/help me");
+  assert.match(renderColdPrompt("Stay brief.", [userMessage("/help me")]), /^<system_instructions>/);
+
   const fp1 = fingerprintMessages([userMessage("a")]);
   const fp2 = fingerprintMessages([userMessage("b")]);
   assert.notEqual(fp1, fp2);

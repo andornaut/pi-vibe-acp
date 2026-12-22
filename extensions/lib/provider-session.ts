@@ -2406,7 +2406,8 @@ export function renderColdPrompt(
   }
 
   if (conversation.length === 1 && conversation[0].role === "user") {
-    sections.push(extractMessageText(conversation[0]));
+    const text = extractMessageText(conversation[0]);
+    sections.push(trimmedSystem ? text : guardLeadingCommand(text));
     return sections.join("\n\n");
   }
 
@@ -2448,11 +2449,23 @@ export function renderInstructionsUpdatePrompt(
   ].join("\n\n");
 }
 
+/**
+ * Vibe's ACP command controller and app-server skill/loop parsers intercept
+ * prompts whose first non-whitespace token starts with `/` or `$`. Wrapping
+ * such single-user messages under `User:\n` keeps them as ordinary model input.
+ */
+const VIBE_LEADING_COMMAND_RE = /^\s*[/$]/;
+
+function guardLeadingCommand(text: string): string {
+  return VIBE_LEADING_COMMAND_RE.test(text) ? `User:\n${text}` : text;
+}
+
 /** Render only the new messages appended since the last synced turn. */
 export function renderDeltaPrompt(messages: readonly Message[]): string {
   const conversation = messages.filter((message) => message.role !== "system");
   if (conversation.length === 1 && conversation[0].role === "user") {
-    return extractMessageText(conversation[0]) || "Continue.";
+    const text = extractMessageText(conversation[0]);
+    return text ? guardLeadingCommand(text) : "Continue.";
   }
 
   const lines = conversation.map((message) => {
