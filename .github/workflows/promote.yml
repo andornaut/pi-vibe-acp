@@ -1,6 +1,6 @@
 name: Promote npm dist-tag
 
-# Moves `latest` to a version that is already published. It never publishes.
+# Moves a dist-tag (default `latest`) to a version that is already published. It never publishes.
 # Trusted publishing must have "Allow npm dist-tag" enabled for this workflow's
 # configuration on npmjs.com (off by default); npm CLI >= 11.21.0 is required.
 on:
@@ -9,6 +9,11 @@ on:
       version:
         description: Published version to promote (for example 0.5.3)
         required: true
+        type: string
+      tag:
+        description: Dist-tag to point at the version (default latest)
+        required: false
+        default: latest
         type: string
 
 permissions:
@@ -33,25 +38,27 @@ jobs:
           package-manager-cache: false
       - name: Install an npm CLI that supports OIDC dist-tags
         run: npm install --global npm@11.21.0 && npm --version
-      - name: Promote the requested version to latest
+      - name: Promote the requested version to the requested dist-tag
         env:
           VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag || 'latest' }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must be X.Y.Z"; exit 1; }
+          [[ "$TAG" =~ ^[a-z][a-z0-9._-]*$ ]] || { echo "::error::tag must start with a lowercase letter and use lowercase letters, digits, dots, dashes, or underscores"; exit 1; }
           PKG=$(node -p "require('./package.json').name")
           # Only promote a version whose tarball the registry already serves.
           npm view "$PKG@$VERSION" dist.tarball | grep -q "^https://registry.npmjs.org/" || {
             echo "::error::$PKG@$VERSION is not published"; exit 1; }
           echo "before: $(npm view "$PKG" dist-tags --json | tr -d '\n ')"
-          npm dist-tag add "$PKG@$VERSION" latest
+          npm dist-tag add "$PKG@$VERSION" "$TAG"
           # Registry reads can lag a successful write. Never repeat the mutation here.
           for attempt in {1..20}; do
-            if observed=$(npm view "$PKG" dist-tags.latest --prefer-online --fetch-retries=0 --fetch-timeout=5000) && [[ "$observed" == "$VERSION" ]]; then
-              echo "Verified $PKG latest=$VERSION"
+            if observed=$(npm view "$PKG" "dist-tags.$TAG" --prefer-online --fetch-retries=0 --fetch-timeout=5000) && [[ "$observed" == "$VERSION" ]]; then
+              echo "Verified $PKG $TAG=$VERSION"
               exit 0
             fi
             if (( attempt < 20 )); then sleep 5; fi
           done
-          echo "::error::npm accepted the tag write, but latest=$VERSION was not confirmed. Inspect registry before retrying."
+          echo "::error::npm accepted the tag write, but $TAG=$VERSION was not confirmed. Inspect registry before retrying."
           exit 1
