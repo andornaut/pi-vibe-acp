@@ -2,13 +2,15 @@
 
 ## [Unreleased]
 
-- Keep compaction Pi-first: stage Vibe's maximum `auto_compact_threshold`; if
-  Vibe compacts anyway (or fails with ACP `-31006`), cancel the turn and report
-  context overflow.
+- Bridge-only uses an `enabled_tools = ["pi_*", "mcp_pi.*"]` allowlist in
+  `pi-bridge.toml`, so future Vibe tools stay disabled.
 - Run every ACP worker and probe in a private per-worker staged `VIBE_HOME`
   instead of mutating and restoring `~/.vibe/config.toml`. Model and thinking
   changes stay per worker, credential files are linked without copying bytes,
   isolation flags are pinned, and idle workers survive model switches.
+- Keep compaction Pi-first: stage Vibe's maximum `auto_compact_threshold`; if
+  Vibe compacts anyway (or fails with ACP `-31006`), cancel the turn and report
+  context overflow.
 
 ## [0.8.0] - 2026-12-21
 

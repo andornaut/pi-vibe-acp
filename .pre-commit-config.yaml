@@ -1,0 +1,7 @@
+repos:
+  - repo: local
+    hooks:
+      - id: no-secrets
+        name: reject common secret patterns
+        language: pygrep
+        entry: '(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
