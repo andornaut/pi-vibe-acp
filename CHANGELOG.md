@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-22
+
 - Give ACP `initialize` a 60s deadline (was 30s) and
   `PI_VIBE_ACP_INIT_TIMEOUT_MS`; Vibe 3.2.x loads remote config layers at
   startup and can take 15-25s on a cold or slow network.
