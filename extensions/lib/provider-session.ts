@@ -67,6 +67,7 @@ import {
   describeScope,
   isSignedOut,
   readSessionAttestation,
+  retainKnownScope,
   scopesConflict,
   signedOutMessage,
   type VibeAttestation,
@@ -537,8 +538,8 @@ export class VibeSessionPool {
     if (!session) return undefined;
     if (session.pending || session.active) return session.attestation;
     const fresh = await readSessionAttestation(session.client, session.sessionId, { signal });
-    session.attestation = fresh;
-    return fresh;
+    session.attestation = retainKnownScope(session.attestation, fresh);
+    return session.attestation;
   }
 
   /**
@@ -1204,7 +1205,7 @@ export class VibeSessionPool {
           `Mistral Vibe account changed (${previous} -> ${current}). The warm session was reset; retry to start a fresh session under the new account, or run /vibe status refresh.`,
         );
       }
-      session.attestation = fresh;
+      session.attestation = retainKnownScope(session.attestation, fresh);
     }
 
     const previousUsage = session.cumulativeUsage;

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Retain the last known account scope when a later attestation read is
+  transiently unavailable, instead of wiping it and disabling conflict checks
+  for the rest of the warm session.
+
 ## [0.9.3] - 2026-12-22
 
 - Clear the persisted Vibe session when an account/workspace scope change
