@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-22
+
 - Retain the last known account scope when a later attestation read is
   transiently unavailable, instead of wiping it and disabling conflict checks
   for the rest of the warm session.
