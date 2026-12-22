@@ -2,9 +2,8 @@
 
 ## [Unreleased]
 
-- Guard single user prompts starting with `/` or `$` with a `User:` prefix so
-  Vibe's ACP command controller and `/loop` / `/skill` parsers do not intercept
-  them as instructions to Vibe.
+- Prefix single user prompts starting with `/` or `$` with `User:` so Vibe's
+  command controller and `/loop` / `/skill` parsers do not intercept them.
 
 ## [0.8.0] - 2026-12-21
 
