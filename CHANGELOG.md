@@ -2,11 +2,12 @@
 
 ## [Unreleased]
 
+- Bridge-only uses an `enabled_tools = ["pi_*", "mcp_pi.*"]` allowlist in
+  `pi-bridge.toml`, so future Vibe tools stay disabled.
 - Run every ACP worker and probe in a private per-worker staged `VIBE_HOME`
   instead of mutating and restoring `~/.vibe/config.toml`. Model and thinking
   changes stay per worker, credential files are linked without copying bytes,
   isolation flags are pinned, and idle workers survive model switches.
-
 ## [0.8.0] - 2026-12-21
 
 - Expose Pi's active tools to Vibe over a loopback MCP bridge passed in ACP
