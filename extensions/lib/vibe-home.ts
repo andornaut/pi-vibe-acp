@@ -4,12 +4,15 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { patchConfigAutoCompactThreshold } from "./compaction.js";
 import { readEnvVar } from "./env.js";
 
 /**
@@ -40,6 +43,10 @@ export interface StageVibeHomeOptions {
    * Defaults to `true`; probes pass `false` so they leave no session logs.
    */
   shareSessions?: boolean;
+  /** Active model alias to patch `auto_compact_threshold` for in staged `config.toml`. */
+  model?: string;
+  /** Maximum `auto_compact_threshold` to stage so Pi compacts before Vibe does. */
+  autoCompactThreshold?: number;
 }
 
 export interface BuildStagedVibeEnvOptions {
@@ -158,6 +165,20 @@ export function stageVibeHome(options: StageVibeHomeOptions = {}): StagedVibeHom
         } catch {
           // Fall back to private session logs inside the staged directory.
         }
+      }
+    }
+
+    if (options.model && options.autoCompactThreshold) {
+      const configPath = join(stagedPath, "config.toml");
+      const current = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
+      const patched = patchConfigAutoCompactThreshold(
+        current,
+        options.model,
+        options.autoCompactThreshold,
+      );
+      if (patched !== current) {
+        writeFileSync(configPath, patched, "utf8");
+        tryChmod(configPath, 0o600);
       }
     }
   } catch (error) {

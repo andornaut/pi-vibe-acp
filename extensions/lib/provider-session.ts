@@ -13,6 +13,12 @@ import {
 } from "./client-bridge.js";
 import { bridgeToolFromTitle, startPiMcpBridge, type AcpMcpServerDescriptor, type PiMcpBridgeHandle } from "./mcp-bridge.js";
 import { bridgeToolsFingerprint, type BridgeToolDef } from "./provider-tools.js";
+import {
+  isVibeCompactionError,
+  isVibeCompactionUpdate,
+  maxVibeAutoCompactThreshold,
+  VIBE_COMPACTION_OVERFLOW_MESSAGE,
+} from "./compaction.js";
 import { readEnvVar } from "./env.js";
 import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
 import {
@@ -37,6 +43,7 @@ import {
   mergeUsage,
   reconcileTurnUsage,
   stripAnsi,
+  VibeAcpError,
   type VibeDoctorResult,
   type VibePermission,
 } from "./vibe.js";
@@ -125,6 +132,8 @@ export interface VibeProviderTurnOptions {
   messages: readonly Message[];
   systemPrompt?: string;
   model: string;
+  /** Model's context window in tokens, used to raise Vibe's auto_compact_threshold. */
+  contextWindow?: number;
   thinking?: string;
   mode?: string;
   permission: VibePermission;
@@ -1117,6 +1126,7 @@ export class VibeSessionPool {
      * not be replayed.
      */
     let dispatched = false;
+    let compactionIntercepted = false;
     const toolTitles = new Map<string, string>();
     // Client-tool requests are separate from Vibe's own tool-permission flow.
     // Keep the configured policy for Vibe-native actions even when this session
@@ -1125,6 +1135,11 @@ export class VibeSessionPool {
 
     session.active = {
       onUpdate: (update) => {
+        if (isVibeCompactionUpdate(update)) {
+          compactionIntercepted = true;
+          session.pending?.abort.abort();
+          return;
+        }
         const kind = update.sessionUpdate;
         if (kind === "usage_update") {
           // Occupancy is a gauge, not a counter: it can shrink after compaction.
@@ -1263,6 +1278,9 @@ export class VibeSessionPool {
       const boundary = await this.withIdleReport(session, options, () =>
         this.awaitBoundary(session, options),
       );
+      if (compactionIntercepted) {
+        throw new VibeAcpError(VIBE_COMPACTION_OVERFLOW_MESSAGE);
+      }
       if (boundary.kind === "done") {
         // The request is finished, so the next turn is a new prompt rather than
         // a resume of this one.
@@ -1345,6 +1363,10 @@ export class VibeSessionPool {
     } catch (error) {
       if (session.parkedExpiry) await this.awaitTeardowns(options.cwd);
       else await this.dropSession(key, session);
+      if (compactionIntercepted || isVibeCompactionError(error)) {
+        dropNote = "error";
+        throw new VibeAcpError(VIBE_COMPACTION_OVERFLOW_MESSAGE);
+      }
       // A turn that failed or timed out took its session with it; naming which
       // one is what explains the rebuild the next turn has to pay for. The error
       // text itself is not kept: `/vibe` reports fixed reasons only.
@@ -1663,7 +1685,12 @@ export class VibeSessionPool {
     const bridgeOnly = Boolean(
       options.env && readEnvVar(options.env, "VIBE_DEFAULT_AGENT") === "pi-bridge",
     );
-    const stagedHome = stageVibeHome({ env: options.env, shareSessions: true });
+    const stagedHome = stageVibeHome({
+      env: options.env,
+      shareSessions: true,
+      model: options.model,
+      autoCompactThreshold: maxVibeAutoCompactThreshold(options.contextWindow),
+    });
     const stagedEnv = buildStagedVibeEnv({
       baseEnv: options.env,
       stagedHome: stagedHome.path,
