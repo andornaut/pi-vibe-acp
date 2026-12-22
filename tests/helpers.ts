@@ -29,6 +29,7 @@ export type FakeBehavior =
   | "hang-init"
   | "ignore-cancel"
   | "keepalive-updates"
+  | "keepalive-forever"
   | "keepalive-sessionless"
   | "keepalive-permission"
   | "keepalive-abort"

@@ -27,6 +27,11 @@ if (spawnLog) {
 const initDelay = Number(flag("--init-delay") ?? 0);
 // Delay each turn's answer, so a caller can observe a declared silence window.
 const turnDelay = Number(flag("--turn-delay") ?? 0);
+// Delay the keepalive-permission request, so the test can keep margins wide.
+const permissionDelay = Number(flag("--permission-delay") ?? 120);
+// Cadence and span of the keepalive-updates behavior.
+const keepaliveInterval = Number(flag("--keepalive-interval") ?? 80);
+const keepaliveCount = Number(flag("--keepalive-count") ?? 6);
 // Delay shutdown after stdin closes, so a client that defers teardown is
 // observably different from one that waits for the process to die.
 const exitDelay = Number(flag("--exit-delay") ?? 0);
@@ -683,14 +688,26 @@ function handlePrompt(message) {
           content: { type: "text", text: "." },
         });
       }
-      if (count >= 6) {
+      if (count >= keepaliveCount) {
         clearInterval(iv);
         respond(message.id, {
           stopReason: "end_turn",
           usage: { inputTokens: 10, outputTokens: 6, totalTokens: 16 },
         });
       }
-    }, 80);
+    }, keepaliveInterval);
+    return;
+  }
+
+  if (behavior === "keepalive-forever") {
+    pendingPromptId = message.id;
+    pendingPromptSession = sessionId;
+    setInterval(() => {
+      update(sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "." },
+      });
+    }, keepaliveInterval);
     return;
   }
 
@@ -710,7 +727,7 @@ function handlePrompt(message) {
   if (behavior === "keepalive-permission") {
     pendingPromptId = message.id;
     pendingPromptSession = sessionId;
-    setTimeout(() => requestPermission(sessionId, message.id), 120);
+    setTimeout(() => requestPermission(sessionId, message.id), permissionDelay);
     return;
   }
 
