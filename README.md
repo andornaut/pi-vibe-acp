@@ -277,7 +277,10 @@ concurrent Pi sessions cannot leave your CLI defaults changed.
 The staged directory is created `0700` in the system temp directory and holds:
 
 - `0600` copies of `config.toml`, `oidc_tokens.json`, and `mcp_oauth_tokens.json`
-  (Vibe mutates `config.toml`, and its token store refuses symlinks).
+  (Vibe mutates `config.toml`, and its token store refuses symlinks). If Vibe
+  refreshes or rotates tokens in a staged copy, the updated token files are
+  copied back to your real Vibe home when the worker closes — unless that file
+  changed at the source meanwhile. `config.toml` changes are never written back.
 - Symlinks for `.env`, `auth_mechanism.json`, `trusted_folders.toml`, and the
   startup caches, so credential bytes are never copied.
 - A `logs/session` link to your Vibe session logs for provider workers and
@@ -289,7 +292,9 @@ session-title generation are off; with the bridge on, Vibe's own project
 context and commit signature are off because Pi supplies them in the prompt; in
 bridge-only mode subagents, background processes, and connectors are off.
 Probes additionally disable session logging, MCP, connectors, and project
-context. API key (`.env`) and OS keyring auth work unchanged.
+context. API key (`.env`) and OS keyring auth work unchanged. With
+file-backed token stores, concurrent workers can still race a token refresh;
+the first rotation wins and the other may need `/vibe login` once.
 
 Thinking is only sent when Pi actually picked a level. With no level selected,
 Vibe keeps whatever its staged copy had, instead of being reset to `off`.
