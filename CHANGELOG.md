@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Disclose lossy ACP behavior (image placeholders, omitted thinking blocks,
+  dropped prompt sections, ignored Pi controls, snapped thinking levels,
+  truncated bridged results) as a session ledger entry plus a once-per-session
+  notice; `PI_VIBE_ACP_STRICT=1` refuses instead.
+
 ## [0.8.0] - 2026-12-21
 
 - Expose Pi's active tools to Vibe over a loopback MCP bridge passed in ACP
