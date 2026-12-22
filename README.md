@@ -153,8 +153,8 @@ what you see in Pi is Vibe's text and a status line only.
 
 Commands:
 - `/vibe` — print account, plan and budget, agent identity, protocol version, provider settings, warm session status, why the last turn reused or rebuilt it, and session options (no prompt, no token spend). Same as `/vibe status`.
-- `/vibe status [refresh]` — print the signed-in account, workspace and organization, plan, monthly budget (used %, reset date, pay-as-you-go, paused), API key preview, and config warnings. `refresh` also clears the model-discovery cache and refreshes the live model catalog. Reuses an idle warm worker instead of spawning a second agent.
-- `/vibe login` — run Vibe's delegated browser sign-in (`browser-auth-delegated`, falling back to `browser-auth`), print and open the sign-in URL, then drop warm workers, refresh models, and report the signed-in account.
+- `/vibe status [refresh]` — print the signed-in account, workspace and organization, plan, monthly budget (used %, reset date, pay-as-you-go, paused), API key preview, and config warnings. `refresh` also clears the model-discovery cache and refreshes the live model catalog in Pi's model registry (including removals). Reuses an idle warm worker instead of spawning a second agent.
+- `/vibe login` — run Vibe's delegated browser sign-in (`browser-auth-delegated`, falling back to `browser-auth`), print and open the sign-in URL, then drop warm workers, refresh models in Pi's registry, and report the signed-in account.
 - `/vibe mode [ask|accept-edits|smart-approve|auto-approve|default]` — set or pick Vibe's approval policy for provider turns.
 - `/vibe permission [deny|ask|approve|default]` — set or pick how provider turns answer Vibe's permission requests.
 - `/vibe bridge [on|off]` — expose Pi's active tools to Vibe over the loopback MCP bridge (default on); toggling rebuilds the warm session on the next turn.

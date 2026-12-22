@@ -1,6 +1,12 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute, join, win32 } from "node:path";
-import type { Model, ModelThinkingLevel, ThinkingLevelMap } from "@earendil-works/pi-ai";
+import type {
+  Model,
+  ModelThinkingLevel,
+  ModelsRefreshOptions,
+  ModelsRefreshResult,
+  ThinkingLevelMap,
+} from "@earendil-works/pi-ai";
 import { AcpClient, resolveCommand } from "./acp-client.js";
 import { readEnvVar } from "./env.js";
 import { supportsSessionClose, type AcpConfigOption } from "./protocol.js";
@@ -109,6 +115,26 @@ let discoveryCache: DiscoveryCacheEntry | undefined;
 /** Clear the short-lived in-process model discovery cache (e.g. after login or scope change). */
 export function clearVibeModelsCache(): void {
   discoveryCache = undefined;
+}
+
+/** The slice of Pi's ModelRegistry needed to refresh the Vibe provider's models. */
+export interface VibeModelRegistryView {
+  refresh(options?: ModelsRefreshOptions): Promise<ModelsRefreshResult>;
+  getAll(): readonly { provider: string }[];
+}
+
+/**
+ * Force a fresh Vibe model discovery and publish it into Pi's live registry.
+ *
+ * Calling the provider's own discovery function only warms this extension's
+ * cache; Pi's model picker reads its registry, so an explicit login or
+ * `/vibe status refresh` must go through the registry to add or remove models.
+ */
+export async function refreshVibeModelsInRegistry(registry: VibeModelRegistryView): Promise<number> {
+  const result = await registry.refresh({ providers: [VIBE_PROVIDER_ID], force: true });
+  const error = result.errors.get(VIBE_PROVIDER_ID);
+  if (error) throw error;
+  return registry.getAll().filter((model) => model.provider === VIBE_PROVIDER_ID).length;
 }
 
 function discoveryCacheKey(options: DiscoverVibeModelsOptions): string {

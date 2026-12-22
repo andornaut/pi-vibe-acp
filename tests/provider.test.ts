@@ -10,6 +10,8 @@ import {
   type AuthContext,
   type Message,
   type Model,
+  type ModelsRefreshOptions,
+  type ModelsRefreshResult,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { calculateContextTokens, estimateTokens } from "@earendil-works/pi-coding-agent";
@@ -20,6 +22,7 @@ import {
   discoverVibeModels,
   isVibeAcpAvailable,
   modelFromDiscovery,
+  refreshVibeModelsInRegistry,
 } from "../extensions/lib/provider-models.js";
 import {
   fingerprintMessages,
@@ -205,6 +208,84 @@ for (const [behavior, secondaryWindow] of [
     assert.equal(report.methods.filter((method: string) => method === "session/close").length, 2);
   }));
 }
+
+test("refreshVibeModelsInRegistry forces a fresh Vibe-only refresh and reports its models", async () => {
+  const calls: Array<ModelsRefreshOptions | undefined> = [];
+  const registry = {
+    async refresh(options?: ModelsRefreshOptions): Promise<ModelsRefreshResult> {
+      calls.push(options);
+      return { aborted: false, errors: new Map<string, Error>() };
+    },
+    getAll: () => [{ provider: VIBE_PROVIDER_ID }, { provider: VIBE_PROVIDER_ID }, { provider: "other" }],
+  };
+  assert.equal(await refreshVibeModelsInRegistry(registry), 2);
+  assert.deepEqual(calls, [{ providers: [VIBE_PROVIDER_ID], force: true }]);
+
+  await assert.rejects(
+    () =>
+      refreshVibeModelsInRegistry({
+        ...registry,
+        async refresh() {
+          return { aborted: false, errors: new Map([[VIBE_PROVIDER_ID, new Error("discovery failed")]]) };
+        },
+      }),
+    /discovery failed/,
+  );
+
+  // A registry without explicit errors reports zero Vibe models.
+  assert.equal(
+    await refreshVibeModelsInRegistry({
+      ...registry,
+      getAll: () => [{ provider: "other" }],
+    }),
+    0,
+  );
+});
+
+test("explicit empty model refresh prunes previously discovered models", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  const freshModel = modelFromDiscovery({
+    id: "retired-model",
+    name: "Retired",
+    thinkingLevels: ["off"],
+  });
+  const runtime = createVibeRuntime({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ permission: "deny" }),
+    discoverModels: async (options) => (options.fresh ? [] : [freshModel]),
+  });
+  try {
+    const publish = async (publication: { update?: () => void }) => {
+      publication.update?.();
+      return true;
+    };
+    const signal = new AbortController().signal;
+
+    // Populate the initial catalogue without force (normal discovery).
+    await runtime.provider.refreshModels!({
+      publish,
+      allowNetwork: true,
+      force: false,
+      signal,
+    });
+    assert.deepEqual(runtime.provider.getModels().map((model) => model.id), ["retired-model"]);
+    assert.equal(runtime.provider.filterModels!([freshModel], undefined).length, 1);
+
+    // An explicit refresh that returns no models (all retired) must prune the
+    // old id from Pi's cached catalogue too.
+    await runtime.provider.refreshModels!({
+      publish,
+      allowNetwork: true,
+      force: true,
+      signal,
+    });
+    assert.deepEqual(runtime.provider.getModels(), []);
+    assert.deepEqual(runtime.provider.filterModels!([freshModel], undefined), []);
+  } finally {
+    await pool.reset();
+  }
+}));
 
 test("discoverVibeModels reuses a recent catalog and refreshes on request", withTempDir(async (dir) => {
   const spawnLog = join(dir, "spawns.log");

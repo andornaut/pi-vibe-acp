@@ -12,6 +12,7 @@ import {
   type VibeProviderRuntimeSettings,
 } from "./lib/provider.js";
 import { DISCLOSURE_ENTRY_TYPE } from "./lib/disclosures.js";
+import { refreshVibeModelsInRegistry } from "./lib/provider-models.js";
 import { formatUsageVersionLine } from "./lib/usage-version.js";
 import {
   describeScope,
@@ -155,7 +156,7 @@ export default function (pi: ExtensionAPI) {
    * moves that cost out of the first prompt. Failures are silent: a warm agent
    * is an optimization.
    */
-  const { provider, prewarm: prewarmModel, refreshModels } = createVibeRuntime(providerDeps);
+  const { provider, prewarm: prewarmModel } = createVibeRuntime(providerDeps);
   const prewarm = (model: Parameters<typeof prewarmModel>[0] | undefined): void => {
     if (!model) return;
     // Escape hatch for measuring and for agents that dislike a warm process.
@@ -480,8 +481,8 @@ export default function (pi: ExtensionAPI) {
           }
           let refreshedNote = "";
           try {
-            const models = await refreshModels();
-            refreshedNote = ` · refreshed ${models.length} model${models.length === 1 ? "" : "s"}`;
+            const count = await refreshVibeModelsInRegistry(ctx.modelRegistry);
+            refreshedNote = ` · refreshed ${count} model${count === 1 ? "" : "s"}`;
           } catch {
             // Model refresh failure should not hide a completed sign-in.
           }
@@ -649,8 +650,7 @@ export default function (pi: ExtensionAPI) {
       try {
         let refreshedModelsCount: number | undefined;
         if (wantsRefresh) {
-          const models = await refreshModels();
-          refreshedModelsCount = models.length;
+          refreshedModelsCount = await refreshVibeModelsInRegistry(ctx.modelRegistry);
         }
         // A warm worker already holds the identity and options; spawning a
         // second vibe-acp just to print them costs seconds and 160-280 MB.
