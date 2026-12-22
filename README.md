@@ -398,6 +398,10 @@ degradation.
   active (8h by default; set `PI_VIBE_ACP_MAX_PROMPT_MS` in milliseconds to
   change it, or `0` to remove it and keep only the inactivity deadline).
   The tool tears down the agent after either timeout.
+- `initialize` gets a 60s deadline (Vibe 3.2.x loads remote config layers at
+  startup and can take 15-25s on a slow network); set
+  `PI_VIBE_ACP_INIT_TIMEOUT_MS` in milliseconds to change it, or `0` to remove
+  it.
 - A provider turn parked on a bridged Pi action runs on its own 30-minute clock
   instead of the inactivity one: Vibe is blocked on Pi — which may be waiting on
   your approval — so its silence there is expected. The same holds while a
@@ -524,6 +528,9 @@ milliseconds (default 28800000, 8 hours; `0` disables it). It applies to provide
 turns and to the `vibe` tool, which reads the environment of the process rather
 than a per-call value. The inactivity timeout remains the bound for a silent
 agent.
+
+`PI_VIBE_ACP_INIT_TIMEOUT_MS` sets the ACP `initialize` deadline in milliseconds
+(default 60000; `0` disables it).
 
 Pi's own cache warmer is always stopped for `vibe/*` models, including when
 `cacheWarming` is enabled globally or for the model: it warms an HTTP provider by
