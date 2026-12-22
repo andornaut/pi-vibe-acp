@@ -308,7 +308,7 @@ test("stalled initialization has its own deadline and diagnostic", async (t) => 
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const run = runVibeTask({ cwd: agent.dir, prompt: "anything", ...spawnSpec(agent) });
     const check = assert.rejects(run, (error: Error) => {
-      assert.match(error.message, /initialize did not answer within 30s/);
+      assert.match(error.message, /initialize did not answer within 60s/);
       assert.match(error.message, /before the prompt was sent/);
       assert.doesNotMatch(error.message, /timeoutSeconds/);
       return true;

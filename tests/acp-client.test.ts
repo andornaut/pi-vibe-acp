@@ -5,9 +5,12 @@ import {
   AcpAbortError,
   AcpClient,
   AcpTimeoutError,
+  DEFAULT_INIT_TIMEOUT_MS,
   DEFAULT_PROMPT_MAX_TIMEOUT_MS,
+  INIT_TIMEOUT_ENV,
   PROMPT_MAX_TIMEOUT_ENV,
   resolveCommand,
+  resolveInitTimeoutMs,
   resolvePromptMaxTimeoutMs,
 } from "../extensions/lib/acp-client.js";
 import { explainTurnError } from "../extensions/lib/vibe.js";
@@ -317,6 +320,15 @@ test("aborting session/prompt prevents subsequent session/update notifications f
   } finally {
     await client.dispose();
   }
+});
+
+test("PI_VIBE_ACP_INIT_TIMEOUT_MS overrides the initialize deadline, 0 disables it", () => {
+  assert.equal(DEFAULT_INIT_TIMEOUT_MS, 60_000);
+  assert.equal(resolveInitTimeoutMs({}), 60_000);
+  assert.equal(resolveInitTimeoutMs({ [INIT_TIMEOUT_ENV]: "15000" }), 15_000);
+  assert.equal(resolveInitTimeoutMs({ [INIT_TIMEOUT_ENV]: "0" }), 0);
+  assert.equal(resolveInitTimeoutMs({ [INIT_TIMEOUT_ENV]: "soon" }), 60_000);
+  assert.equal(resolveInitTimeoutMs({ [INIT_TIMEOUT_ENV]: "-1" }), 60_000);
 });
 
 test("PI_VIBE_ACP_MAX_PROMPT_MS overrides the wall-clock ceiling, 0 disables it", () => {
