@@ -189,6 +189,22 @@ export function unqualifiedUsageVersionDisclosure(agentVersion: string | undefin
   };
 }
 
+export function vibeInvocationQuotedDisclosure(quoted: {
+  total: number;
+  leading: number;
+  mentions: number;
+}): Disclosure {
+  return {
+    key: "vibe-invocation-quoted",
+    surface: "log",
+    dedupe: false,
+    detail: { ...quoted },
+    message:
+      `Mistral Vibe treats a leading /command or /loop and /skill mentions in prompt text as instructions; ` +
+      `wrapped ${quoted.total} token(s) in backticks so the text reached the model literally.`,
+  };
+}
+
 export function vibeCompactionDisclosure(): Disclosure {
   return {
     key: "vibe-compaction-intercepted",
