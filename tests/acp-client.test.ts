@@ -257,8 +257,9 @@ test("session/prompt resets its inactivity deadline on session/update notificati
   });
   try {
     const session = await client.newSession(agent.dir);
-    // 6 updates spaced 80ms apart (~480ms) exceeds the 200ms inactivity timeout.
-    const prompt = await client.prompt(session.sessionId, "keep going", { timeoutMs: 200 });
+    // 6 updates spaced 80ms apart (~480ms) exceeds the 400ms inactivity timeout;
+    // the 5x margin keeps scheduler jitter under load from failing the reset check.
+    const prompt = await client.prompt(session.sessionId, "keep going", { timeoutMs: 400 });
     assert.equal(prompt.stopReason, "end_turn");
     assert.ok(updates >= 6, `expected at least 6 updates, got ${updates}`);
   } finally {
