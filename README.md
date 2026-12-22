@@ -114,7 +114,8 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   or endpoint changed outside Pi, the warm worker is dropped and the turn is
   refused once, so a worker never keeps talking under an old scope; the
   persisted resume point is cleared and retrying starts a fresh session, so a
-  stale `session/load` from the old scope is not adopted again.
+  stale `session/load` from the old scope is not adopted again. A transient
+  attestation failure keeps the last known scope for later checks.
 - **Pi tools over the loopback MCP bridge (on by default)**: Pi's active tools
   are exposed to Vibe as MCP tools on a token-authenticated `127.0.0.1` server
   passed in ACP `session/new`. Vibe 3.2.1 shows them as `mcp_pi.<tool>` (for

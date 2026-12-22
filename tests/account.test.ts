@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import {
   buildAccountScope,
   describeScope,
@@ -344,6 +344,88 @@ test("VibeSessionPool refuses persisted session/load when scopeKey changed", wit
     assert.deepEqual(cleared.at(-1), { version: 1, cleared: true });
   } finally {
     await pool2.reset();
+  }
+}));
+
+test("transient attestation failures keep the last known account scope", withTempDir(async (dir) => {
+  const accountFile = join(dir, "account.json");
+  const writeAccount = (data: unknown) => writeFileSync(accountFile, JSON.stringify(data));
+  const accountA = {
+    authStatus: { authenticated: true, authState: "ready" },
+    identity: {
+      id: "user-1",
+      email: "alice@example.com",
+      workspace: { id: "ws-a", name: "Alpha" },
+    },
+    account: { status: "ready" },
+  };
+  writeAccount(accountA);
+
+  const assistant = (text: string): AssistantMessage => ({
+    role: "assistant",
+    content: [{ type: "text", text }],
+    api: "vibe-acp",
+    provider: "vibe",
+    model: "fake-one",
+    usage: {
+      input: 1,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 2,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "stop",
+    timestamp: Date.now(),
+  });
+  const base = {
+    cwd: dir,
+    model: "fake-one",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--account-file", accountFile],
+  };
+  const pool = new VibeSessionPool();
+  try {
+    const first = await pool.runTurn({ ...base, messages: [userMessage("Turn 1")] });
+    const firstReply = assistant(first.text);
+    first.commitSync(firstReply);
+
+    // All three attestation methods stop answering (transient failure / older agent).
+    writeAccount({});
+    const second = await pool.runTurn({
+      ...base,
+      messages: [userMessage("Turn 1"), firstReply, userMessage("Turn 2")],
+    });
+    const secondReply = assistant(second.text);
+    second.commitSync(secondReply);
+
+    // Once attestation answers again with a different workspace, the warm
+    // session must still be refused rather than trusting the wiped scope.
+    writeAccount({
+      ...accountA,
+      identity: {
+        id: "user-1",
+        email: "alice@example.com",
+        workspace: { id: "ws-b", name: "Beta" },
+      },
+    });
+    await assert.rejects(
+      () =>
+        pool.runTurn({
+          ...base,
+          messages: [
+            userMessage("Turn 1"),
+            firstReply,
+            userMessage("Turn 2"),
+            secondReply,
+            userMessage("Turn 3"),
+          ],
+        }),
+      /account changed.*Alpha.*Beta/i,
+    );
+  } finally {
+    await pool.reset();
   }
 }));
 
