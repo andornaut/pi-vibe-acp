@@ -24,8 +24,14 @@ import {
   toolResultTruncatedDisclosure,
   unqualifiedUsageVersionDisclosure,
   vibeCompactionDisclosure,
+  vibeInvocationQuotedDisclosure,
   type Disclosure,
 } from "./disclosures.js";
+import {
+  quoteVibeInvocations,
+  readAvailableCommandNames,
+  type VibeCommandNames,
+} from "./invocations.js";
 import { isVerifiedUsageVersion } from "./usage-version.js";
 import { readEnvVar } from "./env.js";
 import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
@@ -308,6 +314,8 @@ interface WarmSession {
   closeSupported: boolean;
   authMethodCount: number;
   configOptions: AcpConfigOption[];
+  /** Live registry command and user-skill names from `available_commands_update`. */
+  commandNames?: VibeCommandNames;
   /** Identity and options captured at initialize/session-new for `/vibe`. */
   doctor: VibeDoctorResult;
   /** Last attested account/workspace/budget state for this worker. */
@@ -1311,6 +1319,21 @@ export class VibeSessionPool {
         emitPromptOmissions(slice, options.onDisclosure);
       }
       if (promptText !== undefined) {
+        // Vibe acts on a leading /command or /loop, a leading $skill, and any
+        // /skill mention outside code. Wrap those tokens in backticks so the
+        // prompt reaches the model literally.
+        const quoted = quoteVibeInvocations(promptText, session.commandNames);
+        if (quoted.remaining.length > 0) {
+          throw new VibeAcpError(
+            `Vibe prompt still contains an unquoted command token: /${quoted.remaining[0]!.name}`,
+          );
+        }
+        promptText = quoted.text;
+        if (quoted.quoted.total > 0) {
+          options.onDisclosure?.(vibeInvocationQuotedDisclosure(quoted.quoted));
+        }
+      }
+      if (promptText !== undefined) {
         const wanted: { mode?: string; model?: string; thinking?: string } = {};
         if (options.mode && options.mode !== session.applied.mode) wanted.mode = options.mode;
         if (options.model && options.model !== session.applied.model) wanted.model = options.model;
@@ -1779,6 +1802,7 @@ export class VibeSessionPool {
     const launchKey = describeLaunch(options);
     const clientName = effectiveClientName(options);
     const bridgeTools = options.bridgeTools ?? [];
+    const commandNamesBySession = new Map<string, VibeCommandNames>();
     let mcpBridge: PiMcpBridgeHandle | undefined;
     let mcpServers: AcpMcpServerDescriptor[] | undefined;
     const bridgeOnly = Boolean(
@@ -1806,6 +1830,14 @@ export class VibeSessionPool {
       abortGraceMs: options.abortGraceMs,
       capabilities: options.capabilities,
       onSessionUpdate: (sessionId, update) => {
+        if (update.sessionUpdate === "available_commands_update") {
+          const names = readAvailableCommandNames(update);
+          if (names) {
+            commandNamesBySession.set(sessionId, names);
+            if (sessionRef && sessionId === sessionRef.sessionId) sessionRef.commandNames = names;
+          }
+          return;
+        }
         if (sessionRef && sessionId === sessionRef.sessionId) {
           if (
             (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
@@ -1976,6 +2008,7 @@ export class VibeSessionPool {
         closeSupported,
         authMethodCount,
         configOptions,
+        commandNames: commandNamesBySession.get(sessionId),
         doctor: {
           agent: {
             name: init.agentInfo?.name,
@@ -2387,8 +2420,7 @@ export function renderColdPrompt(
   }
 
   if (conversation.length === 1 && conversation[0].role === "user") {
-    const text = extractMessageText(conversation[0]);
-    sections.push(trimmedSystem ? text : guardLeadingCommand(text));
+    sections.push(extractMessageText(conversation[0]));
     return sections.join("\n\n");
   }
 
@@ -2430,23 +2462,12 @@ export function renderInstructionsUpdatePrompt(
   ].join("\n\n");
 }
 
-/**
- * Vibe's ACP command controller and app-server skill/loop parsers intercept
- * prompts whose first non-whitespace token starts with `/` or `$`. Wrapping
- * such single-user messages under `User:\n` keeps them as ordinary model input.
- */
-const VIBE_LEADING_COMMAND_RE = /^\s*[/$]/;
-
-function guardLeadingCommand(text: string): string {
-  return VIBE_LEADING_COMMAND_RE.test(text) ? `User:\n${text}` : text;
-}
-
 /** Render only the new messages appended since the last synced turn. */
 export function renderDeltaPrompt(messages: readonly Message[]): string {
   const conversation = messages.filter((message) => message.role !== "system");
   if (conversation.length === 1 && conversation[0].role === "user") {
     const text = extractMessageText(conversation[0]);
-    return text ? guardLeadingCommand(text) : "Continue.";
+    return text || "Continue.";
   }
 
   const lines = conversation.map((message) => {

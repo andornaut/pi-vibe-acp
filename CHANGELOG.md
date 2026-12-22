@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Quote tokens Vibe would intercept as commands, loops, or skill mentions in
+  prompt text (leading `/command`, `/loop`, `$skill`, and live `/skill`
+  mentions outside code) instead of prefixing only the first token; record
+  quoted counts in the disclosure ledger.
+
 ## [0.9.0] - 2026-12-22
 
 - Bridge-only uses an `enabled_tools = ["pi_*", "mcp_pi.*"]` allowlist in
