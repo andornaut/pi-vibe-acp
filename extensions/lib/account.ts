@@ -233,7 +233,7 @@ export interface RunVibeLoginOptions {
   clientVersion?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
-  onSignInUrl?: (prompt: DelegatedSignInPrompt) => void;
+  onSignInUrl?: (prompt: DelegatedSignInPrompt) => void | Promise<void>;
 }
 
 export interface VibeLoginResult {
@@ -291,7 +291,7 @@ export async function runVibeLogin(options: RunVibeLoginOptions): Promise<VibeLo
         throw new VibeAcpError("Vibe did not return a delegated browser sign-in URL.");
       }
       signInUrl = delegated.signInUrl;
-      options.onSignInUrl?.({
+      await options.onSignInUrl?.({
         signInUrl: delegated.signInUrl,
         attemptId: delegated.attemptId,
         expiresAt: delegated.expiresAt,
@@ -348,25 +348,40 @@ function readDelegatedMeta(
 }
 
 /** Best-effort open of a sign-in URL in the system browser; never throws. */
-export function openUrlInBrowser(url: string): boolean {
-  try {
-    let command: string;
-    let args: string[];
-    if (process.platform === "darwin") {
-      command = "open";
-      args = [url];
-    } else if (process.platform === "win32") {
-      command = "cmd";
-      args = ["/c", "start", "", url];
-    } else {
-      command = "xdg-open";
-      args = [url];
+export function openUrlInBrowser(
+  url: string,
+  opener: { command: string; args: string[] } = browserOpener(url),
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (opened: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(opened);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(opener.command, opener.args, { stdio: "ignore", detached: true });
+    } catch {
+      finish(false);
+      return;
     }
-    const child = spawn(command, args, { stdio: "ignore", detached: true });
-    child.on("error", () => undefined);
-    child.unref();
-    return true;
-  } catch {
-    return false;
-  }
+    // Node emits "spawn" or "error" for the initial launch; the timer only
+    // bounds a pathologically stalled event loop so login cannot hang on it.
+    timer = setTimeout(() => finish(false), 1_000);
+    timer.unref?.();
+    child.once("error", () => finish(false));
+    child.once("spawn", () => {
+      child.unref();
+      finish(true);
+    });
+  });
+}
+
+function browserOpener(url: string): { command: string; args: string[] } {
+  if (process.platform === "darwin") return { command: "open", args: [url] };
+  if (process.platform === "win32") return { command: "cmd", args: ["/c", "start", "", url] };
+  return { command: "xdg-open", args: [url] };
 }
