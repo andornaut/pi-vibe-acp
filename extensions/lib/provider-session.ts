@@ -22,9 +22,11 @@ import {
 import {
   emitPromptOmissions,
   toolResultTruncatedDisclosure,
+  unqualifiedUsageVersionDisclosure,
   vibeCompactionDisclosure,
   type Disclosure,
 } from "./disclosures.js";
+import { isVerifiedUsageVersion } from "./usage-version.js";
 import { readEnvVar } from "./env.js";
 import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
 import {
@@ -1343,6 +1345,12 @@ export class VibeSessionPool {
       // its own inactivity deadline — not the parked deadline — applies.
       if (session.parks.size === 0 && session.parkQueue.length === 0) {
         this.releaseParkedCalls(session);
+      }
+
+      // Usage-format semantics are verified per agent version; flag anything
+      // else before the prompt is sent so strict mode can refuse without spend.
+      if (!isVerifiedUsageVersion(session.doctor.agent?.version)) {
+        options.onDisclosure?.(unqualifiedUsageVersionDisclosure(session.doctor.agent?.version));
       }
 
       if (promptText !== undefined) {

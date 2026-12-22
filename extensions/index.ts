@@ -12,6 +12,7 @@ import {
   type VibeProviderRuntimeSettings,
 } from "./lib/provider.js";
 import { DISCLOSURE_ENTRY_TYPE } from "./lib/disclosures.js";
+import { formatUsageVersionLine } from "./lib/usage-version.js";
 import {
   describeScope,
   formatAccountStatusLines,
@@ -374,6 +375,7 @@ export default function (pi: ExtensionAPI) {
         usage: result.usage,
         toolCalls: result.toolCalls,
         applied: result.applied,
+        usageVersion: result.usageVersion,
         thoughts: result.thoughts,
         thinking: result.thinking,
         stage: "done",
@@ -669,6 +671,7 @@ export default function (pi: ExtensionAPI) {
         const lines = [
           ...formatAccountStatusLines(attestation),
           `agent: ${doctor.agent?.name ?? "unknown"} ${doctor.agent?.version ?? ""}`.trim(),
+          formatUsageVersionLine(doctor.agent?.version),
           `protocol: v${doctor.protocolVersion}`,
           `auth: ${doctor.authMethods.length ? doctor.authMethods.join(", ") : "none advertised"}`,
           `provider mode: ${providerSettings.mode ?? "default"} · permission: ${providerSettings.permission ?? "approve (default)"} · bridge: ${bridgeEnabled(providerSettings, process.env) ? "on" : "off"} · bridge-only: ${bridgeEnabled(providerSettings, process.env) && bridgeOnlyEnabled(providerSettings, process.env) ? "on" : "off"}`,
@@ -704,6 +707,9 @@ export default function (pi: ExtensionAPI) {
 export function modelFacingText(result: VibeRunResult): string {
   const notes: string[] = [];
   if (result.truncated) notes.push("output truncated at 60k characters");
+  if (result.usageVersion && !result.usageVersion.verified) {
+    notes.push(`usage version unverified (vibe-acp ${result.usageVersion.agentVersion ?? "unknown"})`);
+  }
   if (result.cancelled) notes.push("cancelled");
   else if (result.stopReason && result.stopReason !== "end_turn") {
     notes.push(`stopped: ${result.stopReason}`);

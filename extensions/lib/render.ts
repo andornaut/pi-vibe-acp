@@ -1,4 +1,5 @@
 import type { AcpUsage } from "./protocol.js";
+import type { UsageVersionInfo } from "./usage-version.js";
 import type { VibeStage } from "./vibe.js";
 
 /** Model-facing and renderer-facing details for one `vibe` tool call. */
@@ -10,6 +11,7 @@ export interface VibeToolDetails {
   stopReason?: string;
   cancelled?: boolean;
   usage?: AcpUsage;
+  usageVersion?: UsageVersionInfo;
   toolCalls: string[];
   applied: { mode?: string; model?: string; thinking?: string };
   thoughts?: number;
