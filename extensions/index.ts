@@ -239,11 +239,10 @@ export default function (pi: ExtensionAPI) {
     activeCwd = ctx.cwd;
     activeSessionId = ctx.sessionManager?.getSessionId?.();
     if (event.model?.provider !== VIBE_PROVIDER_ID) {
-      // Switched away from Vibe: a warm agent is 160-280 MB and nothing is going
-      // to prompt it. An unchanged worker stays until the ordinary idle reap so
-      // a quick switch back keeps its conversation and prompt cache; a worker
-      // that changed config still closes now to restore it, remembering its
-      // persisted session for a fast `session/load` on return.
+      // Switched away from Vibe: an idle worker stays until the ordinary idle
+      // reap so a quick switch back keeps its conversation and prompt cache
+      // (its private staged VIBE_HOME never mutates `~/.vibe/config.toml`).
+      // A worker with work in flight or prewarming still closes now.
       await pool.suspendOnModelSwitch(activeCwd, activeSessionId);
       return;
     }

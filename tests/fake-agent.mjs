@@ -66,8 +66,9 @@ const report = {
   closedSessionIds: [],
   /** Client tools this client advertised, and what it answered for them. */
   clientCapabilities: null,
-  /** Launch environment relevant to bridge-only agent selection. */
+  /** Launch environment relevant to staged VIBE_HOME and bridge-only selection. */
   env: {
+    VIBE_HOME: process.env.VIBE_HOME ?? null,
     VIBE_DEFAULT_AGENT: process.env.VIBE_DEFAULT_AGENT ?? null,
     VIBE_AGENT_PATHS: process.env.VIBE_AGENT_PATHS ?? null,
   },
