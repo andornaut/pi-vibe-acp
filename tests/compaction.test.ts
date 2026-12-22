@@ -250,7 +250,7 @@ test("strict mode refuses intercepted Vibe compaction with the disclosure messag
     getSettings: () => ({ permission: "deny" }),
     ui: { hasUI: () => false, notify: (message) => notified.push(message) },
     recordDisclosure: (entry) => disclosures.push(entry),
-    args: [FAKE_AGENT, "--behavior", "vibe-compaction"],
+    args: [FAKE_AGENT, "--behavior", "vibe-compaction", "--agent-version", "3.2.1"],
   });
   provider.setEnv({ VIBE_ACP_BIN: process.execPath, PI_VIBE_ACP_STRICT: "1" });
 
