@@ -43,6 +43,11 @@ const exitOnTurn = Number(flag("--exit-on-turn") ?? 0);
 const errorSentinel = flag("--error-sentinel");
 // Agent version reported in initialize, for usage-format verification tests.
 const agentVersion = flag("--agent-version") ?? "3.1.4-fake";
+// Comma-separated command/skill names advertised via available_commands_update.
+const availableCommands = (flag("--commands") ?? "")
+  .split(",")
+  .map((name) => name.trim())
+  .filter(Boolean);
 // Dynamic JSON file returning { authStatus, identity, account } for attestation tests.
 const accountFile = flag("--account-file");
 const readAccountFixture = () => {
@@ -178,6 +183,14 @@ function clientRequest(method, params) {
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const respond = (id, result) => send({ jsonrpc: "2.0", id, result });
 const respondError = (id, code, message) => send({ jsonrpc: "2.0", id, error: { code, message } });
+
+function sendAvailableCommands(sessionId) {
+  if (availableCommands.length === 0) return;
+  update(sessionId, {
+    sessionUpdate: "available_commands_update",
+    availableCommands: availableCommands.map((name) => ({ name, description: name })),
+  });
+}
 
 function update(sessionId, payload) {
   send({
@@ -865,6 +878,7 @@ function handle(message) {
         configOptions: behavior === "modes-only" ? options.filter((o) => o.id !== "mode")
           : behavior === "discovery-window-mismatch" && secondary ? configOptions() : options,
       });
+      if (!sizing) sendAvailableCommands(sessionId);
       if (sizing && secondary) {
         setTimeout(() => {
           update(sessionId, { sessionUpdate: "usage_update", used: 0, size: behavior === "discovery-window-invalid" ? -1 : 202_144 });
@@ -908,6 +922,7 @@ function handle(message) {
         },
         configOptions: loadedOptions,
       });
+      sendAvailableCommands(sessionId);
       return;
     }
 
