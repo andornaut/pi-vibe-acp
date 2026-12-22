@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-22
+
 - Clear the persisted Vibe session when an account/workspace scope change
   refuses a resume, so retrying starts fresh instead of re-adopting the stale
   session on every turn (notably with `PI_VIBE_ACP_NO_PREWARM=1`).
