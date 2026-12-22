@@ -2,8 +2,8 @@
 
 ## [Unreleased]
 
-- Bridge-only mode uses an `enabled_tools = ["pi_*", "mcp_pi.*"]` allowlist in
-  `pi-bridge.toml` instead of a denylist, so future Vibe tools stay disabled.
+- Bridge-only uses an `enabled_tools = ["pi_*", "mcp_pi.*"]` allowlist in
+  `pi-bridge.toml`, so future Vibe tools stay disabled.
 
 ## [0.8.0] - 2026-12-21
 
