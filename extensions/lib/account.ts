@@ -105,6 +105,25 @@ export function scopesConflict(expectedKey: string | undefined, currentKey: stri
   return Boolean(expectedKey && currentKey && expectedKey !== currentKey);
 }
 
+/**
+ * Keep the last known account scope when a later attestation read cannot
+ * report one (an older agent, or a transient `_identity/read` /
+ * `_account/read` failure). Dropping the previous scope would silently
+ * disable conflict detection for the rest of the warm session.
+ */
+export function retainKnownScope(
+  previous: VibeAttestation | undefined,
+  fresh: VibeAttestation,
+): VibeAttestation {
+  if (!previous || fresh.scopeKey !== undefined) return fresh;
+  if (!fresh.supported) return previous;
+  return {
+    ...fresh,
+    ...(previous.scope ? { scope: previous.scope } : {}),
+    ...(previous.scopeKey ? { scopeKey: previous.scopeKey } : {}),
+  };
+}
+
 export function isSignedOut(attestation: VibeAttestation | undefined): boolean {
   if (!attestation?.supported) return false;
   if (attestation.authStatus?.authenticated === false) return true;
