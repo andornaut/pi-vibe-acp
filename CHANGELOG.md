@@ -17,6 +17,11 @@
   turns are refused, and a scope change drops the warm worker and refuses a
   stale `session/load`. `/vibe status` shows plan, budget, reset, and PAYG;
   `/vibe login` runs delegated browser sign-in.
+- Disclose lossy ACP behavior (image placeholders, omitted thinking, dropped
+  prompt sections, ignored controls, snapped levels, truncated results) as a
+  session ledger entry plus one notice per session; `PI_VIBE_ACP_STRICT=1`
+  refuses instead.
+
 ## [0.8.0] - 2026-12-21
 
 - Expose Pi's active tools to Vibe over a loopback MCP bridge passed in ACP

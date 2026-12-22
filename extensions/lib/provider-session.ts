@@ -19,6 +19,12 @@ import {
   maxVibeAutoCompactThreshold,
   VIBE_COMPACTION_OVERFLOW_MESSAGE,
 } from "./compaction.js";
+import {
+  emitPromptOmissions,
+  toolResultTruncatedDisclosure,
+  vibeCompactionDisclosure,
+  type Disclosure,
+} from "./disclosures.js";
 import { readEnvVar } from "./env.js";
 import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
 import {
@@ -178,6 +184,8 @@ export interface VibeProviderTurnOptions {
    * only deadline is minutes away, so silence has to be reported.
    */
   onIdle?: (silentMs: number) => void;
+  /** Called for lossy behaviors detected while building or answering this turn. */
+  onDisclosure?: (disclosure: Disclosure) => void;
   /** How long a silence lasts before `onIdle` fires. Defaults to 10s. */
   idleReportMs?: number;
   /**
@@ -1087,6 +1095,7 @@ export class VibeSessionPool {
         debugLog("session.adopt", { cwd: options.cwd, sessionId: current.sessionId });
         session = current;
         promptText = renderColdPrompt(systemPrompt, options.messages);
+        emitPromptOmissions(options.messages, options.onDisclosure);
         selection ??= {
           reason: "adopted",
           detail: "adopted the prewarmed agent before its first prompt",
@@ -1099,6 +1108,7 @@ export class VibeSessionPool {
         promptText = instructionsChanged
           ? renderInstructionsUpdatePrompt(systemPrompt, deltaMessages)
           : renderDeltaPrompt(deltaMessages);
+        emitPromptOmissions(deltaMessages, options.onDisclosure);
         selection ??= instructionsChanged
           ? {
               reason: "instructions-updated",
@@ -1146,6 +1156,7 @@ export class VibeSessionPool {
         this.sessions.set(key, session);
         this.armIdleReap(key, session);
         promptText = renderColdPrompt(systemPrompt, options.messages);
+        emitPromptOmissions(options.messages, options.onDisclosure);
       }
     }
 
@@ -1154,6 +1165,7 @@ export class VibeSessionPool {
       promptText = restoredSync.systemPromptFingerprint !== systemPromptFingerprint
         ? renderInstructionsUpdatePrompt(systemPrompt, deltaMessages)
         : renderDeltaPrompt(deltaMessages);
+      emitPromptOmissions(deltaMessages, options.onDisclosure);
     }
 
     // Verify signed-in account/workspace before reusing or adopting a warm
@@ -1436,6 +1448,7 @@ export class VibeSessionPool {
       else await this.dropSession(key, session);
       if (compactionIntercepted || isVibeCompactionError(error)) {
         dropNote = "error";
+        options.onDisclosure?.(vibeCompactionDisclosure());
         throw new VibeAcpError(VIBE_COMPACTION_OVERFLOW_MESSAGE);
       }
       // A turn that failed or timed out took its session with it; naming which
@@ -1870,7 +1883,13 @@ export class VibeSessionPool {
       authMethodCount = init.authMethods?.length ?? 0;
       const closeSupported = supportsSessionClose(init);
       if (bridgeTools.length > 0) {
-        mcpBridge = await startPiMcpBridge({ tools: bridgeTools });
+        mcpBridge = await startPiMcpBridge({
+          tools: bridgeTools,
+          onResultTruncated: options.onDisclosure
+            ? ({ tool, chars, limit }) =>
+                options.onDisclosure!(toolResultTruncatedDisclosure(tool, chars, limit))
+            : undefined,
+        });
         mcpBridge.setParkHandler(({ callId, toolName, args }) => {
           const session = sessionRef;
           if (!session || !session.pending) return false;

@@ -340,6 +340,34 @@ Reports that carry counts without a total are kept rather than dropped, and
 `details.applied` reports the value Vibe confirmed, not the one requested; if
 Vibe kept a different model or mode, the tool result says so.
 
+## Disclosures
+
+Everything the ACP transport cannot carry verbatim is disclosed instead of
+happening silently. Each occurrence is recorded as a custom Pi session entry
+(`vibe-acp-disclosure`, outside the model's context) so it survives restarts,
+and a notice is shown once per Pi session and cause:
+
+- Images attached to the conversation reach Vibe only as text placeholders
+  (`[image attached]` / `[image output]`); ACP prompt text carries no image
+  content.
+- Prior assistant thinking blocks are omitted when Pi replays the conversation.
+- With the MCP bridge off, Pi's `tools`, `mcp_servers`, `rules`, and `docs`
+  prompt sections are dropped because Vibe cannot act on them.
+- Pi overrides Vibe cannot honor (`temperature`, `maxTokens`,
+  `samplingParams`, `toolChoice`, `deferred`, `thinkingBudgets`) are ignored.
+- A thinking level the model does not offer is snapped to the nearest one it
+  does, and the snap is disclosed.
+- A bridged Pi tool result over 64,000 characters is truncated (head and tail
+  kept) before Vibe sees it; Pi keeps the full result.
+- Vibe's own internal compaction is cancelled and reported as a context
+  overflow so Pi compacts its own transcript and retries; the interception is
+  disclosed.
+
+Set `PI_VIBE_ACP_STRICT=1` to refuse instead: any disclosure becomes an error
+(before the prompt is sent where detectable, or when it occurs mid-turn, or an
+error tool result for an oversized bridged result) rather than a silent
+degradation.
+
 ## Limits
 
 - Replies are capped at 60k characters for the model-facing content; the tail
