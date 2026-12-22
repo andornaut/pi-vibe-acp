@@ -1,0 +1,123 @@
+import "./vibe-home.js";
+import assert from "node:assert/strict";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { buildStagedVibeEnv, resolveVibeHome, stageVibeHome } from "../extensions/lib/vibe-home.js";
+
+test("resolveVibeHome honors VIBE_HOME, expands ~, and treats empty as unset", () => {
+  const defaultHome = join(homedir(), ".vibe");
+  assert.equal(resolveVibeHome({ HOME: homedir() }), defaultHome);
+  assert.equal(resolveVibeHome({ HOME: homedir(), VIBE_HOME: "" }), defaultHome);
+  assert.equal(resolveVibeHome({ HOME: homedir(), VIBE_HOME: "   " }), defaultHome);
+  assert.equal(resolveVibeHome({ HOME: homedir(), VIBE_HOME: "~/.vibe" }), defaultHome);
+  assert.equal(resolveVibeHome({ HOME: "/custom/home", VIBE_HOME: "~/alt" }), resolve("/custom/home/alt"));
+  assert.equal(resolveVibeHome({ VIBE_HOME: "/opt/vibe-home" }), resolve("/opt/vibe-home"));
+});
+
+test("stageVibeHome copies mutable/O_NOFOLLOW files, symlinks .env and session logs, and disposes safely", () => {
+  const source = mkdtempSync(join(tmpdir(), "pi-vibe-source-home-"));
+  try {
+    writeFileSync(join(source, "config.toml"), 'active_model = "devstral-small"\n');
+    writeFileSync(join(source, ".env"), "MISTRAL_API_KEY=test-placeholder\n");
+    writeFileSync(join(source, "auth_mechanism.json"), '{"kind":"api_key"}\n');
+    writeFileSync(join(source, "oidc_tokens.json"), '{"access_token":"tok"}\n');
+    writeFileSync(join(source, "trusted_folders.toml"), "trusted = []\n");
+    mkdirSync(join(source, "logs", "session", "sess-1"), { recursive: true });
+    writeFileSync(join(source, "logs", "session", "sess-1", "meta.json"), '{"id":"sess-1"}\n');
+
+    const staged = stageVibeHome({ sourceHome: source, shareSessions: true });
+    try {
+      assert.notEqual(staged.path, source);
+      assert.equal(staged.sourceHome, resolve(source));
+
+      // config.toml and oidc_tokens.json must be regular files (not symlinks).
+      assert.equal(lstatSync(join(staged.path, "config.toml")).isFile(), true);
+      assert.equal(lstatSync(join(staged.path, "config.toml")).isSymbolicLink(), false);
+      assert.equal(lstatSync(join(staged.path, "oidc_tokens.json")).isFile(), true);
+      assert.equal(lstatSync(join(staged.path, "oidc_tokens.json")).isSymbolicLink(), false);
+
+      // Mutating staged config.toml must leave source config.toml untouched.
+      writeFileSync(join(staged.path, "config.toml"), 'active_model = "other-model"\n');
+      assert.equal(readFileSync(join(source, "config.toml"), "utf8"), 'active_model = "devstral-small"\n');
+
+      // .env and trusted_folders.toml are symlinked rather than copied.
+      assert.equal(lstatSync(join(staged.path, ".env")).isSymbolicLink(), true);
+      assert.equal(lstatSync(join(staged.path, "auth_mechanism.json")).isSymbolicLink(), true);
+      assert.equal(lstatSync(join(staged.path, "trusted_folders.toml")).isSymbolicLink(), true);
+
+      // logs/session is linked so session/load sees existing session logs.
+      assert.equal(lstatSync(join(staged.path, "logs", "session")).isSymbolicLink(), true);
+      assert.equal(
+        readFileSync(join(staged.path, "logs", "session", "sess-1", "meta.json"), "utf8"),
+        '{"id":"sess-1"}\n',
+      );
+    } finally {
+      staged.dispose();
+    }
+
+    // Disposing removes the staged directory without touching any source files or session logs.
+    assert.equal(existsSync(staged.path), false);
+    assert.equal(readFileSync(join(source, ".env"), "utf8"), "MISTRAL_API_KEY=test-placeholder\n");
+    assert.equal(
+      readFileSync(join(source, "logs", "session", "sess-1", "meta.json"), "utf8"),
+      '{"id":"sess-1"}\n',
+    );
+  } finally {
+    rmSync(source, { recursive: true, force: true });
+  }
+});
+
+test("stageVibeHome skips session log link when shareSessions is false", () => {
+  const source = mkdtempSync(join(tmpdir(), "pi-vibe-probe-source-"));
+  try {
+    mkdirSync(join(source, "logs", "session"), { recursive: true });
+    const staged = stageVibeHome({ sourceHome: source, shareSessions: false });
+    try {
+      assert.equal(existsSync(join(staged.path, "logs", "session")), false);
+    } finally {
+      staged.dispose();
+    }
+  } finally {
+    rmSync(source, { recursive: true, force: true });
+  }
+});
+
+test("buildStagedVibeEnv pins isolation flags per mode and preserves caller agent/auth env", () => {
+  const probeEnv = buildStagedVibeEnv({
+    baseEnv: { MISTRAL_API_KEY: "keep-me" },
+    stagedHome: "/tmp/staged-probe",
+    mode: "probe",
+  });
+  assert.equal(probeEnv.VIBE_HOME, "/tmp/staged-probe");
+  assert.equal(probeEnv.MISTRAL_API_KEY, "keep-me");
+  assert.equal(probeEnv.VIBE_ENABLE_TELEMETRY, "false");
+  assert.equal(probeEnv.VIBE_ENABLE_UPDATE_CHECKS, "false");
+  assert.equal(probeEnv.VIBE_SESSION_LOGGING__ENABLED, "false");
+  assert.equal(probeEnv.VIBE_ENABLE_MCP, "false");
+  assert.equal(probeEnv.VIBE_ENABLE_CONNECTORS, "false");
+
+  const bridgeOnlyEnv = buildStagedVibeEnv({
+    baseEnv: { VIBE_DEFAULT_AGENT: "pi-bridge", VIBE_AGENT_PATHS: '["/agents"]' },
+    stagedHome: "/tmp/staged-provider",
+    mode: "provider",
+    bridge: true,
+    bridgeOnly: true,
+  });
+  assert.equal(bridgeOnlyEnv.VIBE_HOME, "/tmp/staged-provider");
+  assert.equal(bridgeOnlyEnv.VIBE_DEFAULT_AGENT, "pi-bridge");
+  assert.equal(bridgeOnlyEnv.VIBE_AGENT_PATHS, '["/agents"]');
+  assert.equal(bridgeOnlyEnv.VIBE_INCLUDE_PROJECT_CONTEXT, "false");
+  assert.equal(bridgeOnlyEnv.VIBE_ENABLE_SUBAGENTS, "false");
+  assert.equal(bridgeOnlyEnv.VIBE_ENABLE_BACKGROUND_PROCESSES, "false");
+  assert.equal(bridgeOnlyEnv.VIBE_ENABLE_CONNECTORS, "false");
+});
