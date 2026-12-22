@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-22
+
 - Quote tokens Vibe would intercept as commands, loops, or skill mentions in
   prompt text (leading `/command`, `/loop`, `$skill`, and live `/skill`
   mentions outside code) instead of prefixing only the first token; record
