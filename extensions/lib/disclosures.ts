@@ -1,5 +1,6 @@
 import type { Message } from "@earendil-works/pi-ai";
 import { readEnvVar } from "./env.js";
+import { CUMULATIVE_USAGE_VERSIONS, PER_TURN_USAGE_VERSIONS } from "./usage-version.js";
 
 /**
  * Ledger for everything the ACP transport cannot honor verbatim.
@@ -71,9 +72,17 @@ export class DisclosureLedger {
     else this.seen.delete(sessionId);
   }
 
-  /** Keys already notified for a session, for `/vibe` and tests. */
+  /** Keys already shown or recorded for a session, for `/vibe` and tests. */
   shown(sessionId?: string): string[] {
     return [...(this.seen.get(sessionId ?? "") ?? [])];
+  }
+
+  private markSeen(sessionId: string, key: string): boolean {
+    const seen = this.seen.get(sessionId) ?? new Set<string>();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    this.seen.set(sessionId, seen);
+    return true;
   }
 
   emit(disclosure: Disclosure, options: DisclosureSinkOptions = {}): void {
@@ -84,16 +93,23 @@ export class DisclosureLedger {
       ...(disclosure.detail !== undefined ? { detail: disclosure.detail } : {}),
       timestamp: Date.now(),
     };
+    const scope = options.sessionId ?? "";
+    const dedupe = disclosure.dedupe !== false;
+    // Log-only standing facts (unknown usage version, etc.) are recorded once
+    // per session; per-event screen disclosures record every occurrence and
+    // only notify once per session and cause.
+    if (disclosure.surface === "log") {
+      if (dedupe && !this.markSeen(scope, disclosure.key)) {
+        if (options.strict) throw new Error(disclosure.message);
+        return;
+      }
+      options.record?.(record);
+      if (options.strict) throw new Error(disclosure.message);
+      return;
+    }
     options.record?.(record);
     if (options.strict) throw new Error(disclosure.message);
-    if (disclosure.surface === "log") return;
-    if (disclosure.dedupe !== false) {
-      const scope = options.sessionId ?? "";
-      const seen = this.seen.get(scope) ?? new Set<string>();
-      if (seen.has(disclosure.key)) return;
-      seen.add(disclosure.key);
-      this.seen.set(scope, seen);
-    }
+    if (dedupe && !this.markSeen(scope, disclosure.key)) return;
     if (options.notify) options.notify(disclosure.message);
     else console.warn(`[pi-vibe-acp] ${disclosure.message}`);
   }
@@ -152,6 +168,24 @@ export function promptThinkingOmittedDisclosure(count: number): Disclosure {
     message:
       `${count} prior assistant thinking block${count === 1 ? "" : "s"} were omitted when Pi replayed the conversation to Vibe; ` +
       "ACP has no role-preserving history import.",
+  };
+}
+
+export function unqualifiedUsageVersionDisclosure(agentVersion: string | undefined): Disclosure {
+  const label = agentVersion?.trim() || "unknown";
+  return {
+    key: `vibe-unqualified-usage-version:${label}`,
+    surface: "log",
+    dedupe: true,
+    detail: {
+      agentVersion: label,
+      qualifiedPerTurnVersions: [...PER_TURN_USAGE_VERSIONS],
+      qualifiedCumulativeVersions: [...CUMULATIVE_USAGE_VERSIONS],
+      assumedSemantics: "per-turn-delta",
+    },
+    message:
+      `Mistral Vibe ACP reported unverified version "${label}" (verified usage formats: cumulative ${[...CUMULATIVE_USAGE_VERSIONS].join(", ")}; ` +
+      `per-turn ${[...PER_TURN_USAGE_VERSIONS].join(", ")}); counters are reconciled by shape and this version is flagged unverified.`,
   };
 }
 

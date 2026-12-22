@@ -41,6 +41,8 @@ const exitOnTurn = Number(flag("--exit-on-turn") ?? 0);
 // Text planted in an agent failure, so a test can prove it never reaches output
 // that gets pasted into a bug report.
 const errorSentinel = flag("--error-sentinel");
+// Agent version reported in initialize, for usage-format verification tests.
+const agentVersion = flag("--agent-version") ?? "3.1.4-fake";
 
 // Real Vibe session ids are unique per conversation, and the extension claims one
 // per process on disk. A shared constant here would make the test files, which
@@ -770,7 +772,7 @@ function handle(message) {
       if (behavior === "hang-init") return;
       const initResult = {
         protocolVersion: 1,
-        agentInfo: { name: "@mistralai/mistral-vibe", title: "Mistral Vibe", version: "3.1.4-fake" },
+        agentInfo: { name: "@mistralai/mistral-vibe", title: "Mistral Vibe", version: agentVersion },
         agentCapabilities: {
           loadSession: true,
           // "no-close" models an agent that never advertised session/close.

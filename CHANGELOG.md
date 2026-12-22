@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Verify prompt-result usage semantics per Vibe version (3.1.5 cumulative,
+  3.2.x per-turn); flag unverified versions in `/vibe`, tool results, and the
+  disclosure ledger.
 - Disclose lossy ACP behavior (image placeholders, omitted thinking, dropped
   prompt sections, ignored controls, snapped levels, truncated results) as a
   session ledger entry plus one notice per session; `PI_VIBE_ACP_STRICT=1`
