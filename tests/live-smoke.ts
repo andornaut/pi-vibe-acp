@@ -21,7 +21,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readVibeDoctor, runVibeTask } from "../extensions/lib/vibe.js";
+import { flushVibeTeardowns, readVibeDoctor, runVibeTask } from "../extensions/lib/vibe.js";
 
 const cwd = process.cwd();
 /** Abort this long into turn 3 if no assistant text has arrived yet. */
@@ -130,6 +130,9 @@ try {
 
 // --- 4. turn 3/3: cancel mid-turn, then leave nothing running -------------
 console.log("== turn 3/3: mid-turn cancel ==");
+// Let the earlier one-shot agents finish their deferred session close so the
+// baseline contains no still-closing child.
+await flushVibeTeardowns();
 const childrenBefore = childPids();
 const controller = new AbortController();
 let abortedOnText = false;
@@ -181,6 +184,9 @@ if (ackMs > ABORT_GRACE_MS) {
 }
 if (!abortedOnText) fail("cancel probe: no assistant text arrived before the fallback abort");
 
+// runVibeTask delivers the cancellation before its deferred closeSession +
+// dispose finish; wait for that teardown rather than racing a short sleep.
+await flushVibeTeardowns();
 const childrenAfter = await childrenAfterExit();
 if (!childrenBefore || !childrenAfter) {
   console.log("orphan check skipped: pgrep unavailable");
