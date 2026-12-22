@@ -105,6 +105,14 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   own tool calls; `ask` restores a dialog per action pattern, and `deny` refuses
   them. Set it with `/vibe mode`, `/vibe permission`, or the env vars
   `PI_VIBE_ACP_MODE` / `PI_VIBE_ACP_PERMISSION`.
+- **Account scope attestation**: before a turn and before reusing or restoring
+  a session, the provider reads the signed-in Vibe account (`_auth/status`,
+  `_identity/read`, `_account/read`). A signed-out session is refused with a
+  message pointing at `/vibe login`. If the account, workspace, organization,
+  or endpoint changed outside Pi, the warm worker is dropped and the turn is
+  refused once, so a worker never keeps talking under an old scope; retrying
+  starts a fresh session, and a persisted `session/load` from the old scope is
+  refused too.
 - **Pi tools over the loopback MCP bridge (on by default)**: Pi's active tools
   are exposed to Vibe as MCP tools on a token-authenticated `127.0.0.1` server
   passed in ACP `session/new`. Vibe 3.2.1 shows them as `mcp_pi.<tool>` (for
@@ -141,7 +149,9 @@ nothing has arrived for a while (`vibe · silent 40s`). With the bridge off,
 what you see in Pi is Vibe's text and a status line only.
 
 Commands:
-- `/vibe` — print agent identity, protocol version, provider settings, warm session status, why the last turn reused or rebuilt it, and session options (no prompt, no token spend).
+- `/vibe` — print account, plan and budget, agent identity, protocol version, provider settings, warm session status, why the last turn reused or rebuilt it, and session options (no prompt, no token spend). Same as `/vibe status`.
+- `/vibe status [refresh]` — print the signed-in account, workspace and organization, plan, monthly budget (used %, reset date, pay-as-you-go, paused), API key preview, and config warnings. `refresh` also clears the model-discovery cache and refreshes the live model catalog. Reuses an idle warm worker instead of spawning a second agent.
+- `/vibe login` — run Vibe's delegated browser sign-in (`browser-auth-delegated`, falling back to `browser-auth`), print and open the sign-in URL, then drop warm workers, refresh models, and report the signed-in account.
 - `/vibe mode [ask|accept-edits|smart-approve|auto-approve|default]` — set or pick Vibe's approval policy for provider turns.
 - `/vibe permission [deny|ask|approve|default]` — set or pick how provider turns answer Vibe's permission requests.
 - `/vibe bridge [on|off]` — expose Pi's active tools to Vibe over the loopback MCP bridge (default on); toggling rebuilds the warm session on the next turn.
@@ -293,7 +303,8 @@ ACP client name or version the editor declares. Headless `vibe -p` counts the
 same way. Only a tool that calls the models with your Vibe key directly moves
 to the API allowance.
 
-The classification still happens server-side, so [docs/metering.md](docs/metering.md)
+`/vibe status` shows the current plan, monthly budget used %, reset date, and
+whether pay-as-you-go is on. The classification still happens server-side, so [docs/metering.md](docs/metering.md)
 keeps a cheap monthly cross-check: one sized turn after the reset, compared
 against both balances. This extension's `details.usage` supplies the token
 counts that check needs.

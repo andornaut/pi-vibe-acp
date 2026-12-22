@@ -12,6 +12,12 @@ import {
   type VibeProviderRuntimeSettings,
 } from "./lib/provider.js";
 import {
+  describeScope,
+  formatAccountStatusLines,
+  openUrlInBrowser,
+  runVibeLogin,
+} from "./lib/account.js";
+import {
   describeSessionDecision,
   parsePersistedVibeSession,
   VibeSessionPool,
@@ -143,7 +149,7 @@ export default function (pi: ExtensionAPI) {
    * moves that cost out of the first prompt. Failures are silent: a warm agent
    * is an optimization.
    */
-  const { provider, prewarm: prewarmModel } = createVibeRuntime(providerDeps);
+  const { provider, prewarm: prewarmModel, refreshModels } = createVibeRuntime(providerDeps);
   const prewarm = (model: Parameters<typeof prewarmModel>[0] | undefined): void => {
     if (!model) return;
     // Escape hatch for measuring and for agents that dislike a warm process.
@@ -432,7 +438,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("vibe", {
-    description: "Inspect Vibe ACP status, or configure provider mode, permission, bridge, bridge-only, or session reset",
+    description: "Inspect Vibe ACP status/budget, sign in (/vibe login), refresh models (/vibe status refresh), or configure provider mode, permission, bridge, bridge-only, or session reset",
     handler: async (args, ctx) => {
       activeCwd = ctx.cwd;
       activeSessionId = ctx.sessionManager?.getSessionId?.();
@@ -442,6 +448,53 @@ export default function (pi: ExtensionAPI) {
       const parts = args.trim().split(/\s+/).filter(Boolean);
       const subcommand = parts[0]?.toLowerCase();
       const value = parts[1];
+
+      if (subcommand === "login") {
+        try {
+          ctx.ui.setStatus("vibe", "vibe · signing in…");
+          const result = await runVibeLogin({
+            cwd: ctx.cwd,
+            command: process.env.VIBE_ACP_BIN,
+            clientName: process.env.PI_VIBE_ACP_CLIENT_NAME ?? "pi",
+            onSignInUrl: ({ signInUrl }) => {
+              const opened = openUrlInBrowser(signInUrl);
+              ctx.ui.notify(
+                opened
+                  ? `Opening Mistral Vibe sign-in in your browser:\n${signInUrl}`
+                  : `Open this URL to sign in to Mistral Vibe:\n${signInUrl}`,
+                "info",
+              );
+            },
+          });
+          // Drop all warm workers so none keep pre-login credentials or scope.
+          await pool.reset();
+          if (typeof pi.appendEntry === "function") {
+            pi.appendEntry(VIBE_SESSION_ENTRY, { version: 1, cleared: true } satisfies PersistedVibeSessionRecord);
+          }
+          let refreshedNote = "";
+          try {
+            const models = await refreshModels();
+            refreshedNote = ` · refreshed ${models.length} model${models.length === 1 ? "" : "s"}`;
+          } catch {
+            // Model refresh failure should not hide a completed sign-in.
+          }
+          const accountSummary = result.attestation?.scope
+            ? describeScope(result.attestation.scope)
+            : "signed in";
+          const accountLines = formatAccountStatusLines(result.attestation);
+          const lines = [
+            `vibe login: ${accountSummary}${refreshedNote}`,
+            ...accountLines.filter((line) => !line.startsWith("account:")),
+          ];
+          ctx.ui.notify(lines.join("\n"), "info");
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          ctx.ui.notify(`vibe login: ${message}`, "error");
+        } finally {
+          ctx.ui.setStatus("vibe", undefined);
+        }
+        return;
+      }
 
       if (subcommand === "reset") {
         await pool.reset(ctx.cwd, activeSessionId);
@@ -574,17 +627,42 @@ export default function (pi: ExtensionAPI) {
         return;
       }
 
+      const wantsRefresh =
+        (subcommand === "status" && value?.toLowerCase() === "refresh") ||
+        subcommand === "refresh";
+
+      if (subcommand && subcommand !== "status" && subcommand !== "refresh") {
+        ctx.ui.notify(
+          `vibe: unknown subcommand "${subcommand}" (expected: status [refresh], login, reset, mode, permission, bridge, or bridge-only)`,
+          "error",
+        );
+        return;
+      }
+
       try {
+        let refreshedModelsCount: number | undefined;
+        if (wantsRefresh) {
+          const models = await refreshModels();
+          refreshedModelsCount = models.length;
+        }
         // A warm worker already holds the identity and options; spawning a
         // second vibe-acp just to print them costs seconds and 160-280 MB.
-        const doctor = pool.getDoctor(ctx.cwd, activeSessionId) ?? await readVibeDoctor({
-          cwd: ctx.cwd,
-          command: process.env.VIBE_ACP_BIN,
-          clientName: process.env.PI_VIBE_ACP_CLIENT_NAME ?? "pi",
-        });
+        let doctor = pool.getDoctor(ctx.cwd, activeSessionId);
+        let attestation = doctor?.attestation;
+        if (doctor) {
+          attestation = (await pool.refreshAttestation(ctx.cwd, activeSessionId)) ?? attestation;
+        } else {
+          doctor = await readVibeDoctor({
+            cwd: ctx.cwd,
+            command: process.env.VIBE_ACP_BIN,
+            clientName: process.env.PI_VIBE_ACP_CLIENT_NAME ?? "pi",
+          });
+          attestation = doctor.attestation;
+        }
         const warm = pool.getStatus(ctx.cwd, activeSessionId);
         const decision = pool.getLastDecision(ctx.cwd, activeSessionId);
         const lines = [
+          ...formatAccountStatusLines(attestation),
           `agent: ${doctor.agent?.name ?? "unknown"} ${doctor.agent?.version ?? ""}`.trim(),
           `protocol: v${doctor.protocolVersion}`,
           `auth: ${doctor.authMethods.length ? doctor.authMethods.join(", ") : "none advertised"}`,
@@ -598,6 +676,9 @@ export default function (pi: ExtensionAPI) {
         // Why the last turn paid for a handshake or skipped one. The status bar
         // that showed this is overwritten by the next update.
         if (decision) lines.push(`last turn: ${describeSessionDecision(decision)}`);
+        if (refreshedModelsCount !== undefined) {
+          lines.push(`models refreshed: ${refreshedModelsCount}`);
+        }
         for (const option of doctor.configOptions) {
           const values = option.options?.map((choice) => choice.value) ?? [];
           lines.push(

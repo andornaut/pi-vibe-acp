@@ -5,8 +5,12 @@ import {
   AGENT_METHODS,
   CLIENT_METHODS,
   PROTOCOL_VERSION,
+  type AcpAccount,
+  type AcpAuthenticateResult,
+  type AcpAuthStatus,
   type AcpClientCapabilities,
   type AcpConfigOption,
+  type AcpIdentity,
   type AcpImplementation,
   type AcpInitializeResult,
   type AcpMcpServer,
@@ -278,7 +282,86 @@ export class AcpClient {
     const described: Record<string, unknown> = {};
     if (Object.keys(fs).length > 0) described.fs = fs;
     if (capabilities.terminal) described.terminal = true;
+    if (capabilities._meta && Object.keys(capabilities._meta).length > 0) {
+      described._meta = { ...capabilities._meta };
+    }
     return described;
+  }
+
+  async authenticate(
+    methodId: string,
+    meta?: Record<string, unknown>,
+    options: { signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<AcpAuthenticateResult> {
+    const params: Record<string, unknown> = { methodId };
+    if (meta && Object.keys(meta).length > 0) params._meta = meta;
+    const result = await this.request<AcpAuthenticateResult | null | undefined>(
+      AGENT_METHODS.authenticate,
+      params,
+      options,
+    );
+    return result ?? {};
+  }
+
+  /** Read Vibe's auth status via `_auth/status`, or `undefined` when unsupported. */
+  async readAuthStatus(
+    options: { signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<AcpAuthStatus | undefined> {
+    try {
+      const raw = await this.request<Record<string, unknown> | null | undefined>(
+        AGENT_METHODS.authStatus,
+        {},
+        options,
+      );
+      if (!raw || typeof raw !== "object" || typeof raw.authenticated !== "boolean") return undefined;
+      return {
+        authenticated: raw.authenticated,
+        authState: typeof raw.authState === "string" ? raw.authState : undefined,
+        signOutAvailable: typeof raw.signOutAvailable === "boolean" ? raw.signOutAvailable : undefined,
+        customDomain: typeof raw.customDomain === "string" ? raw.customDomain : null,
+        customDomainLocked: typeof raw.customDomainLocked === "boolean" ? raw.customDomainLocked : undefined,
+        configError: typeof raw.configError === "string" ? raw.configError : null,
+      };
+    } catch (error) {
+      if (isMethodNotFound(error)) return undefined;
+      throw error;
+    }
+  }
+
+  /** Read Vibe's signed-in user/workspace identity via `_identity/read`, or `undefined` when unsupported. */
+  async readIdentity(
+    sessionId: string,
+    options: { signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<AcpIdentity | undefined> {
+    try {
+      const raw = await this.request<Record<string, unknown> | null | undefined>(
+        AGENT_METHODS.identityRead,
+        { sessionId },
+        options,
+      );
+      return parseIdentity(raw);
+    } catch (error) {
+      if (isMethodNotFound(error)) return undefined;
+      throw error;
+    }
+  }
+
+  /** Read Vibe's account plan, key preview, and monthly budget via `_account/read`, or `undefined` when unsupported. */
+  async readAccount(
+    sessionId: string,
+    options: { signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<AcpAccount | undefined> {
+    try {
+      const raw = await this.request<Record<string, unknown> | null | undefined>(
+        AGENT_METHODS.accountRead,
+        { sessionId },
+        options,
+      );
+      return parseAccount(raw);
+    } catch (error) {
+      if (isMethodNotFound(error)) return undefined;
+      throw error;
+    }
   }
 
   async newSession(
@@ -768,4 +851,71 @@ function isClientToolMethod(method: string): boolean {
 function keepTail(text: string, limit: number): string {
   if (text.length <= limit) return text;
   return text.slice(text.length - limit);
+}
+
+function isMethodNotFound(error: unknown): boolean {
+  return error instanceof AcpError && error.code === -32601;
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function parseEntity(raw: unknown): { id: string; name: string } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const id = asString(obj.id);
+  const name = asString(obj.name);
+  if (!id || !name) return null;
+  return { id, name };
+}
+
+function parseIdentity(raw: unknown): AcpIdentity | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  const id = asString(obj.id);
+  if (!id) return undefined;
+  return {
+    id,
+    email: asString(obj.email) ?? null,
+    firstName: asString(obj.first_name ?? obj.firstName) ?? null,
+    lastName: asString(obj.last_name ?? obj.lastName) ?? null,
+    workspace: parseEntity(obj.workspace),
+    organization: parseEntity(obj.organization),
+  };
+}
+
+function parseAccount(raw: unknown): AcpAccount | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  const status = asString(obj.status);
+  if (!status) return undefined;
+
+  const rawPlan = obj.plan && typeof obj.plan === "object" ? (obj.plan as Record<string, unknown>) : undefined;
+  const planKind = rawPlan ? asString(rawPlan.kind) : undefined;
+  const planName = rawPlan ? asString(rawPlan.name) : undefined;
+  const plan = planKind && planName
+    ? { kind: planKind, name: planName, title: asString(rawPlan?.title) ?? null }
+    : null;
+
+  const rawKey = (obj.api_key ?? obj.apiKey) && typeof (obj.api_key ?? obj.apiKey) === "object"
+    ? ((obj.api_key ?? obj.apiKey) as Record<string, unknown>)
+    : undefined;
+  const keyPreview = rawKey ? asString(rawKey.preview) : undefined;
+  const keyScope = rawKey ? asString(rawKey.scope) : undefined;
+  const apiKey = keyPreview && keyScope
+    ? { preview: keyPreview, scope: keyScope, accessScope: asString(rawKey?.access_scope ?? rawKey?.accessScope) ?? null }
+    : null;
+
+  const rawBudget = obj.budget && typeof obj.budget === "object" ? (obj.budget as Record<string, unknown>) : undefined;
+  const usagePct = rawBudget ? (rawBudget.usage_percentage ?? rawBudget.usagePercentage) : undefined;
+  const budget = typeof usagePct === "number" && Number.isFinite(usagePct)
+    ? {
+        usagePercentage: usagePct,
+        resetAt: asString(rawBudget?.reset_at ?? rawBudget?.resetAt) ?? null,
+        paygEnabled: Boolean(rawBudget?.payg_enabled ?? rawBudget?.paygEnabled),
+      }
+    : null;
+
+  return { status, plan, apiKey, budget };
 }

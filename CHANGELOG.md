@@ -13,6 +13,10 @@
   context overflow.
 - Prefix single `/` or `$` user prompts with `User:` so Vibe's command and
   `/loop` / `/skill` parsers do not intercept them.
+- Attest the signed-in account and workspace before turns and reuse: signed-out
+  turns are refused, and a scope change drops the warm worker and refuses a
+  stale `session/load`. `/vibe status` shows plan, budget, reset, and PAYG;
+  `/vibe login` runs delegated browser sign-in.
 ## [0.8.0] - 2026-12-21
 
 - Expose Pi's active tools to Vibe over a loopback MCP bridge passed in ACP

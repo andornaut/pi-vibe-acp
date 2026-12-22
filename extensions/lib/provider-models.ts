@@ -106,6 +106,11 @@ interface DiscoveryCacheEntry {
 
 let discoveryCache: DiscoveryCacheEntry | undefined;
 
+/** Clear the short-lived in-process model discovery cache (e.g. after login or scope change). */
+export function clearVibeModelsCache(): void {
+  discoveryCache = undefined;
+}
+
 function discoveryCacheKey(options: DiscoverVibeModelsOptions): string {
   const env = options.env ?? process.env;
   return JSON.stringify([

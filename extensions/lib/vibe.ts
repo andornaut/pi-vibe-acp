@@ -1,4 +1,5 @@
 import { statSync } from "node:fs";
+import { readSessionAttestation, type VibeAttestation } from "./account.js";
 import {
   AcpAbortError,
   AcpClient,
@@ -113,6 +114,7 @@ export interface VibeDoctorResult {
   protocolVersion: number;
   authMethods: string[];
   configOptions: AcpConfigOption[];
+  attestation?: VibeAttestation;
 }
 
 /**
@@ -391,6 +393,7 @@ export async function readVibeDoctor(
     authMethodCount = init.authMethods?.length ?? 0;
     const session = await client.newSession(options.cwd);
     sessionId = session.sessionId;
+    const attestation = await readSessionAttestation(client, sessionId);
     return {
       agent: {
         name: init.agentInfo?.name,
@@ -400,6 +403,7 @@ export async function readVibeDoctor(
       protocolVersion: init.protocolVersion,
       authMethods: (init.authMethods ?? []).map((method) => method.id),
       configOptions: session.configOptions ?? [],
+      attestation,
     };
   } catch (error) {
     // Same translation as a run: a missing binary needs the install hint here too.

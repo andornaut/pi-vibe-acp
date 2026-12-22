@@ -49,6 +49,15 @@ import {
 } from "./vibe.js";
 import { formatDuration } from "./render.js";
 import { debugLog } from "./debug.js";
+import {
+  describeScope,
+  isSignedOut,
+  readSessionAttestation,
+  scopesConflict,
+  signedOutMessage,
+  type VibeAttestation,
+} from "./account.js";
+import { clearVibeModelsCache } from "./provider-models.js";
 import { claimSessionLock, isLockOwnerAlive, releaseSessionLock } from "./session-lock.js";
 
 export interface ConversationSyncState {
@@ -66,6 +75,8 @@ export interface PersistedVibeSession {
   sync: ConversationSyncState;
   bridgeKey: string;
   launchKey: string;
+  /** Attested account/workspace scope fingerprint at the time this sync point was saved. */
+  scopeKey?: string;
 }
 
 export type PersistedVibeSessionRecord =
@@ -110,6 +121,10 @@ export function parsePersistedVibeSession(data: unknown): PersistedVibeSession |
   ) {
     return undefined;
   }
+  const scopeKey =
+    typeof value.scopeKey === "string" && value.scopeKey.length > 0 && value.scopeKey.length <= 1024
+      ? value.scopeKey
+      : undefined;
   return {
     version: 1,
     sessionId,
@@ -122,6 +137,7 @@ export function parsePersistedVibeSession(data: unknown): PersistedVibeSession |
     },
     bridgeKey,
     launchKey,
+    ...(scopeKey ? { scopeKey } : {}),
   };
 }
 
@@ -284,6 +300,8 @@ interface WarmSession {
   configOptions: AcpConfigOption[];
   /** Identity and options captured at initialize/session-new for `/vibe`. */
   doctor: VibeDoctorResult;
+  /** Last attested account/workspace/budget state for this worker. */
+  attestation?: VibeAttestation;
   modes: AcpSessionMode[];
   /** Model, mode, and thinking levels currently applied on this session. */
   applied: { mode?: string; model?: string; thinking?: string };
@@ -342,7 +360,11 @@ interface ResumableSession {
   sync: ConversationSyncState;
   bridgeKey: string;
   launchKey: string;
+  scopeKey?: string;
 }
+
+/** Raised when attestation fails (signed out or account/workspace changed). */
+class VibeAttestationError extends VibeAcpError {}
 
 type SettledPrompt =
   | { ok: true; result: AcpPromptResult }
@@ -472,7 +494,8 @@ export class VibeSessionPool {
 
   /** Agent identity and options from the warm session, so `/vibe` need not spawn one. */
   getDoctor(cwd: string, sessionId?: string): VibeDoctorResult | undefined {
-    const doctor = this.sessions.get(sessionKey(cwd, sessionId))?.doctor;
+    const session = this.sessions.get(sessionKey(cwd, sessionId));
+    const doctor = session?.doctor;
     if (!doctor) return undefined;
     return {
       agent: doctor.agent ? { ...doctor.agent } : undefined,
@@ -482,7 +505,22 @@ export class VibeSessionPool {
         ...option,
         ...(option.options ? { options: option.options.map((choice) => ({ ...choice })) } : {}),
       })),
+      attestation: session.attestation,
     };
+  }
+
+  /** Refresh account/workspace/budget attestation on an idle warm worker without spawning a new process. */
+  async refreshAttestation(
+    cwd: string,
+    sessionId?: string,
+    signal?: AbortSignal,
+  ): Promise<VibeAttestation | undefined> {
+    const session = this.sessions.get(sessionKey(cwd, sessionId));
+    if (!session) return undefined;
+    if (session.pending || session.active) return session.attestation;
+    const fresh = await readSessionAttestation(session.client, session.sessionId, { signal });
+    session.attestation = fresh;
+    return fresh;
   }
 
   /**
@@ -534,6 +572,7 @@ export class VibeSessionPool {
       sync: { ...persisted.sync },
       bridgeKey: persisted.bridgeKey,
       launchKey: persisted.launchKey,
+      ...(persisted.scopeKey ? { scopeKey: persisted.scopeKey } : {}),
     });
   }
 
@@ -642,6 +681,7 @@ export class VibeSessionPool {
       sync: { ...session.sync },
       bridgeKey: session.bridgeKey,
       launchKey: session.launchKey,
+      ...(session.attestation?.scopeKey ? { scopeKey: session.attestation.scopeKey } : {}),
     };
   }
 
@@ -940,6 +980,7 @@ export class VibeSessionPool {
     let session: WarmSession | undefined;
     let promptText: string | undefined;
     let reusedSession = false;
+    let createdInTurn = false;
     let deliveries: Array<{ call: ParkedCall; result: ToolResultMessage }> = [];
     // Named once per turn and recorded in `finally`, so every exit path — reuse,
     // rebuild, park, cancel, timeout — explains itself the same way.
@@ -1013,6 +1054,10 @@ export class VibeSessionPool {
             this.armIdleReap(key, session);
           } catch (error) {
             if (error instanceof AcpAbortError) throw error;
+            if (error instanceof VibeAttestationError) {
+              this.resumable.delete(key);
+              throw error;
+            }
             debugLog("session.restore-failed", { cwd: options.cwd, sessionId: candidate.sessionId });
             this.resumable.delete(key);
             session = undefined;
@@ -1086,6 +1131,7 @@ export class VibeSessionPool {
         }
         try {
           session = await this.createSession(options, bridgeKey);
+          createdInTurn = true;
         } catch (error) {
           if (!options.signal?.aborted) {
             this.recordDecision(key, options.cwd, {
@@ -1108,6 +1154,30 @@ export class VibeSessionPool {
       promptText = restoredSync.systemPromptFingerprint !== systemPromptFingerprint
         ? renderInstructionsUpdatePrompt(systemPrompt, deltaMessages)
         : renderDeltaPrompt(deltaMessages);
+    }
+
+    // Verify signed-in account/workspace before reusing or adopting a warm
+    // worker. Mid-turn tool deliveries resume an already-running prompt and
+    // newly created sessions were just attested in `createSession`.
+    if (deliveries.length === 0 && !createdInTurn && !restoredSync) {
+      const fresh = await readSessionAttestation(session.client, session.sessionId, {
+        signal: options.signal,
+      });
+      if (isSignedOut(fresh)) {
+        await this.dropSession(key, session);
+        clearVibeModelsCache();
+        throw new VibeAttestationError(signedOutMessage(fresh));
+      }
+      if (scopesConflict(session.attestation?.scopeKey, fresh.scopeKey)) {
+        const previous = describeScope(session.attestation?.scope);
+        const current = describeScope(fresh.scope);
+        await this.dropSession(key, session);
+        clearVibeModelsCache();
+        throw new VibeAttestationError(
+          `Mistral Vibe account changed (${previous} -> ${current}). The warm session was reset; retry to start a fresh session under the new account, or run /vibe status refresh.`,
+        );
+      }
+      session.attestation = fresh;
     }
 
     const previousUsage = session.cumulativeUsage;
@@ -1353,6 +1423,7 @@ export class VibeSessionPool {
                 sync: { ...session.sync },
                 bridgeKey: session.bridgeKey,
                 launchKey: session.launchKey,
+                ...(session.attestation?.scopeKey ? { scopeKey: session.attestation.scopeKey } : {}),
               });
             } catch {
               // Persistence is an optimization; a session file must never break a turn.
@@ -1849,6 +1920,19 @@ export class VibeSessionPool {
         if (typeof current === "string") applied[id] = current;
       }
 
+      const attestation = await readSessionAttestation(client, sessionId, {
+        signal: options.signal,
+      });
+      if (isSignedOut(attestation)) {
+        clearVibeModelsCache();
+        throw new VibeAttestationError(signedOutMessage(attestation));
+      }
+      if (resume?.scopeKey && scopesConflict(resume.scopeKey, attestation.scopeKey)) {
+        clearVibeModelsCache();
+        throw new VibeAttestationError(
+          `Mistral Vibe account changed since this session was saved (now ${describeScope(attestation.scope)}). Retry to start a fresh session under the current account, or run /vibe status refresh.`,
+        );
+      }
       sessionRef = {
         client,
         stagedHome,
@@ -1867,7 +1951,9 @@ export class VibeSessionPool {
           protocolVersion: init.protocolVersion,
           authMethods: (init.authMethods ?? []).map((method) => method.id),
           configOptions,
+          attestation,
         },
+        attestation,
         modes: loaded.modes?.availableModes ?? [],
         applied,
         ...(resume ? { sync: { ...resume.sync }, cumulativeUsage: loadingUsage } : {}),
@@ -1887,7 +1973,7 @@ export class VibeSessionPool {
       if (mcpBridge) await mcpBridge.close().catch(() => undefined);
       await client.dispose().catch(() => undefined);
       stagedHome.dispose();
-      if (error instanceof AcpAbortError) throw error;
+      if (error instanceof AcpAbortError || error instanceof VibeAttestationError) throw error;
       throw explainTurnError(error, authMethodCount);
     }
   }
