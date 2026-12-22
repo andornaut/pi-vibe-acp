@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.9.0] - 2026-12-22
 
 - Bridge-only uses an `enabled_tools = ["pi_*", "mcp_pi.*"]` allowlist in
   `pi-bridge.toml`, so future Vibe tools stay disabled.
