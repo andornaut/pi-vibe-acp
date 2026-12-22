@@ -2,10 +2,10 @@
 
 ## [Unreleased]
 
-- Disclose lossy ACP behavior (image placeholders, omitted thinking blocks,
-  dropped prompt sections, ignored Pi controls, snapped thinking levels,
-  truncated bridged results) as a session ledger entry plus a once-per-session
-  notice; `PI_VIBE_ACP_STRICT=1` refuses instead.
+- Disclose lossy ACP behavior (image placeholders, omitted thinking, dropped
+  prompt sections, ignored controls, snapped levels, truncated results) as a
+  session ledger entry plus one notice per session; `PI_VIBE_ACP_STRICT=1`
+  refuses instead.
 
 ## [0.8.0] - 2026-12-21
 
