@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -72,6 +73,45 @@ test("stageVibeHome copies mutable/O_NOFOLLOW files, symlinks .env and session l
       readFileSync(join(source, "logs", "session", "sess-1", "meta.json"), "utf8"),
       '{"id":"sess-1"}\n',
     );
+  } finally {
+    rmSync(source, { recursive: true, force: true });
+  }
+});
+
+test("stageVibeHome writes back rotated token files on dispose without clobbering newer source changes", () => {
+  const source = mkdtempSync(join(tmpdir(), "pi-vibe-token-writeback-"));
+  try {
+    const originalOidc = '{"access_token":"old","refresh_token":"r1"}\n';
+    const originalMcp = '{"mcp":{"access_token":"old"}}\n';
+    writeFileSync(join(source, "config.toml"), 'active_model = "devstral-small"\n');
+    writeFileSync(join(source, "oidc_tokens.json"), originalOidc);
+    writeFileSync(join(source, "mcp_oauth_tokens.json"), originalMcp);
+
+    const staged = stageVibeHome({ sourceHome: source, shareSessions: false });
+    // Vibe refreshes OIDC tokens and rotates MCP tokens in its staged store.
+    writeFileSync(join(staged.path, "oidc_tokens.json"), '{"access_token":"new","refresh_token":"r2"}\n');
+    writeFileSync(join(staged.path, "mcp_oauth_tokens.json"), '{"mcp":{"access_token":"staged"}}\n');
+    // Meanwhile the source MCP token file changed elsewhere (login or another process).
+    writeFileSync(join(source, "mcp_oauth_tokens.json"), '{"mcp":{"access_token":"external"}}\n');
+    // Model changes in the staged config must never be written back.
+    writeFileSync(join(staged.path, "config.toml"), 'active_model = "other-model"\n');
+
+    staged.dispose();
+
+    assert.equal(
+      readFileSync(join(source, "oidc_tokens.json"), "utf8"),
+      '{"access_token":"new","refresh_token":"r2"}\n',
+    );
+    assert.equal(
+      readFileSync(join(source, "mcp_oauth_tokens.json"), "utf8"),
+      '{"mcp":{"access_token":"external"}}\n',
+      "a newer source token file was clobbered",
+    );
+    assert.equal(readFileSync(join(source, "config.toml"), "utf8"), 'active_model = "devstral-small"\n');
+    assert.equal(existsSync(staged.path), false);
+    if (process.platform !== "win32") {
+      assert.equal(statSync(join(source, "oidc_tokens.json")).mode & 0o777, 0o600);
+    }
   } finally {
     rmSync(source, { recursive: true, force: true });
   }
