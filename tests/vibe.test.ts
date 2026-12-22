@@ -573,28 +573,25 @@ test("keeps reporting progress while the agent is silent", async () => {
   const agent = fakeAgent("hang");
   const snapshots: VibeProgress[] = [];
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), 1_500);
 
-  try {
-    await runVibeTask({
-      cwd: agent.dir,
-      prompt: "never answered",
-      ...spawnSpec(agent),
-      permission: "approve",
-      // Bounded so this cannot stall for the real turn deadline if the
-      // heartbeat regresses.
-      timeoutMs: 3_000,
-      abortGraceMs: 50,
-      signal: abort.signal,
-      onProgress: (snapshot) => {
-        snapshots.push(snapshot);
-        // The heartbeat is what proves the run is alive rather than stuck.
-        if (snapshot.silentMs !== undefined && snapshot.silentMs >= 1_000) abort.abort();
-      },
-    });
-  } finally {
-    clearTimeout(timer);
-  }
+  await runVibeTask({
+    cwd: agent.dir,
+    prompt: "never answered",
+    ...spawnSpec(agent),
+    permission: "approve",
+    // Bounded so this cannot stall for the real turn deadline if the
+    // heartbeat regresses.
+    timeoutMs: 3_000,
+    abortGraceMs: 50,
+    signal: abort.signal,
+    onProgress: (snapshot) => {
+      snapshots.push(snapshot);
+      // The heartbeat is what proves the run is alive rather than stuck.
+      // Abort only once one has actually been observed; a fixed wall-clock
+      // timer can race a delayed heartbeat under host load.
+      if (snapshot.silentMs !== undefined && snapshot.silentMs >= 1_000) abort.abort();
+    },
+  });
 
   const silent = snapshots.filter((snapshot) => (snapshot.silentMs ?? 0) >= 1_000);
   assert.ok(silent.length >= 1, "a heartbeat reported the silence");

@@ -251,6 +251,9 @@ test("a request after dispose fails instead of writing to a dead pipe", async ()
 
 test("session/prompt resets its inactivity deadline on session/update notifications", async (t) => {
   const agent = fakeAgent("keepalive-updates");
+  // 8 updates spaced 200ms apart (1.6s) exceed the 1s inactivity timeout;
+  // the wide cadence and margin keep scheduler jitter under load from flaking.
+  agent.args.push("--keepalive-interval", "200", "--keepalive-count", "8");
   t.after(agent.cleanup);
   let updates = 0;
   const client = connect(agent, {
@@ -260,11 +263,9 @@ test("session/prompt resets its inactivity deadline on session/update notificati
   });
   try {
     const session = await client.newSession(agent.dir);
-    // 6 updates spaced 80ms apart (~480ms) exceeds the 400ms inactivity timeout;
-    // the 5x margin keeps scheduler jitter under load from failing the reset check.
-    const prompt = await client.prompt(session.sessionId, "keep going", { timeoutMs: 400 });
+    const prompt = await client.prompt(session.sessionId, "keep going", { timeoutMs: 1_000 });
     assert.equal(prompt.stopReason, "end_turn");
-    assert.ok(updates >= 6, `expected at least 6 updates, got ${updates}`);
+    assert.ok(updates >= 8, `expected at least 8 updates, got ${updates}`);
   } finally {
     await client.dispose();
   }
@@ -272,16 +273,20 @@ test("session/prompt resets its inactivity deadline on session/update notificati
 
 test("session/prompt resets its inactivity deadline on incoming agent requests", async (t) => {
   const agent = fakeAgent("keepalive-permission");
+  agent.args.push("--permission-delay", "1200");
   t.after(agent.cleanup);
   const client = connect(agent, {
     onPermissionRequest: async () => {
-      await delay(120);
+      await delay(1000);
       return { outcome: "selected", optionId: "allow_once" };
     },
   });
   try {
     const session = await client.newSession(agent.dir);
-    const prompt = await client.prompt(session.sessionId, "need permission", { timeoutMs: 200 });
+    // The request arrives at ~1.2s (before the 2s deadline) and the handler
+    // finishes at ~2.2s (past it): only a reset on the incoming request lets
+    // this complete. Wide margins keep scheduler jitter from flaking it.
+    const prompt = await client.prompt(session.sessionId, "need permission", { timeoutMs: 2_000 });
     assert.equal(prompt.stopReason, "end_turn");
   } finally {
     await client.dispose();
@@ -375,23 +380,25 @@ test("a configured wall-clock ceiling stops a chatty prompt below the default", 
 });
 
 test("session/prompt still enforces its hard max ceiling even while activity keeps arriving", async (t) => {
-  const agent = fakeAgent("keepalive-updates");
+  const agent = fakeAgent("keepalive-forever");
+  agent.args.push("--keepalive-interval", "100");
   t.after(agent.cleanup);
   const client = connect(agent);
   try {
     const session = await client.newSession(agent.dir);
-    // Updates arrive every 80ms (keeping the 200ms inactivity timer alive),
-    // but the 250ms hard ceiling must still terminate the prompt.
+    // Updates arrive every 100ms (keeping the 2s inactivity timer alive),
+    // but the 3s hard ceiling must still terminate the prompt. The wide gap
+    // keeps a host-load stall from turning this into the inactivity timeout.
     await assert.rejects(
       client.prompt(session.sessionId, "chatty forever", {
-        timeoutMs: 200,
-        maxTimeoutMs: 250,
+        timeoutMs: 2_000,
+        maxTimeoutMs: 3_000,
       }),
       (error: unknown) => {
         assert.ok(error instanceof AcpTimeoutError);
-        assert.match(error.message, /session\/prompt reached its hard time limit of 250ms/);
+        assert.match(error.message, /session\/prompt reached its hard time limit of 3s/);
         const explained = explainTurnError(error, 0, { silentMs: 10, stage: "agent_message_chunk" });
-        assert.match(explained.message, /hard time limit of 250ms/);
+        assert.match(explained.message, /hard time limit of 3s/);
         assert.doesNotMatch(explained.message, /no update|Nothing is coming|timeoutSeconds/);
         return true;
       },
