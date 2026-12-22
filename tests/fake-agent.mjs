@@ -706,6 +706,30 @@ function handlePrompt(message) {
     status: "pending",
   });
 
+  if (behavior === "vibe-compaction") {
+    pendingPromptId = message.id;
+    pendingPromptSession = sessionId;
+    update(sessionId, {
+      sessionUpdate: "tool_call",
+      toolCallId: "compact-1",
+      title: "Compacting conversation history...",
+      kind: "think",
+      status: "in_progress",
+      _meta: { checkpoint_kind: "compaction" },
+    });
+    slowTimer = setTimeout(() => finishTurn(message.id, sessionId), 30_000);
+    return;
+  }
+
+  if (behavior === "compaction-failed") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      error: { code: -31006, message: "Compaction failed: context too large" },
+    });
+    return;
+  }
+
   if (behavior === "slow" || (behavior === "slow-first" && turnCount === 1)) {
     pendingPromptId = message.id;
     pendingPromptSession = sessionId;

@@ -8,6 +8,10 @@
   instead of mutating and restoring `~/.vibe/config.toml`. Model and thinking
   changes stay per worker, credential files are linked without copying bytes,
   isolation flags are pinned, and idle workers survive model switches.
+- Keep compaction Pi-first: stage Vibe's maximum `auto_compact_threshold`; if
+  Vibe compacts anyway (or fails with ACP `-31006`), cancel the turn and report
+  context overflow.
+
 ## [0.8.0] - 2026-12-21
 
 - Expose Pi's active tools to Vibe over a loopback MCP bridge passed in ACP

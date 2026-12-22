@@ -207,6 +207,7 @@ export interface AcpSessionUpdate {
   used?: number;
   size?: number;
   cost?: { amount: number; currency: string } | null;
+  _meta?: Record<string, unknown> | null;
   fieldMeta?: Record<string, unknown> | null;
 }
 
