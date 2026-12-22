@@ -1,4 +1,5 @@
 import { statSync } from "node:fs";
+import { readSessionAttestation, type VibeAttestation } from "./account.js";
 import {
   AcpAbortError,
   AcpClient,
@@ -7,6 +8,7 @@ import {
   resolvePromptMaxTimeoutMs,
 } from "./acp-client.js";
 import { piRetriesFailure } from "./retry.js";
+import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
 import {
   AGENT_METHODS,
   readUsageMeta,
@@ -112,6 +114,7 @@ export interface VibeDoctorResult {
   protocolVersion: number;
   authMethods: string[];
   configOptions: AcpConfigOption[];
+  attestation?: VibeAttestation;
 }
 
 /**
@@ -237,11 +240,18 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
   let adjusted: VibeAdjustment[] = [];
   let authMethodCount = 0;
   let closeSupported = false;
+  let stagedHome: StagedVibeHome | undefined;
 
   try {
     // Already cancelled: report it without starting an agent just to kill it.
     if (options.signal?.aborted) throw new AcpAbortError("initialize");
-    client = createClient(options, permission, hooks);
+    stagedHome = stageVibeHome({ env: options.env, shareSessions: true });
+    const stagedEnv = buildStagedVibeEnv({
+      baseEnv: options.env,
+      stagedHome: stagedHome.path,
+      mode: "delegation",
+    });
+    client = createClient({ ...options, env: stagedEnv }, permission, hooks);
     const init = await client.initialize(
       {
         name: clientName,
@@ -345,7 +355,8 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
     });
   } finally {
     // A stuck close must not delay delivery of the result, error, or cancellation.
-    if (client) scheduleTeardown(client, closeSupported ? sessionId : undefined);
+    if (client) scheduleTeardown(client, closeSupported ? sessionId : undefined, stagedHome);
+    else stagedHome?.dispose();
   }
 }
 
@@ -356,15 +367,22 @@ export async function readVibeDoctor(
   assertDirectory(options.cwd);
 
   let client: AcpClient | undefined;
+  let stagedHome: StagedVibeHome | undefined;
   let sessionId: string | undefined;
   let closeSupported = false;
   let authMethodCount = 0;
   try {
+    stagedHome = stageVibeHome({ env: options.env, shareSessions: false });
+    const stagedEnv = buildStagedVibeEnv({
+      baseEnv: options.env,
+      stagedHome: stagedHome.path,
+      mode: "probe",
+    });
     client = new AcpClient({
       command: options.command,
       args: options.args,
       cwd: options.cwd,
-      env: options.env,
+      env: stagedEnv,
     });
     const init = await client.initialize({
       name: options.clientName ?? "pi",
@@ -375,6 +393,7 @@ export async function readVibeDoctor(
     authMethodCount = init.authMethods?.length ?? 0;
     const session = await client.newSession(options.cwd);
     sessionId = session.sessionId;
+    const attestation = await readSessionAttestation(client, sessionId);
     return {
       agent: {
         name: init.agentInfo?.name,
@@ -384,6 +403,7 @@ export async function readVibeDoctor(
       protocolVersion: init.protocolVersion,
       authMethods: (init.authMethods ?? []).map((method) => method.id),
       configOptions: session.configOptions ?? [],
+      attestation,
     };
   } catch (error) {
     // Same translation as a run: a missing binary needs the install hint here too.
@@ -393,6 +413,7 @@ export async function readVibeDoctor(
       await client?.closeSession(sessionId).catch(() => undefined);
     }
     await client?.dispose();
+    stagedHome?.dispose();
   }
 }
 
@@ -830,12 +851,13 @@ export function explainTurnError(
 /** Tracks one-shot agents through session close and process disposal. */
 const pendingTeardowns = new Set<Promise<void>>();
 
-function scheduleTeardown(client: AcpClient, sessionId?: string): void {
+function scheduleTeardown(client: AcpClient, sessionId?: string, stagedHome?: StagedVibeHome): void {
   const task = (async () => {
     try {
       if (sessionId) await client.closeSession(sessionId);
     } finally {
       await client.dispose();
+      stagedHome?.dispose();
     }
   })()
     .catch(() => undefined)

@@ -501,9 +501,10 @@ test("applyBridgeOnlyEnv selects the bundled agent and preserves existing agent 
   assert.equal(paths.length, 2);
   assert.ok(existsSync(join(paths[1], "pi-bridge.toml")));
   const profile = readFileSync(join(paths[1], "pi-bridge.toml"), "utf8");
-  for (const tool of ["bash", "edit", "write_file", "read_file"]) {
-    assert.match(profile, new RegExp(`"${tool}"`));
-  }
+  assert.match(profile, /\benabled_tools\s*=/);
+  assert.doesNotMatch(profile, /\bdisabled_tools\s*=/);
+  assert.match(profile, /"pi_\*"/);
+  assert.match(profile, /"mcp_pi\.\*"/);
   // Applied twice, the path is not duplicated.
   const again = applyBridgeOnlyEnv({ ...env });
   assert.deepEqual(JSON.parse(again.VIBE_AGENT_PATHS!), paths);

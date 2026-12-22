@@ -9,10 +9,12 @@
  *      two turns, the second with a different `VIBE_ACP_BIN`;
  *   2. a failure that happens after `session/prompt` was dispatched is final —
  *      the turn ends, nothing stays warm, and no second prompt reaches an agent;
- *   3. an idle reap puts back the `~/.vibe/config.toml` a turn really wrote;
- *   4. switching away from a config-changing Vibe model restores config.toml
- *      and returning loads the persisted session with `session/load` and sends
- *      only the delta.
+ *   3. a turn that selects another model leaves the user's `~/.vibe/config.toml`
+ *      untouched (staged VIBE_HOME), and an idle reap closes the worker without
+ *      writing it either;
+ *   4. switching away from a Vibe model keeps the warm worker alive (no config
+ *      restore close), and after an idle reap returning loads the persisted
+ *      session with `session/load` and sends only the delta.
  *
  * The first two lean on a measurement rather than the extension's own account of
  * itself: every agent is spawned through a small Node stdio proxy that records
@@ -29,7 +31,7 @@
  *   PI_VIBE_LIVE_AGENT      real binary the proxy execs (default `vibe-acp`)
  *   PI_VIBE_LIVE_MODEL      base model for checks 1 and 2 (default: the model in
  *                           the config when the agent advertises it)
- *   PI_VIBE_LIVE_ALT_MODEL  model for check 3, which must differ from the config's
+ *   PI_VIBE_LIVE_ALT_MODEL  model for checks 3 and 4, which must differ from the config's
  *   PI_VIBE_LIVE_IDLE_MS    idle window for check 3 (default 4000)
  */
 import { createHash } from "node:crypto";
@@ -401,17 +403,17 @@ async function checkNoReplayAfterDispatch(model: VibeModel): Promise<void> {
 }
 
 /**
- * 3. An idle reap must put the config back that this turn changed.
+ * 3. A turn that selects another model must leave the user's config untouched.
  *
- * The turn deliberately selects a model other than the configured one, because a
- * turn that asks for the model already persisted writes nothing and would make
- * the comparison at the end true for the wrong reason.
+ * Each worker stages its own VIBE_HOME, so the turn's model write lands in the
+ * staged copy. The turn deliberately selects a model other than the configured
+ * one; if the user's `config.toml` changes, staging failed.
  */
-async function checkConfigRestoreOnReap(model: VibeModel): Promise<void> {
-  console.log("== check 3: an idle reap restores config.toml ==");
+async function checkStagedHomeLeavesConfigUntouched(model: VibeModel): Promise<void> {
+  console.log("== check 3: a model turn leaves the user's config.toml untouched ==");
   const original = activeModel();
   if (original === undefined) fail(3, `${CONFIG_PATH} has no active_model to compare against`);
-  if (model.id === original) fail(3, `model ${model.id} is already in the config, so no write would be exercised`);
+  if (model.id === original) fail(3, `model ${model.id} is already in the config, so the staged write would be vacuous`);
 
   const dir = await scratch("pi-vibe-live-reap-");
   const pool = new VibeSessionPool({ idleReapMs: IDLE_MS });
@@ -426,9 +428,9 @@ async function checkConfigRestoreOnReap(model: VibeModel): Promise<void> {
     );
     lastMessage(events, 3);
     const written = activeModel();
-    console.log(`  turn selected ${model.id}; config active_model is now ${written}`);
-    if (written !== model.id) {
-      fail(3, `the turn did not write active_model (${original} -> ${written}), so the restore check would be vacuous`);
+    console.log(`  turn selected ${model.id}; user config active_model is still ${written}`);
+    if (written !== original) {
+      fail(3, `the turn wrote the user's config.toml (${original} -> ${written}) instead of its staged home`);
     }
 
     await waitFor(3, () => pool.getStatus(dir) === undefined, `the ${IDLE_MS}ms idle reaper to close the worker`);
@@ -436,8 +438,9 @@ async function checkConfigRestoreOnReap(model: VibeModel): Promise<void> {
     console.log(`  reaped: ${decision?.reason}: ${decision?.detail}`);
     if (decision?.reason !== "idle-expiry") fail(3, `decision was ${decision?.reason}, expected idle-expiry`);
 
-    await waitFor(3, () => activeModel() === original, "config.toml to be restored");
-    console.log(`  config active_model restored to ${activeModel()}`);
+    if (activeModel() !== original) {
+      fail(3, `closing the worker changed the user's config.toml (${original} -> ${activeModel()})`);
+    }
     console.log("check 3 ok");
   } finally {
     await pool.reset();
@@ -445,21 +448,22 @@ async function checkConfigRestoreOnReap(model: VibeModel): Promise<void> {
 }
 
 /**
- * 4. A config-restoring model switch remembers its session, and returning
- *    restores it with `session/load` instead of replaying the transcript cold.
+ * 4. A model switch keeps the warm worker in its staged home, and returning
+ *    after an idle reap restores the session with `session/load` instead of
+ *    replaying the transcript cold.
  *
- * The return turn runs a third model, so the close really has to put the
- * persisted value back after a restored worker wrote another one.
+ * The return turn runs a third model, so the restore has to carry usage and
+ * history across the close without writing the user's config either way.
  */
 async function checkSessionLoadRestore(model: VibeModel, returnModel: VibeModel): Promise<void> {
-  console.log("== check 4: a config-restoring switch reloads with session/load ==");
+  console.log("== check 4: a model switch stays warm, then session/load restores after reap ==");
   const original = activeModel();
   if (original === undefined) fail(4, `${CONFIG_PATH} has no active_model to compare against`);
   if (model.id === original) fail(4, `model ${model.id} is already in the config, so the switch writes nothing`);
 
   const dir = await scratch("pi-vibe-live-load-");
   const proxy = makeProxy(dir, "load");
-  const pool = new VibeSessionPool({ idleReapMs: 0 });
+  const pool = new VibeSessionPool({ idleReapMs: IDLE_MS });
   const { provider, useEnv } = makeProvider(pool, dir);
   await useEnv({ VIBE_ACP_BIN: proxy.bin });
 
@@ -473,15 +477,21 @@ async function checkSessionLoadRestore(model: VibeModel, returnModel: VibeModel)
       ),
       4,
     );
-    if (activeModel() !== model.id) fail(4, "turn 1 did not write the requested model");
+    if (activeModel() !== original) fail(4, "turn 1 wrote the user's config.toml instead of its staged home");
     const base = pool.getStatus(dir)?.cumulativeUsage;
     if (!base) fail(4, "turn 1 left no cumulative usage to compare against");
 
     await pool.suspendOnModelSwitch(dir);
+    const retained = pool.getStatus(dir);
+    if (!retained) fail(4, "switching away closed an idle worker instead of retaining it in its staged home");
     if (activeModel() !== original) {
-      fail(4, `switching away did not restore config (${model.id} -> ${activeModel()})`);
+      fail(4, `switching away changed the user's config (${original} -> ${activeModel()})`);
     }
-    if (pool.getStatus(dir)) fail(4, "switching away left a warm worker");
+
+    await waitFor(4, () => pool.getStatus(dir) === undefined, `the ${IDLE_MS}ms idle reaper to close the worker`);
+    if (pool.getLastDecision(dir)?.reason !== "idle-expiry") {
+      fail(4, `reaped decision was ${pool.getLastDecision(dir)?.reason}, expected idle-expiry`);
+    }
 
     const second: Message[] = [...first, reply1, userMessage("Reply with exactly: OK4B")];
     const reply2 = lastMessage(
@@ -557,7 +567,7 @@ try {
     process.env.PI_VIBE_LIVE_ALT_MODEL?.trim(),
     models.find((model) => model.id !== activeModel()),
   );
-  await checkConfigRestoreOnReap(altModel);
+  await checkStagedHomeLeavesConfigUntouched(altModel);
   // A third model, so returning is not a no-op the agent could satisfy without
   // writing the config file back.
   const returnModel =
@@ -582,4 +592,4 @@ try {
   }
 }
 
-console.log(`live verify ok: profile rebuild, no replay after dispatch, config restore, session load restore (${AGENT_BIN})`);
+console.log(`live verify ok: profile rebuild, no replay after dispatch, staged config, session load restore (${AGENT_BIN})`);
