@@ -287,7 +287,9 @@ async function verifyNativeApproval(model: VibeModel, reasoning: ThinkingLevel |
   const provider = createVibeProvider({
     pool,
     getCwd: () => dir,
-    getSettings: () => ({ mode: "ask", permission: "ask" }),
+    // Bridge off: this probe exercises Vibe's native tool approval, which the
+    // MCP bridge would otherwise bypass by routing the shell command to Pi.
+    getSettings: () => ({ mode: "ask", permission: "ask", bridge: false }),
     ui: {
       hasUI: () => true,
       confirm: async () => {
