@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
 import {
   claimSessionLock,
@@ -17,7 +16,9 @@ import { holdClaimOutside, leaveStaleClaimOutside, raceClaimOutside } from "./he
 import { TEST_VIBE_HOME } from "./vibe-home.js";
 
 /** The module under test, for probes that need a fresh process environment. */
-const LOCK_MODULE = fileURLToPath(new URL("../extensions/lib/session-lock.ts", import.meta.url));
+// A file:// URL, not a bare path: child probes import this, and on Windows an
+// absolute path like D:\... is rejected by the ESM loader as a scheme.
+const LOCK_MODULE = new URL("../extensions/lib/session-lock.ts", import.meta.url).href;
 
 /**
  * The staleness rules read the boot id, the process start time, and the pid
