@@ -19,6 +19,7 @@ import {
   patchConfigAutoCompactThreshold,
   VIBE_COMPACTION_OVERFLOW_MESSAGE,
 } from "../extensions/lib/compaction.js";
+import type { DisclosureRecord } from "../extensions/lib/disclosures.js";
 import { createVibeProvider } from "../extensions/lib/provider.js";
 import { modelFromDiscovery } from "../extensions/lib/provider-models.js";
 import { VibeSessionPool } from "../extensions/lib/provider-session.js";
@@ -148,10 +149,14 @@ test("isVibeCompactionError detects ACP -31006 and compaction failure text", () 
 test("provider cancels Vibe compaction, drops the session, and emits a Pi-recognised overflow error", withTempDir(async (dir) => {
   const reportPath = join(dir, "report.json");
   const pool = new VibeSessionPool();
+  const notified: string[] = [];
+  const disclosures: DisclosureRecord[] = [];
   const provider = createVibeProvider({
     pool,
     getCwd: () => dir,
     getSettings: () => ({ permission: "deny" }),
+    ui: { hasUI: () => false, notify: (message) => notified.push(message) },
+    recordDisclosure: (entry) => disclosures.push(entry),
     args: [FAKE_AGENT, "--behavior", "vibe-compaction", "--report", reportPath],
   });
   provider.setEnv({ VIBE_ACP_BIN: process.execPath });
@@ -184,6 +189,14 @@ test("provider cancels Vibe compaction, drops the session, and emits a Pi-recogn
       report.methods.includes("session/cancel"),
       "intercepting Vibe compaction did not send session/cancel",
     );
+    assert.ok(
+      disclosures.some((entry) => entry.key === "vibe-compaction-intercepted"),
+      "intercepting Vibe compaction did not record a disclosure",
+    );
+    assert.ok(
+      notified.some((message) => /started its own internal compaction/.test(message)),
+      "intercepting Vibe compaction did not notify the user",
+    );
   } finally {
     await pool.reset();
   }
@@ -191,10 +204,12 @@ test("provider cancels Vibe compaction, drops the session, and emits a Pi-recogn
 
 test("provider rewrites Vibe -31006 compaction failure into a Pi-recognised overflow error", withTempDir(async (dir) => {
   const pool = new VibeSessionPool();
+  const disclosures: DisclosureRecord[] = [];
   const provider = createVibeProvider({
     pool,
     getCwd: () => dir,
     getSettings: () => ({ permission: "deny" }),
+    recordDisclosure: (entry) => disclosures.push(entry),
     args: [FAKE_AGENT, "--behavior", "compaction-failed"],
   });
   provider.setEnv({ VIBE_ACP_BIN: process.execPath });
@@ -215,6 +230,48 @@ test("provider rewrites Vibe -31006 compaction failure into a Pi-recognised over
     const errMsg = (terminal as { error: AssistantMessage }).error;
     assert.equal(errMsg.errorMessage, VIBE_COMPACTION_OVERFLOW_MESSAGE);
     assert.equal(isContextOverflow(errMsg, model.contextWindow), true);
+    assert.equal(pool.getStatus(dir), undefined);
+    assert.ok(
+      disclosures.some((entry) => entry.key === "vibe-compaction-intercepted"),
+      "a -31006 compaction failure did not record a disclosure",
+    );
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("strict mode refuses intercepted Vibe compaction with the disclosure message", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  const notified: string[] = [];
+  const disclosures: DisclosureRecord[] = [];
+  const provider = createVibeProvider({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ permission: "deny" }),
+    ui: { hasUI: () => false, notify: (message) => notified.push(message) },
+    recordDisclosure: (entry) => disclosures.push(entry),
+    args: [FAKE_AGENT, "--behavior", "vibe-compaction"],
+  });
+  provider.setEnv({ VIBE_ACP_BIN: process.execPath, PI_VIBE_ACP_STRICT: "1" });
+
+  const model = modelFromDiscovery({
+    id: "fake-one",
+    name: "Fake one",
+    thinkingLevels: ["off", "low", "high"],
+    contextWindow: 262_144,
+  });
+
+  try {
+    const events = await collectEvents(
+      provider.streamSimple!(model, transcript([userMessage("Trigger compaction")])),
+    );
+    const terminal = events.at(-1);
+    assert.equal(terminal?.type, "error");
+    const errMsg = (terminal as { error: AssistantMessage }).error;
+    assert.match(errMsg.errorMessage ?? "", /started its own internal compaction/);
+    assert.notEqual(errMsg.errorMessage, VIBE_COMPACTION_OVERFLOW_MESSAGE);
+    assert.equal(notified.length, 0, "strict mode refuses instead of notifying");
+    assert.ok(disclosures.some((entry) => entry.key === "vibe-compaction-intercepted"));
     assert.equal(pool.getStatus(dir), undefined);
   } finally {
     await pool.reset();

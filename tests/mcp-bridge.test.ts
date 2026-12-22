@@ -587,3 +587,38 @@ test("bridge-only is ignored while the bridge is off", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("truncating an oversized bridged result reports a disclosure", async () => {
+  const tools = projectBridgeTools([
+    { name: "codemode", description: "Run code", parameters: { type: "object", properties: { code: { type: "string" } } } },
+  ]);
+  const truncated: Array<{ tool: string; chars: number; limit: number }> = [];
+  const bridge = await startPiMcpBridge({
+    tools,
+    escalateAfterMs: 5_000,
+    onResultTruncated: (info) => truncated.push(info),
+  });
+  try {
+    const mcp = await openMcp(bridge.descriptor);
+    const parks: Array<{ callId: string }> = [];
+    bridge.setParkHandler((park) => {
+      parks.push(park);
+      return true;
+    });
+
+    const pending = mcp.post({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "codemode", arguments: { code: "big" } },
+    });
+    await waitFor(() => parks.length === 1, "bridge park");
+    const big = "x".repeat(70_000);
+    assert.equal(bridge.completePark(parks[0]!.callId, { text: big, isError: false }), true);
+    const settled = await pending;
+    assert.match(settled.body.result.content[0].text, /bridge result truncated/);
+    assert.deepEqual(truncated, [{ tool: "codemode", chars: 70_000, limit: 64_000 }]);
+  } finally {
+    await bridge.close();
+  }
+});

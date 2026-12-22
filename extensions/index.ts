@@ -11,6 +11,7 @@ import {
   type CreateVibeProviderOptions,
   type VibeProviderRuntimeSettings,
 } from "./lib/provider.js";
+import { DISCLOSURE_ENTRY_TYPE } from "./lib/disclosures.js";
 import {
   describeScope,
   formatAccountStatusLines,
@@ -138,6 +139,10 @@ export default function (pi: ExtensionAPI) {
       confirm: (title, message, opts) =>
         activeUi ? activeUi.confirm(title, message, opts) : Promise.resolve(false),
       setStatus: (key, text) => activeUi?.setStatus(key, text),
+      notify: (message) => activeUi?.notify(message, "warning"),
+    },
+    recordDisclosure: (entry) => {
+      if (typeof pi.appendEntry === "function") pi.appendEntry(DISCLOSURE_ENTRY_TYPE, entry);
     },
   };
 
