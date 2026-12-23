@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Make bridge-only the default for provider turns: Vibe's native tools are
+  disabled and every action goes through Pi's bridged MCP tools. Opt out with
+  `/vibe bridge-only off` or `PI_VIBE_ACP_BRIDGE_ONLY=0`.
 - Stage Windows OIDC credentials by copying `oidc_tokens.sealed.json` into
   each worker's private `VIBE_HOME` and writing back rotated sealed tokens on
   close, so providers no longer start signed out when Vibe uses the Windows

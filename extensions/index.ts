@@ -569,7 +569,7 @@ export default function (pi: ExtensionAPI) {
         let next = value?.toLowerCase();
         if (!next && ctx.hasUI) {
           const picked = await ctx.ui.select("Vibe tools", [
-            "on (disable Vibe's native tools; use only bridged Pi tools)",
+            "on (default; disable Vibe's native tools; use only bridged Pi tools)",
             "off (keep Vibe's native tools as a fallback)",
           ]);
           if (!picked) return;
@@ -582,7 +582,7 @@ export default function (pi: ExtensionAPI) {
           ctx.ui.notify(
             `vibe bridge-only: ${effective ? "on" : "off"}` +
               (requested && !bridgeActive ? " (bridge is off, so this has no effect)" : "") +
-              " (user opt-in; rebuilds the warm session on the next turn)",
+              " (default on; rebuilds the warm session on the next turn)",
             "info",
           );
           return;
