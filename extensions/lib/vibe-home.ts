@@ -63,12 +63,18 @@ export interface BuildStagedVibeEnvOptions {
 /**
  * Files copied into the staged home as private `0600` regular files:
  * - `config.toml`: Vibe mutates it when switching model/thinking.
- * - `oidc_tokens.json` / `mcp_oauth_tokens.json`: Vibe's `token_store.py` opens
- *   them with `O_NOFOLLOW` and rejects symlinks.
+ * - `oidc_tokens.json`, `mcp_oauth_tokens.json`, and
+ *   `oidc_tokens.sealed.json`: Vibe's `FileTokenStore` opens token files with
+ *   `O_NOFOLLOW` and rejects symlinks on POSIX. On Windows the keyring holds
+ *   only the shared AES key (`cli-oidc:v1:key`) while OIDC tokens are
+ *   encrypted into `oidc_tokens.sealed.json` with a constant AAD, so the sealed
+ *   file is not bound to its path and copying it into the staged home keeps
+ *   the signed-in session.
  */
 const COPIED_FILES = [
   "config.toml",
   "oidc_tokens.json",
+  "oidc_tokens.sealed.json",
   "mcp_oauth_tokens.json",
 ] as const;
 
@@ -82,7 +88,11 @@ const COPIED_FILES = [
  * worker would need a fresh login. A file that changed at the source while this
  * worker was alive is left alone rather than clobbered.
  */
-const TOKEN_FILES: ReadonlySet<string> = new Set(["oidc_tokens.json", "mcp_oauth_tokens.json"]);
+const TOKEN_FILES: ReadonlySet<string> = new Set([
+  "oidc_tokens.json",
+  "oidc_tokens.sealed.json",
+  "mcp_oauth_tokens.json",
+]);
 
 /**
  * Files symlinked into the staged home without reading their contents:

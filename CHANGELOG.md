@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Stage Windows OIDC credentials by copying `oidc_tokens.sealed.json` into
+  each worker's private `VIBE_HOME` and writing back rotated sealed tokens on
+  close, so providers no longer start signed out when Vibe uses the Windows
+  keyring plus sealed file store.
+
 ## [0.9.5] - 2026-12-22
 
 - Make `/vibe status refresh` and `/vibe login` refresh models through

@@ -15,7 +15,9 @@
  *   3. a cancel that lands inside the agent's abort grace window and leaves no
  *      child process behind.
  *
- * The doctor step costs no model turn.
+ * The doctor step costs no model turn and also checks that the staged
+ * VIBE_HOME is authenticated, catching credential files the staging mirror
+ * forgot (for example Windows' oidc_tokens.sealed.json).
  */
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -68,10 +70,18 @@ const doctor = await readVibeDoctor({ cwd });
 console.log("agent:", doctor.agent);
 console.log("protocol:", doctor.protocolVersion);
 console.log("auth methods:", doctor.authMethods);
+console.log("staged auth status:", doctor.attestation?.authStatus);
 console.log(
   "options:",
   doctor.configOptions.map((option) => `${option.id}=${String(option.currentValue)}`),
 );
+const stagedAuth = doctor.attestation?.authStatus;
+if (stagedAuth && !stagedAuth.authenticated) {
+  fail(
+    `staged VIBE_HOME is signed out (${stagedAuth.authState ?? "unknown"}); ` +
+      "the staging mirror is missing a credential file",
+  );
+}
 
 // --- 2. turn 1/3: a plain answer ------------------------------------------
 console.log("== turn 1/3: normal reply ==");

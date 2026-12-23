@@ -5,6 +5,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -32,6 +33,7 @@ test("stageVibeHome copies mutable/O_NOFOLLOW files, symlinks .env and session l
     writeFileSync(join(source, ".env"), "MISTRAL_API_KEY=test-placeholder\n");
     writeFileSync(join(source, "auth_mechanism.json"), '{"kind":"api_key"}\n');
     writeFileSync(join(source, "oidc_tokens.json"), '{"access_token":"tok"}\n');
+    writeFileSync(join(source, "oidc_tokens.sealed.json"), '{"version":1,"entries":{"sealed":"blob"}}\n');
     writeFileSync(join(source, "trusted_folders.toml"), "trusted = []\n");
     mkdirSync(join(source, "logs", "session", "sess-1"), { recursive: true });
     writeFileSync(join(source, "logs", "session", "sess-1", "meta.json"), '{"id":"sess-1"}\n');
@@ -46,6 +48,12 @@ test("stageVibeHome copies mutable/O_NOFOLLOW files, symlinks .env and session l
       assert.equal(lstatSync(join(staged.path, "config.toml")).isSymbolicLink(), false);
       assert.equal(lstatSync(join(staged.path, "oidc_tokens.json")).isFile(), true);
       assert.equal(lstatSync(join(staged.path, "oidc_tokens.json")).isSymbolicLink(), false);
+      assert.equal(lstatSync(join(staged.path, "oidc_tokens.sealed.json")).isFile(), true);
+      assert.equal(lstatSync(join(staged.path, "oidc_tokens.sealed.json")).isSymbolicLink(), false);
+      assert.equal(
+        readFileSync(join(staged.path, "oidc_tokens.sealed.json"), "utf8"),
+        '{"version":1,"entries":{"sealed":"blob"}}\n',
+      );
 
       // Mutating staged config.toml must leave source config.toml untouched.
       writeFileSync(join(staged.path, "config.toml"), 'active_model = "other-model"\n');
@@ -111,6 +119,84 @@ test("stageVibeHome writes back rotated token files on dispose without clobberin
     assert.equal(existsSync(staged.path), false);
     if (process.platform !== "win32") {
       assert.equal(statSync(join(source, "oidc_tokens.json")).mode & 0o777, 0o600);
+    }
+  } finally {
+    rmSync(source, { recursive: true, force: true });
+  }
+});
+
+test("stageVibeHome copies and writes back rotated Windows sealed OIDC tokens", () => {
+  const source = mkdtempSync(join(tmpdir(), "pi-vibe-sealed-writeback-"));
+  try {
+    const original =
+      '{"version":1,"entries":{"cli-oidc:v1:sealed-tokens":"original-blob"}}\n';
+    writeFileSync(join(source, "oidc_tokens.sealed.json"), original);
+
+    const staged = stageVibeHome({ sourceHome: source, shareSessions: false });
+    assert.equal(
+      readFileSync(join(staged.path, "oidc_tokens.sealed.json"), "utf8"),
+      original,
+    );
+    // Vibe refreshed the OIDC tokens and re-sealed them in its staged home.
+    const rotated =
+      '{"version":1,"entries":{"cli-oidc:v1:sealed-tokens":"rotated-blob"}}\n';
+    writeFileSync(join(staged.path, "oidc_tokens.sealed.json"), rotated);
+
+    staged.dispose();
+
+    assert.equal(readFileSync(join(source, "oidc_tokens.sealed.json"), "utf8"), rotated);
+    assert.equal(existsSync(staged.path), false);
+
+    // A newer sealed store written at the source meanwhile must not be clobbered.
+    const baseline =
+      '{"version":1,"entries":{"cli-oidc:v1:sealed-tokens":"baseline"}}\n';
+    const external =
+      '{"version":1,"entries":{"cli-oidc:v1:sealed-tokens":"external"}}\n';
+    writeFileSync(join(source, "oidc_tokens.sealed.json"), baseline);
+    const second = stageVibeHome({ sourceHome: source, shareSessions: false });
+    writeFileSync(
+      join(second.path, "oidc_tokens.sealed.json"),
+      '{"version":1,"entries":{"cli-oidc:v1:sealed-tokens":"staged"}}\n',
+    );
+    writeFileSync(join(source, "oidc_tokens.sealed.json"), external);
+    second.dispose();
+    assert.equal(readFileSync(join(source, "oidc_tokens.sealed.json"), "utf8"), external);
+  } finally {
+    rmSync(source, { recursive: true, force: true });
+  }
+});
+
+test("stageVibeHome stages every credential-like file in the source home", () => {
+  const source = mkdtempSync(join(tmpdir(), "pi-vibe-credential-guard-"));
+  try {
+    const credentialFiles = [
+      ".env",
+      "auth_mechanism.json",
+      "oidc_tokens.json",
+      "oidc_tokens.sealed.json",
+      "mcp_oauth_tokens.json",
+    ];
+    for (const name of credentialFiles) {
+      writeFileSync(join(source, name), `${name}\n`);
+    }
+    // If Vibe adds another credential file, add it to this fixture; the test
+    // then fails unless stageVibeHome copies or symlinks it.
+    const credentialLike = readdirSync(source).filter((name) =>
+      /^(?:\.env|auth_mechanism\.json|.*(?:oidc|oauth|token|credential|secret).*)$/i.test(name),
+    );
+    assert.deepEqual(credentialLike.sort(), [...credentialFiles].sort());
+
+    const staged = stageVibeHome({ sourceHome: source, shareSessions: false });
+    try {
+      for (const name of credentialLike) {
+        assert.equal(
+          existsSync(join(staged.path, name)),
+          true,
+          `credential file ${name} was not staged`,
+        );
+      }
+    } finally {
+      staged.dispose();
     }
   } finally {
     rmSync(source, { recursive: true, force: true });
