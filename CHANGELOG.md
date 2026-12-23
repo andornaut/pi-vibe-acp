@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-23
+
 - Make bridge-only the default for provider turns: Vibe's native tools are
   disabled and every action goes through Pi's bridged MCP tools. Opt out with
   `/vibe bridge-only off` or `PI_VIBE_ACP_BRIDGE_ONLY=0`.
