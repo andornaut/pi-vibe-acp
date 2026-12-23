@@ -126,23 +126,25 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   emits a real Pi toolCall: Pi renders it in the stream, applies its approvals
   and diffs, runs it, and resumes the same Vibe turn with Pi's result. Long calls
   return `STILL RUNNING` after 45s and are fetched with the bridge's poll tool
-  within Vibe's 60s MCP timeout. Vibe's own built-in tools remain available as
-  a fallback when a bridged tool does not cover the action. Disable with
-  `/vibe bridge off` or `PI_VIBE_ACP_BRIDGE=0`.
-- **Bridge-only mode (opt-in, off by default)**: `/vibe bridge-only on` or
-  `PI_VIBE_ACP_BRIDGE_ONLY=1` launches Vibe with the bundled `pi-bridge` agent
-  profile, whose `enabled_tools = ["pi_*", "mcp_pi.*"]` allowlist disables
-  Vibe's native tools (including any added in future Vibe releases) so every
-  action must go through Pi's bridged tools (and Pi's approvals and rendering).
-  The profile is passed
-  through Vibe's `VIBE_AGENT_PATHS` / `VIBE_DEFAULT_AGENT` environment settings,
-  so nothing is written to your `~/.vibe` config. Requires the bridge on.
-- **Vibe's own tool loop (bridge off)**: without the bridge, Vibe decides and
-  executes tool work with its own tools, so Pi's tool inventory is not
-  forwarded. Pi sends the project instructions (AGENTS.md, skills, cwd) and a
-  note stating that Pi supplies no tools. Pi's tool list, MCP inventory,
-  Pi-tool rules and Pi's docs index are dropped from the prompt, because the
-  model cannot act on any of it at that point.
+  within Vibe's 60s MCP timeout. With bridge-only off, Vibe's own built-in
+  tools remain available as a fallback when a bridged tool does not cover the
+  action. Disable the bridge with `/vibe bridge off` or
+  `PI_VIBE_ACP_BRIDGE=0`.
+- **Bridge-only mode (on by default when the bridge is on)**: Vibe launches
+  with the bundled `pi-bridge` agent profile, whose
+  `enabled_tools = ["pi_*", "mcp_pi.*"]` allowlist disables Vibe's native
+  tools (including any added in future Vibe releases) so every action must go
+  through Pi's bridged tools (and Pi's approvals and rendering). The profile is
+  passed through Vibe's `VIBE_AGENT_PATHS` / `VIBE_DEFAULT_AGENT` environment
+  settings, so nothing is written to your `~/.vibe` config. Disable with
+  `/vibe bridge-only off` or `PI_VIBE_ACP_BRIDGE_ONLY=0`. Requires the bridge
+  on.
+- **Vibe's own tool loop (bridge off or bridge-only off)**: without the bridge,
+  Vibe decides and executes tool work with its own tools, so Pi's tool
+  inventory is not forwarded. Pi sends the project instructions (AGENTS.md,
+  skills, cwd) and a note stating that Pi supplies no tools. Pi's tool list,
+  MCP inventory, Pi-tool rules and Pi's docs index are dropped from the prompt,
+  because the model cannot act on any of it at that point.
 
 With the bridge on, bridged Pi tool calls appear as normal Pi `codemode`,
 `bash`, `read`, and `edit` blocks in the transcript. Vibe-native tool activity
@@ -158,7 +160,7 @@ Commands:
 - `/vibe mode [ask|accept-edits|smart-approve|auto-approve|default]` — set or pick Vibe's approval policy for provider turns.
 - `/vibe permission [deny|ask|approve|default]` — set or pick how provider turns answer Vibe's permission requests.
 - `/vibe bridge [on|off]` — expose Pi's active tools to Vibe over the loopback MCP bridge (default on); toggling rebuilds the warm session on the next turn.
-- `/vibe bridge-only [on|off]` — disable Vibe's native tools and route every action through the bridged Pi tools (user opt-in, default off); requires the bridge on and rebuilds the warm session on the next turn.
+- `/vibe bridge-only [on|off]` — disable Vibe's native tools and route every action through the bridged Pi tools (default on when the bridge is on; disable with `PI_VIBE_ACP_BRIDGE_ONLY=0`); requires the bridge on and rebuilds the warm session on the next turn.
 - `/vibe reset` — close and clear this Pi session's warm ACP worker.
 
 ### As a delegation tool (`vibe`)

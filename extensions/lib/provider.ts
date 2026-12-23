@@ -73,8 +73,8 @@ export interface VibeProviderRuntimeSettings {
   bridge?: boolean;
   /**
    * Run Vibe with its native tools disabled so every action goes through the
-   * bridged Pi tools. Off by default: this is a user opt-in, and requires the
-   * bridge to be on.
+   * bridged Pi tools. On by default when the bridge is on; disable with
+   * `/vibe bridge-only off` or `PI_VIBE_ACP_BRIDGE_ONLY=0`.
    */
   bridgeOnly?: boolean;
 }
@@ -137,14 +137,15 @@ export function bridgeEnabled(settings: VibeProviderRuntimeSettings, env: NodeJS
   return raw !== "0" && raw !== "false" && raw !== "off" && raw !== "no";
 }
 
-/** Whether bridge-only mode is requested: explicit setting, then env, default off. */
+/** Whether bridge-only mode is requested: explicit setting, then env, default on. */
 export function bridgeOnlyEnabled(
   settings: VibeProviderRuntimeSettings,
   env: NodeJS.ProcessEnv,
 ): boolean {
   if (typeof settings.bridgeOnly === "boolean") return settings.bridgeOnly;
   const raw = readEnvVar(env, "PI_VIBE_ACP_BRIDGE_ONLY")?.trim().toLowerCase();
-  return raw === "1" || raw === "true" || raw === "on" || raw === "yes";
+  if (!raw) return true;
+  return raw !== "0" && raw !== "false" && raw !== "off" && raw !== "no";
 }
 
 function setEnvValue(env: NodeJS.ProcessEnv, name: string, value: string): void {

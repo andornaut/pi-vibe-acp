@@ -485,10 +485,11 @@ test("while parked, Vibe's approval for a bridge tool is granted and anything el
   }
 });
 
-test("bridge-only is opt-in via setting or PI_VIBE_ACP_BRIDGE_ONLY", () => {
-  assert.equal(bridgeOnlyEnabled({}, {}), false);
-  assert.equal(bridgeOnlyEnabled({}, { PI_VIBE_ACP_BRIDGE_ONLY: "1" }), true);
+test("bridge-only defaults on and can be disabled via setting or PI_VIBE_ACP_BRIDGE_ONLY", () => {
+  assert.equal(bridgeOnlyEnabled({}, {}), true);
+  assert.equal(bridgeOnlyEnabled({}, { PI_VIBE_ACP_BRIDGE_ONLY: "0" }), false);
   assert.equal(bridgeOnlyEnabled({}, { PI_VIBE_ACP_BRIDGE_ONLY: "off" }), false);
+  assert.equal(bridgeOnlyEnabled({}, { PI_VIBE_ACP_BRIDGE_ONLY: "1" }), true);
   assert.equal(bridgeOnlyEnabled({ bridgeOnly: true }, {}), true);
   assert.equal(bridgeOnlyEnabled({ bridgeOnly: false }, { PI_VIBE_ACP_BRIDGE_ONLY: "1" }), false);
 });
@@ -521,7 +522,7 @@ test("a different Vibe agent profile is a different launch", () => {
   );
 });
 
-test("bridge-only runs the bundled agent without touching the user's Vibe config", async () => {
+test("provider defaults to bridge-only and runs the bundled agent without touching the user's Vibe config", async () => {
   const dir = mkdtempSync(join(tmpdir(), "pi-vibe-bridge-only-"));
   const reportPath = join(dir, "report.json");
   const pool = new VibeSessionPool();
@@ -531,7 +532,7 @@ test("bridge-only runs the bundled agent without touching the user's Vibe config
   const runtime = createVibeRuntime({
     pool,
     getCwd: () => dir,
-    getSettings: () => ({ permission: "approve", bridge: true, bridgeOnly: true }),
+    getSettings: () => ({ permission: "approve" }),
     getActiveTools: () => toolDefs,
     args: [FAKE_AGENT, "--behavior", "mcp-tool", "--report", reportPath],
   });
@@ -552,6 +553,40 @@ test("bridge-only runs the bundled agent without touching the user's Vibe config
     assert.equal(report.env.VIBE_DEFAULT_AGENT, "pi-bridge");
     const paths = JSON.parse(report.env.VIBE_AGENT_PATHS);
     assert.ok(paths.some((entry: string) => existsSync(join(entry, "pi-bridge.toml"))));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PI_VIBE_ACP_BRIDGE_ONLY=0 keeps Vibe's native tools", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-vibe-bridge-only-off-"));
+  const reportPath = join(dir, "report.json");
+  const pool = new VibeSessionPool();
+  const runtime = createVibeRuntime({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ permission: "approve" }),
+    args: [FAKE_AGENT, "--behavior", "normal", "--report", reportPath],
+  });
+  runtime.provider.setEnv({
+    VIBE_ACP_BIN: process.execPath,
+    PI_VIBE_ACP_BRIDGE_ONLY: "0",
+  });
+  const system: Message = { role: "system", content: "No tools.", timestamp: Date.now() };
+  const user: Message = { role: "user", content: "hi", timestamp: Date.now() };
+  const model = fakeModel();
+  try {
+    const msg = doneMessage(
+      await collectEvents(runtime.provider.streamSimple!(model, transcript([system, user]), {})),
+    );
+    assert.equal(msg.stopReason, "stop");
+  } finally {
+    await pool.reset();
+  }
+  try {
+    const report = JSON.parse(readFileSync(reportPath, "utf8"));
+    assert.equal(report.env.VIBE_DEFAULT_AGENT, null);
+    assert.equal(report.env.VIBE_AGENT_PATHS, null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
