@@ -8,3 +8,10 @@ dist/
 !/.pi/
 /.pi/*
 !/.pi/todos/
+
+# Local agent instructions and worktrees
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+/.claude/
+.worktrees/
