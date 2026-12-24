@@ -366,10 +366,9 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
     return {
       env,
       hasUI: deps.ui?.hasUI() ?? false,
-      // Same posture as Pi's own tools: no dialog per action. Vibe's policy
-      // (`mode`) decides what needs approval, and `/vibe permission ask`
-      // restores a per-pattern review when you want one.
-      permission: configuredPermission ?? "approve",
+      // Bridged Pi tools are answered before this applies. In bridge-only mode
+      // nothing else should ask, so a request is refused; otherwise it is shown.
+      permission: configuredPermission ?? (bridgeOnly || !deps.ui?.hasUI() ? "deny" : "ask"),
       mode: settings.mode ?? (readEnvVar(env, "PI_VIBE_ACP_MODE")?.trim() || undefined),
       thinking: resolvedThinking.value,
       ...(resolvedThinking.clamped ? { thinkingClamped: resolvedThinking.clamped } : {}),
