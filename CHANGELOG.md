@@ -8,6 +8,7 @@
   ask, or refuse without a UI. The `vibe` tool asks, or refuses without a UI.
 - Tell the model in bridge-only mode how to call the bridged tools and what a refused Vibe tool means. Some models
   tried Vibe's own tools, were refused and gave up.
+- Add `VibeSessionPool.setIdleReapMs`, so a host can change the idle limit of running sessions.
 
 ## [0.10.0] - 2026-12-23
 
