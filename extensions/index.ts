@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
@@ -11,6 +12,7 @@ import {
   type CreateVibeProviderOptions,
   type VibeProviderRuntimeSettings,
 } from "./lib/provider.js";
+import { setBundledAgentDir } from "./lib/agent-dir.js";
 import { DISCLOSURE_ENTRY_TYPE } from "./lib/disclosures.js";
 import { refreshVibeModelsInRegistry } from "./lib/provider-models.js";
 import { formatUsageVersionLine } from "./lib/usage-version.js";
@@ -101,6 +103,7 @@ type VibeParams = {
 };
 
 export default function (pi: ExtensionAPI) {
+  setBundledAgentDir(fileURLToPath(new URL("./agents", import.meta.url)));
   const pool = new VibeSessionPool({
     idleReapMs: readIdleReapMs(),
     onPersist: (record) => {
