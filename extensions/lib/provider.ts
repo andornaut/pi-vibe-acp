@@ -16,7 +16,7 @@ import {
   type ToolCall,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { fileURLToPath } from "node:url";
+import { bridgeAgentDir } from "./agent-dir.js";
 import type { AcpClientCapabilities } from "./protocol.js";
 import {
   discoverVibeModels,
@@ -64,7 +64,6 @@ const PROVIDER_ENV_NAMES = [
 
 /** Vibe agent profile bundled with the extension for bridge-only mode. */
 const BRIDGE_ONLY_AGENT_NAME = "pi-bridge";
-const BRIDGE_ONLY_AGENT_DIR = fileURLToPath(new URL("../agents", import.meta.url));
 
 export interface VibeProviderRuntimeSettings {
   mode?: string;
@@ -167,7 +166,7 @@ function setEnvValue(env: NodeJS.ProcessEnv, name: string, value: string): void 
  */
 export function applyBridgeOnlyEnv(
   env: NodeJS.ProcessEnv,
-  agentDir: string = BRIDGE_ONLY_AGENT_DIR,
+  agentDir: string = bridgeAgentDir(),
 ): NodeJS.ProcessEnv {
   const rawPaths = readEnvVar(env, "VIBE_AGENT_PATHS");
   const paths: string[] = [];

@@ -20,3 +20,7 @@ registerHooks({
     }
   },
 });
+
+// Tests use the provider without the extension's entry point, which sets this folder.
+const { setBundledAgentDir } = await import("../extensions/lib/agent-dir.ts");
+setBundledAgentDir(fileURLToPath(new URL("../extensions/agents", import.meta.url)));
