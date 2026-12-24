@@ -10,6 +10,7 @@ import {
   type AcpAuthStatus,
   type AcpClientCapabilities,
   type AcpConfigOption,
+  type AcpContentBlock,
   type AcpIdentity,
   type AcpImplementation,
   type AcpInitializeResult,
@@ -439,7 +440,7 @@ export class AcpClient {
    */
   async prompt(
     sessionId: string,
-    text: string,
+    content: string | readonly AcpContentBlock[],
     options: { signal?: AbortSignal; timeoutMs?: number; maxTimeoutMs?: number } = {},
   ): Promise<AcpPromptResult> {
     const maxTimeoutMs =
@@ -448,7 +449,10 @@ export class AcpClient {
         : resolvePromptMaxTimeoutMs(options.timeoutMs);
     return this.request<AcpPromptResult>(
       AGENT_METHODS.prompt,
-      { sessionId, prompt: [{ type: "text", text }] },
+      {
+        sessionId,
+        prompt: typeof content === "string" ? [{ type: "text", text: content }] : content,
+      },
       {
         signal: options.signal,
         timeoutMs: options.timeoutMs,

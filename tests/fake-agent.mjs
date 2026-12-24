@@ -7,6 +7,7 @@
  * can assert what the client actually sent it.
  */
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const argv = process.argv.slice(2);
@@ -48,6 +49,12 @@ const exitOnTurn = Number(flag("--exit-on-turn") ?? 0);
 const errorSentinel = flag("--error-sentinel");
 // Agent version reported in initialize, for usage-format verification tests.
 const agentVersion = flag("--agent-version") ?? "3.1.4-fake";
+// Advertise ACP image input only when the test explicitly asks for it.
+const imageCapability = flag("--image-capability") === "true";
+// JSON overrides merged into the two discovered model choices by index.
+const modelChoicesFlag = flag("--model-choices");
+// JSON catalog the fake session writes into its own staged VIBE_HOME on session/new.
+const writeModelCatalogFlag = flag("--write-model-catalog");
 // Comma-separated command/skill names advertised via available_commands_update.
 const availableCommands = (flag("--commands") ?? "")
   .split(",")
@@ -77,6 +84,8 @@ const report = {
   newSession: null,
   loadSession: null,
   prompts: [],
+  /** Raw ACP content blocks, including image data and MIME types. */
+  promptContents: [],
   configOptions: [],
   modes: [],
   permissionOutcomes: [],
@@ -96,6 +105,8 @@ const report = {
   },
   clientToolCalls: [],
   clientToolResults: [],
+  /** Raw content returned by bridged MCP tools. */
+  mcpResults: [],
   /** Prompts that arrived while another prompt was still pending. */
   overlaps: 0,
   unexpectedClientMethods: [],
@@ -159,6 +170,24 @@ if (thinkingLevelsFlag || thinkingCurrent) {
       options: values.map((value) => ({ value, name: value })),
     };
   });
+}
+if (modelChoicesFlag) {
+  try {
+    const overrides = JSON.parse(modelChoicesFlag);
+    if (Array.isArray(overrides)) {
+      options = options.map((option) => option.id === "model"
+        ? {
+            ...option,
+            options: option.options.map((choice, index) => ({
+              ...choice,
+              ...(overrides[index] && typeof overrides[index] === "object" ? overrides[index] : {}),
+            })),
+          }
+        : option);
+    }
+  } catch {
+    // An invalid optional fixture leaves the default model choices intact.
+  }
 }
 let pendingPromptId = null;
 let pendingPromptSession = null;
@@ -328,10 +357,12 @@ function applyConfigOption(id, configId, value) {
 
 function handlePrompt(message) {
   const sessionId = message.params?.sessionId ?? "fake-session";
-  const promptText = (message.params?.prompt ?? [])
+  const promptContent = message.params?.prompt ?? [];
+  const promptText = promptContent
     .map((block) => (block?.type === "text" ? block.text : ""))
     .join("");
   report.prompts.push(promptText);
+  report.promptContents.push(promptContent);
   turnCount += 1;
 
   if (exitOnTurn > 0 && turnCount >= exitOnTurn) {
@@ -411,6 +442,7 @@ function handlePrompt(message) {
           method: "tools/call",
           params: { name: "codemode", arguments: { code: "return 42" } },
         });
+        report.mcpResults.push(called?.content ?? []);
         if (earlyTimer) clearTimeout(earlyTimer);
         const text = (called?.content ?? []).map((item) => item.text ?? "").join("");
         update(sessionIdForUpdate, {
@@ -840,6 +872,7 @@ function handle(message) {
         agentInfo: { name: "@mistralai/mistral-vibe", title: "Mistral Vibe", version: agentVersion },
         agentCapabilities: {
           loadSession: true,
+          ...(imageCapability ? { promptCapabilities: { image: true } } : {}),
           // "no-close" models an agent that never advertised session/close.
           ...(behavior === "no-close" ? {} : { sessionCapabilities: { close: {} } }),
         },
@@ -880,6 +913,9 @@ function handle(message) {
         update(sessionId, { sessionUpdate: "usage_update", used: 0, size: 400_000 });
       }
       report.newSessionIds.push(sessionId);
+      if (writeModelCatalogFlag && process.env.VIBE_HOME) {
+        writeFileSync(join(process.env.VIBE_HOME, "model_catalog_cache.json"), writeModelCatalogFlag);
+      }
       respond(message.id, {
         sessionId,
         modes: {

@@ -19,6 +19,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { AcpContentBlock } from "./protocol.js";
 
 /** Protocol revisions this server can answer. */
 const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"] as const;
@@ -74,7 +75,7 @@ export interface CallToolRequest extends JsonRpcId {
 }
 
 export interface CallToolResult {
-  content: Array<{ type: "text"; text: string }>;
+  content: AcpContentBlock[];
   isError?: boolean;
 }
 

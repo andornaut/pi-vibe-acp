@@ -9,7 +9,13 @@ import type {
 } from "@earendil-works/pi-ai";
 import { AcpClient, resolveCommand } from "./acp-client.js";
 import { readEnvVar } from "./env.js";
-import { supportsSessionClose, type AcpConfigOption } from "./protocol.js";
+import { readModelCatalogVision, type ModelVisionLookup } from "./model-catalog.js";
+import {
+  supportsImagePrompt,
+  supportsSessionClose,
+  type AcpConfigOption,
+  type AcpConfigSelectOption,
+} from "./protocol.js";
 import { explainTurnError } from "./vibe.js";
 import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
 
@@ -53,6 +59,13 @@ export interface DiscoveredVibeModel {
   description?: string;
   thinkingLevels: readonly string[];
   contextWindow?: number;
+  /** Runtime and unambiguous per-model metadata explicitly allow native image input. */
+  imageInput?: boolean;
+}
+
+/** Remove Vibe's hosting label from the display name only, never the model id. */
+export function discoveredModelDisplayName(name: string, id: string): string {
+  return name.replace(/\s*\(mistral hosted\)\s*$/i, "").trimEnd() || id;
 }
 
 /**
@@ -78,13 +91,13 @@ export function modelFromDiscovery(info: DiscoveredVibeModel): VibeModel {
   const thinkingLevelMap = buildThinkingLevelMap(info.thinkingLevels);
   return {
     id: info.id,
-    name: info.name,
+    name: discoveredModelDisplayName(info.name, info.id),
     api: VIBE_API_ID,
     provider: VIBE_PROVIDER_ID,
     baseUrl: VIBE_BASE_URL,
     reasoning: thinkingLevelMap !== undefined,
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-    input: ["text"],
+    input: info.imageInput === true ? ["text", "image"] : ["text"],
     // Billing belongs to Vibe's account/subscription rather than Pi's direct API meter.
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: info.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
@@ -155,6 +168,7 @@ function discoveryCacheKey(options: DiscoverVibeModelsOptions): string {
 function cloneModels(models: readonly VibeModel[]): VibeModel[] {
   return models.map((model) => ({
     ...model,
+    input: [...model.input],
     ...(model.thinkingLevelMap ? { thinkingLevelMap: { ...model.thinkingLevelMap } } : {}),
   }));
 }
@@ -225,6 +239,7 @@ export async function discoverVibeModels(
     );
     closeSupported = supportsSessionClose(init);
     authMethodCount = init.authMethods?.length ?? 0;
+    const runtimeImageInput = supportsImagePrompt(init);
 
     const session = await client.newSession(options.cwd, { signal: options.signal });
     sessionId = session.sessionId;
@@ -233,6 +248,8 @@ export async function discoverVibeModels(
     const modelOption = initialOptions.find((option) => option.id === "model");
     const choices = modelOption?.options ?? [];
     if (choices.length === 0) return [];
+    // session/new can create or refresh the catalog before returning the choices.
+    const catalogVision = stagedHome ? readModelCatalogVision(stagedHome.path) : undefined;
 
     initialModelId = readSelectedModel(initialOptions);
     const initialThinkingLevels = readThinkingLevels(initialOptions);
@@ -287,6 +304,7 @@ export async function discoverVibeModels(
           description: choice.description ?? undefined,
           thinkingLevels,
           contextWindow,
+          imageInput: runtimeImageInput && modelVision(choice, catalogVision) === true,
         }),
       );
     }
@@ -351,6 +369,36 @@ function waitForWindow(
     }, WINDOW_UPDATE_GRACE_MS);
     timer.unref?.();
   });
+}
+
+function modelVision(
+  choice: AcpConfigSelectOption,
+  catalog: ModelVisionLookup | undefined,
+): boolean | undefined {
+  const claims: boolean[] = [];
+  for (const meta of [choice.fieldMeta, choice._meta]) {
+    if (!meta) continue;
+    for (const key of ["supports_images", "supportsImages", "vision"] as const) {
+      if (typeof meta[key] === "boolean") claims.push(meta[key]);
+    }
+    const capabilities = meta.capabilities;
+    if (capabilities && typeof capabilities === "object" && !Array.isArray(capabilities)) {
+      const vision = (capabilities as Record<string, unknown>).vision;
+      if (typeof vision === "boolean") claims.push(vision);
+    }
+  }
+  if (catalog) {
+    // Vibe uses the raw model name as the option description and its alias as
+    // the value. Keep both claims: a conflict is not permission to promise pixels.
+    if (choice.description) {
+      const exact = catalog(choice.description);
+      if (exact !== undefined) claims.push(exact);
+    }
+    const alias = catalog(choice.value);
+    if (alias !== undefined) claims.push(alias);
+  }
+  if (claims.length === 0) return undefined;
+  return claims.every((claim) => claim === true) ? true : false;
 }
 
 function readSelectedModel(configOptions: readonly AcpConfigOption[]): string | undefined {

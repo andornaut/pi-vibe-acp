@@ -12,6 +12,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { debugLog } from "./debug.js";
 import { McpServer, StreamableHTTPServerTransport } from "./mcp-transport.js";
+import type { AcpContentBlock, AcpImageContent } from "./protocol.js";
 import { POLL_TOOL_NAME, type BridgeToolDef } from "./provider-tools.js";
 
 export const BRIDGE_SERVER_NAME = "pi";
@@ -31,6 +32,8 @@ export interface BridgePark {
 
 export interface BridgeToolResult {
   text: string;
+  /** Validated inline images accompanying the established text render. */
+  images?: readonly AcpImageContent[];
   isError: boolean;
 }
 
@@ -94,8 +97,22 @@ function truncateResult(
   return `${text.slice(0, head)}\n\n[bridge result truncated: ${text.length - MAX_RESULT_CHARS} chars dropped]\n\n${text.slice(-tail)}`;
 }
 
-function toolText(text: string, isError = false): { content: Array<{ type: "text"; text: string }>; isError?: boolean } {
+function toolText(text: string, isError = false): { content: AcpContentBlock[]; isError?: boolean } {
   return { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) };
+}
+
+function toolResult(
+  result: BridgeToolResult,
+  tool: string,
+  onTruncated?: (info: { tool: string; chars: number; limit: number }) => void,
+): { content: AcpContentBlock[]; isError?: boolean } {
+  return {
+    content: [
+      { type: "text", text: truncateResult(result.text, tool, onTruncated) },
+      ...(result.images ?? []),
+    ],
+    ...(result.isError ? { isError: true } : {}),
+  };
 }
 
 function readBoundedBody(req: IncomingMessage): Promise<unknown> {
@@ -220,10 +237,7 @@ export async function startPiMcpBridge(options: StartPiMcpBridgeOptions): Promis
           }
           escalations.delete(callId);
           debugLog("bridge.poll.result", { callId, isError: record.result.isError });
-          return toolText(
-            truncateResult(record.result.text, record.name, options.onResultTruncated),
-            record.result.isError,
-          );
+          return toolResult(record.result, record.name, options.onResultTruncated);
         }
 
         const bridged = tools.find((tool) => tool.name === name);
@@ -295,10 +309,7 @@ export async function startPiMcpBridge(options: StartPiMcpBridgeOptions): Promis
         if (!parked) {
           return toolText("Pi turn is not awaiting tool calls; the call was not executed.", true);
         }
-        return toolText(
-          truncateResult(parked.text, bridged.piName, options.onResultTruncated),
-          parked.isError,
-        );
+        return toolResult(parked, bridged.piName, options.onResultTruncated);
       } catch (error) {
         return toolText(
           `Bridge tool failed: ${error instanceof Error ? error.message : String(error)}`,

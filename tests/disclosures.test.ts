@@ -16,6 +16,7 @@ import {
   parseDisclosureRecord,
   promptOmissions,
   strictDisclosures,
+  toolResultImagesOmittedDisclosure,
   unsupportedControls,
   type DisclosureRecord,
 } from "../extensions/lib/disclosures.js";
@@ -184,6 +185,15 @@ test("promptOmissions counts image placeholders and omitted thinking blocks", ()
     },
   ];
   assert.deepEqual(promptOmissions(messages), { images: 2, thinkingBlocks: 1 });
+  assert.deepEqual(promptOmissions(messages, 1), { images: 1, thinkingBlocks: 1 });
+  assert.deepEqual(promptOmissions(messages, 2), { images: 0, thinkingBlocks: 1 });
+});
+
+test("tool-result omission disclosures do not claim a placeholder was sent", () => {
+  const disclosure = toolResultImagesOmittedDisclosure(1, "mcp");
+  assert.match(disclosure.message, /1 tool-result image.*MCP bridge.*omitted/);
+  assert.match(disclosure.message, /established text result is unchanged/);
+  assert.doesNotMatch(disclosure.message, /\[image output\]/);
 });
 
 test("strippedPromptSections reports dropped Pi sections only when the bridge is off", () => {

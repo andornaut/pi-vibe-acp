@@ -156,7 +156,23 @@ export function promptImagesFlattenedDisclosure(count: number): Disclosure {
     detail: { images: count },
     message:
       `${count} image${count === 1 ? "" : "s"} attached to the conversation reached Vibe only as text placeholders ` +
-      '("[image attached]" / "[image output]"); ACP prompt text carries no image content.',
+      '("[image attached]" / "[image output]"); no ACP image block accompanied ' +
+      (count === 1 ? "it." : "them."),
+  };
+}
+
+export function toolResultImagesOmittedDisclosure(
+  count: number,
+  transport: "mcp" | "client",
+): Disclosure {
+  const label = transport === "mcp" ? "the MCP bridge" : "the ACP client tool response";
+  return {
+    key: `vibe-tool-result-images-omitted:${transport}`,
+    surface: "screen",
+    detail: { images: count, transport },
+    message:
+      `${count} tool-result image${count === 1 ? "" : "s"} could not be sent over ${label} ` +
+      `${count === 1 ? "and was" : "and were"} omitted; the established text result is unchanged.`,
   };
 }
 
@@ -231,20 +247,20 @@ export function toolResultTruncatedDisclosure(
 }
 
 export interface PromptOmissions {
-  /** Image (or other non-text) blocks that render as placeholders. */
+  /** Image blocks that reached Vibe only as placeholders, not as image content. */
   images: number;
   /** Assistant thinking blocks that render as nothing. */
   thinkingBlocks: number;
 }
 
 /**
- * Count the blocks `extractMessageText` cannot carry verbatim.
+ * Count the blocks a prompt slice does not carry verbatim.
  *
- * The prompt renderers flatten user/toolResult non-text blocks to placeholder
- * text and skip assistant thinking blocks; this counts what a given slice of
- * messages loses before it is sent.
+ * Text rendering keeps its historical placeholders. `sentImages` is the number
+ * of those placeholders accompanied by real ACP image blocks, so only the
+ * remainder is a flattening omission. Assistant thinking blocks are still skipped.
  */
-export function promptOmissions(messages: readonly Message[]): PromptOmissions {
+export function promptOmissions(messages: readonly Message[], sentImages = 0): PromptOmissions {
   let images = 0;
   let thinkingBlocks = 0;
   for (const message of messages) {
@@ -260,16 +276,17 @@ export function promptOmissions(messages: readonly Message[]): PromptOmissions {
       if (block.type !== "text") images += 1;
     }
   }
-  return { images, thinkingBlocks };
+  return { images: Math.max(0, images - sentImages), thinkingBlocks };
 }
 
 /** Emit the disclosures for one rendered prompt slice. */
 export function emitPromptOmissions(
   messages: readonly Message[],
   onDisclosure: ((disclosure: Disclosure) => void) | undefined,
+  sentImages = 0,
 ): void {
   if (!onDisclosure) return;
-  const { images, thinkingBlocks } = promptOmissions(messages);
+  const { images, thinkingBlocks } = promptOmissions(messages, sentImages);
   if (images > 0) onDisclosure(promptImagesFlattenedDisclosure(images));
   if (thinkingBlocks > 0) onDisclosure(promptThinkingOmittedDisclosure(thinkingBlocks));
 }

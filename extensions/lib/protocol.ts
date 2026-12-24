@@ -124,11 +124,40 @@ export interface AcpAuthMethod {
   description?: string;
 }
 
+export interface AcpPromptCapabilities {
+  image?: boolean;
+  audio?: boolean;
+  embeddedContext?: boolean;
+}
+
+export interface AcpAgentCapabilities {
+  loadSession?: boolean;
+  promptCapabilities?: AcpPromptCapabilities;
+  sessionCapabilities?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
 export interface AcpInitializeResult {
   protocolVersion: number;
   agentInfo?: AcpImplementation;
-  agentCapabilities?: Record<string, unknown>;
+  agentCapabilities?: AcpAgentCapabilities;
   authMethods?: AcpAuthMethod[];
+}
+
+/** Text and inline image blocks accepted in `session/prompt` and MCP results. */
+export type AcpContentBlock = AcpTextContent | AcpImageContent;
+
+export interface AcpTextContent {
+  type: "text";
+  text: string;
+}
+
+export interface AcpImageContent {
+  type: "image";
+  /** Base64-encoded image bytes, without a data-URL prefix. */
+  data: string;
+  mimeType: string;
+  uri?: string;
 }
 
 export interface AcpAuthenticateResult {
@@ -187,6 +216,10 @@ export interface AcpConfigSelectOption {
   value: string;
   name: string;
   description?: string | null;
+  /** Vibe-specific option metadata, when the agent supplies it. */
+  _meta?: Record<string, unknown> | null;
+  /** Tolerate hosts that expose ACP's `field_meta` alias as `fieldMeta`. */
+  fieldMeta?: Record<string, unknown> | null;
 }
 
 export interface AcpConfigOption {
@@ -298,6 +331,11 @@ export interface AcpMcpServer {
   type: "http";
   url: string;
   headers: Array<{ name: string; value: string }>;
+}
+
+/** Image blocks may be sent only when the agent explicitly advertises them. */
+export function supportsImagePrompt(init: AcpInitializeResult): boolean {
+  return init.agentCapabilities?.promptCapabilities?.image === true;
 }
 
 /** `session/close` exists in v1 only when the agent advertises it. */

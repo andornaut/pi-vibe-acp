@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Remove case-insensitive `(Mistral hosted)` suffixes from discovered model display names without changing model IDs.
+- Send supported Pi images as ACP base64/MIME blocks on cold, delta and instructions-update prompts and bridged tool
+  results. Advertise image input only when runtime and per-model metadata allow it, include images in transcript
+  fingerprints, and disclose only images that still flatten to placeholders.
 - Export the provider, model discovery and session pool, and drop the provider's import of the Pi CLI, so another host
   can reuse them. `agentDir` names the folder of `pi-bridge.toml` for a host that bundles the module.
 - Stop approving Vibe's permission requests by default. Provider turns refuse them in bridge-only mode and otherwise
