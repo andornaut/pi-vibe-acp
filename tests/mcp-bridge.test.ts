@@ -31,8 +31,8 @@ function spawnCount(path: string): number {
   return readFileSync(path, "utf8").trim().split("\n").filter(Boolean).length;
 }
 
-function fakeModel(id = "fake-one"): Model<typeof VIBE_API_ID> {
-  return modelFromDiscovery({ id, name: `Fake (${id})`, thinkingLevels: ["off", "low", "high"] });
+function fakeModel(id = "fake-one", imageInput = false): Model<typeof VIBE_API_ID> {
+  return modelFromDiscovery({ id, name: `Fake (${id})`, thinkingLevels: ["off", "low", "high"], imageInput });
 }
 
 function transcript(messages: Message[]): TranscriptContext {
@@ -158,9 +158,14 @@ test("loopback bridge escalates long calls and settles them through bridge_poll_
       method: "tools/call",
       params: { name: "bridge_poll_result", arguments: { callId: parks[0]!.callId } },
     });
-    assert.equal(bridge.completePark(parks[0]!.callId, { text: "done!", isError: false }), true);
+    assert.equal(bridge.completePark(parks[0]!.callId, {
+      text: "done!",
+      images: [{ type: "image", data: "aGk=", mimeType: "image/png" }],
+      isError: false,
+    }), true);
     const polled = await pollPromise;
     assert.equal(polled.body.result.content[0].text, "done!");
+    assert.deepEqual(polled.body.result.content[1], { type: "image", data: "aGk=", mimeType: "image/png" });
     assert.notEqual(polled.body.result.isError, true);
   } finally {
     await bridge.close();
@@ -251,9 +256,14 @@ test("loopback bridge authenticates, lists tools, parks calls, and settles them"
     await waitFor(() => parks.length === 1, "bridge park");
     assert.equal(parks[0]!.toolName, "codemode");
     assert.deepEqual(parks[0]!.args, { code: "return 42" });
-    assert.equal(bridge.completePark(parks[0]!.callId, { text: "42", isError: false }), true);
+    assert.equal(bridge.completePark(parks[0]!.callId, {
+      text: "42",
+      images: [{ type: "image", data: "aGz=", mimeType: "image/jpeg" }],
+      isError: false,
+    }), true);
     const settled = await pending;
     assert.equal(settled.body.result.content[0].text, "42");
+    assert.deepEqual(settled.body.result.content[1], { type: "image", data: "aGz=", mimeType: "image/jpeg" });
     assert.notEqual(settled.body.result.isError, true);
   } finally {
     await bridge.close();
@@ -316,6 +326,75 @@ test("bridged tool calls become real Pi tool calls and resume the same Vibe turn
     assert.equal(report.newSession?.mcpServers?.[0]?.name, "pi");
     assert.ok(report.mcpTools?.includes("codemode"), "the bridge advertised codemode");
     assert.ok(report.mcpTools?.includes("bridge_poll_result"), "the bridge advertised the poll tool");
+  } finally {
+    await pool.reset();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("bridged tool results carry real image blocks and no flattening disclosure", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-vibe-mcp-image-"));
+  const reportPath = join(dir, "report.json");
+  const pool = new VibeSessionPool();
+  const disclosures: Array<{ key: string }> = [];
+  const toolDefs = [
+    { name: "codemode", description: "Run code", parameters: { type: "object", properties: { code: { type: "string" } } } },
+  ];
+  const runtime = createVibeRuntime({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ permission: "approve", bridge: true }),
+    getActiveTools: () => toolDefs,
+    recordDisclosure: (entry) => disclosures.push(entry),
+    args: [FAKE_AGENT, "--behavior", "mcp-tool", "--report", reportPath, "--image-capability", "true"],
+  });
+  runtime.provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+  const system: Message = {
+    role: "system",
+    content: "Use the tools.",
+    toolsAdded: toolDefs,
+    timestamp: Date.now(),
+  };
+  const user: Message = { role: "user", content: "run it", timestamp: Date.now() };
+
+  try {
+    const first = doneMessage(
+      await collectEvents(runtime.provider.streamSimple!(fakeModel("fake-one", true), transcript([system, user]), {})),
+    );
+    const [call] = toolCallsOf(first);
+    assert.equal(first.stopReason, "toolUse");
+    const result: ToolResultMessage = {
+      role: "toolResult",
+      toolCallId: call!.id,
+      toolName: "codemode",
+      content: [
+        { type: "text", text: "pixels" },
+        { type: "image", data: "aGk=", mimeType: "image/png" },
+      ],
+      isError: false,
+      timestamp: Date.now(),
+    };
+    const second = doneMessage(
+      await collectEvents(
+        runtime.provider.streamSimple!(
+          // A parked resume does not apply the newly requested model. Image
+          // delivery must follow fake-one, which is actually running.
+          fakeModel("fake-two", false),
+          transcript([system, user, first, result]),
+          {},
+        ),
+      ),
+    );
+    assert.equal(second.stopReason, "stop");
+
+    await pool.reset();
+    const report = JSON.parse(readFileSync(reportPath, "utf8"));
+    assert.deepEqual(report.mcpResults[0], [
+      { type: "text", text: "pixels" },
+      { type: "image", data: "aGk=", mimeType: "image/png" },
+    ]);
+    assert.equal(disclosures.some((entry) => entry.key === "vibe-prompt-images-flattened"), false);
+    assert.equal(disclosures.some((entry) => entry.key.startsWith("vibe-tool-result-images-omitted")), false);
   } finally {
     await pool.reset();
     rmSync(dir, { recursive: true, force: true });

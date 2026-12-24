@@ -14,7 +14,7 @@ import {
   resolvePromptMaxTimeoutMs,
 } from "../extensions/lib/acp-client.js";
 import { explainTurnError } from "../extensions/lib/vibe.js";
-import { supportsSessionClose } from "../extensions/lib/protocol.js";
+import { supportsImagePrompt, supportsSessionClose } from "../extensions/lib/protocol.js";
 import { fakeAgent, delay, waitFor } from "./helpers.js";
 
 function refusalMarker(agent: ReturnType<typeof fakeAgent>): string {
@@ -31,6 +31,32 @@ function connect(agent: ReturnType<typeof fakeAgent>, overrides: Partial<Constru
     ...overrides,
   });
 }
+
+test("session/prompt sends inline image data and MIME types when advertised", async (t) => {
+  const agent = fakeAgent("normal");
+  agent.args.push("--image-capability", "true");
+  t.after(agent.cleanup);
+  const client = connect(agent);
+  const content = [
+    { type: "text" as const, text: "look" },
+    { type: "image" as const, data: "aGk=", mimeType: "image/png" },
+  ];
+  try {
+    const init = await client.initialize({ name: "pi", version: "test" });
+    assert.equal(supportsImagePrompt(init), true);
+    const session = await client.newSession(agent.dir);
+    await client.prompt(session.sessionId, content);
+  } finally {
+    await client.dispose();
+  }
+  assert.deepEqual(agent.report().promptContents[0], content);
+});
+
+test("image prompt support is opt-in, never inferred from protocol v1", () => {
+  assert.equal(supportsImagePrompt({ protocolVersion: 1 }), false);
+  assert.equal(supportsImagePrompt({ protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: false } } }), false);
+  assert.equal(supportsImagePrompt({ protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true } } }), true);
+});
 
 test("survives unusable stdout lines and still answers", async () => {
   const agent = fakeAgent("garbage");

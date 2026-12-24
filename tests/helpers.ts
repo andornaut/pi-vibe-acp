@@ -70,6 +70,8 @@ export interface FakeReport {
   loadSession: { cwd?: string; sessionId?: string; mcpServers?: unknown[] } | null;
   /** Prompt texts this agent received, in order. */
   prompts: string[];
+  /** Raw ACP prompt blocks, including inline images. */
+  promptContents: Array<Array<Record<string, unknown>>>;
   configOptions: Array<{ configId: string; value: string }>;
   /** Mode ids received through the dedicated session/set_mode method. */
   modes: string[];
@@ -85,6 +87,8 @@ export interface FakeReport {
   clientCapabilities: Record<string, unknown> | null;
   /** Remote names the fake agent saw from the MCP bridge's tools/list. */
   mcpTools?: string[];
+  /** Raw content returned by bridged MCP tools. */
+  mcpResults?: Array<Array<Record<string, unknown>>>;
   /** Answers this client gave to the agent's fs and terminal requests. */
   clientToolResults: Array<{
     method: string;

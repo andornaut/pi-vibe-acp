@@ -58,6 +58,18 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
 - **Live model discovery**: models, supported thinking levels, and reported
   context limits are queried directly from `vibe-acp`, without sending a model
   prompt. When a limit isn't reported, Pi uses the bundled model default.
+  Case-insensitive `(Mistral hosted)` display-name suffixes are removed without
+  changing the model IDs used for selection and persisted settings.
+- **Image input follows the runtime and the model**: Pi advertises image input
+  only when ACP's `promptCapabilities.image` is true and Vibe's option or catalog
+  metadata explicitly marks the model as vision-capable. Missing, conflicting,
+  or multi-account-ambiguous metadata stays text-only. Supported Pi image blocks
+  travel as base64 data and MIME types beside the unchanged text render on cold,
+  delta, and instructions-update prompts, and in bridged tool results. Transcript
+  fingerprints include each image's MIME type and payload digest, so editing an
+  attachment cannot be mistaken for an unchanged text message. Vibe accepts PNG,
+  JPEG, GIF, and WebP images, at most eight per prompt within its size limits;
+  anything it would reject keeps its established text rendering and is disclosed.
 - **Warm ACP sessions**: consecutive turns in the same Pi conversation reuse
   the live `vibe-acp` session and send only the incremental delta, computing
   per-turn token deltas from Vibe's session-cumulative usage counters. A branch
@@ -370,9 +382,12 @@ happening silently. Each occurrence is recorded as a custom Pi session entry
 (`vibe-acp-disclosure`, outside the model's context) so it survives restarts,
 and a notice is shown once per Pi session and cause:
 
-- Images attached to the conversation reach Vibe only as text placeholders
-  (`[image attached]` / `[image output]`); ACP prompt text carries no image
-  content.
+- A prompt image that cannot be sent as an ACP image block reaches Vibe only as
+  its text placeholder (`[image attached]` / `[image output]`). Images actually
+  sent with their data and MIME type do not emit this flattening disclosure; the
+  placeholder remains in the prompt text render for compatibility. Direct tool
+  results keep their established text unchanged, and any image omitted there has
+  a separate disclosure.
 - Prior assistant thinking blocks are omitted when Pi replays the conversation.
 - With the MCP bridge off, Pi's `tools`, `mcp_servers`, `rules`, and `docs`
   prompt sections are dropped because Vibe cannot act on them.

@@ -52,15 +52,40 @@ function userMessage(text: string): Message {
   return { role: "user", content: text, timestamp: Date.now() };
 }
 
+function imageUserMessage(text: string, data: string, mimeType = "image/png"): Message {
+  return {
+    role: "user",
+    content: [{ type: "text", text }, { type: "image", data, mimeType }],
+    timestamp: Date.now(),
+  };
+}
+
+function imageToolResultMessage(
+  toolCallId: string,
+  text: string,
+  data: string,
+  mimeType = "image/png",
+): Message {
+  return {
+    role: "toolResult",
+    toolCallId,
+    toolName: "tool",
+    content: [{ type: "text", text }, { type: "image", data, mimeType }],
+    isError: false,
+    timestamp: Date.now(),
+  };
+}
+
 function systemMessage(text: string): Message {
   return { role: "system", content: text, timestamp: Date.now() };
 }
 
-function fakeModel(id = "fake-one"): Model<typeof VIBE_API_ID> {
+function fakeModel(id = "fake-one", imageInput = false): Model<typeof VIBE_API_ID> {
   return modelFromDiscovery({
     id,
     name: `Fake (${id})`,
     thinkingLevels: ["off", "low", "high"],
+    imageInput,
   });
 }
 
@@ -95,6 +120,12 @@ async function collectEvents(
   return events;
 }
 
+function doneMessage(events: AssistantMessageEvent[]): AssistantMessage {
+  const last = events.at(-1);
+  assert.equal(last?.type, "done");
+  return (last as Extract<AssistantMessageEvent, { type: "done" }>).message;
+}
+
 test("buildThinkingLevelMap marks unsupported levels null so Pi only offers advertised ones", () => {
   const large = modelFromDiscovery({
     id: "mistral-large-4-0",
@@ -118,6 +149,34 @@ test("buildThinkingLevelMap marks unsupported levels null so Pi only offers adve
   assert.equal(noThinking.reasoning, false);
   assert.equal(buildThinkingLevelMap(["off"]), undefined);
   assert.deepEqual(getSupportedThinkingLevels(noThinking), ["off"]);
+});
+
+test("model discovery strips hosted display suffixes without changing ids or other names", () => {
+  const hosted = modelFromDiscovery({
+    id: "glm-5-3",
+    name: "GLM 5.3 (Mistral hosted)",
+    thinkingLevels: ["off"],
+    imageInput: true,
+  });
+  assert.equal(hosted.id, "glm-5-3");
+  assert.equal(hosted.name, "GLM 5.3");
+  assert.deepEqual(hosted.input, ["text", "image"]);
+
+  const mixedCase = modelFromDiscovery({
+    id: "fake-two",
+    name: "Fake Two (mistral HOSTED)  ",
+    thinkingLevels: ["off"],
+  });
+  assert.equal(mixedCase.id, "fake-two");
+  assert.equal(mixedCase.name, "Fake Two");
+  assert.deepEqual(mixedCase.input, ["text"]);
+
+  const ordinary = modelFromDiscovery({
+    id: "custom",
+    name: "Mistral hosted model (custom)",
+    thinkingLevels: ["off"],
+  });
+  assert.equal(ordinary.name, "Mistral hosted model (custom)");
 });
 
 test("isVibeAcpAvailable detects an executable binary and rejects missing ones", () => {
@@ -185,6 +244,127 @@ test("discoverVibeModels queries models and per-model thinking levels over ACP",
   ]);
   assert.notEqual(report.env.VIBE_HOME, process.env.VIBE_HOME);
   assert.equal(existsSync(report.env.VIBE_HOME), false, "staged VIBE_HOME was not cleaned up");
+}));
+
+test("discovery advertises images only when runtime and per-model metadata allow them", withTempDir(async (dir) => {
+  const vibeHome = join(dir, "vibe-home");
+  mkdirSync(vibeHome);
+  writeFileSync(join(vibeHome, "model_catalog_cache.json"), JSON.stringify({
+    account: {
+      payload: {
+        models: [
+          { id: "fake-one", capabilities: { vision: true } },
+          // Direct option metadata also says false below; either source must win.
+          { id: "fake-two", capabilities: { vision: true } },
+        ],
+      },
+    },
+  }));
+  const choices = JSON.stringify([
+    { name: "GLM 5.3 (Mistral hosted)" },
+    { name: "Text model (mistral HOSTED)", _meta: { supports_images: false } },
+  ]);
+  const reportPath = join(dir, "report.json");
+  const models = await discoverVibeModels({
+    cwd: dir,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--report", reportPath, "--image-capability", "true", "--model-choices", choices],
+    env: { ...process.env, VIBE_HOME: vibeHome },
+    fresh: true,
+  });
+
+  assert.deepEqual(models.map((model) => model.id), ["fake-one", "fake-two"]);
+  assert.deepEqual(models.map((model) => model.name), ["GLM 5.3", "Text model"]);
+  assert.deepEqual(models.map((model) => model.input), [["text", "image"], ["text"]]);
+
+  const withoutRuntimeSupport = await discoverVibeModels({
+    cwd: dir,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--report", join(dir, "text-report.json"), "--model-choices", choices],
+    env: { ...process.env, VIBE_HOME: vibeHome },
+    fresh: true,
+  });
+  assert.deepEqual(withoutRuntimeSupport.map((model) => model.input), [["text"], ["text"]]);
+
+  for (const [label, catalog] of [
+    ["missing", undefined],
+    ["conflicting", [
+      { id: "fake-one", capabilities: { vision: true } },
+      { id: "fake-one", capabilities: { vision: false } },
+    ]],
+  ] as const) {
+    const home = join(dir, `${label}-home`);
+    mkdirSync(home);
+    if (catalog) {
+      writeFileSync(join(home, "model_catalog_cache.json"), JSON.stringify({
+        account: { payload: { models: catalog } },
+      }));
+    }
+    const unknownMetadata = await discoverVibeModels({
+      cwd: dir,
+      command: process.execPath,
+      args: [
+        FAKE_AGENT,
+        "--report", join(dir, `${label}-report.json`),
+        "--image-capability", "true",
+        "--model-choices", choices,
+      ],
+      env: { ...process.env, VIBE_HOME: home },
+      fresh: true,
+    });
+    assert.deepEqual(unknownMetadata.map((model) => model.input), [["text"], ["text"]], label);
+  }
+
+  const conflictingChoices = JSON.stringify([
+    { name: "Conflict", _meta: { supports_images: true, supportsImages: false } },
+    {
+      name: "Nested conflict",
+      fieldMeta: { supports_images: false },
+      _meta: { supports_images: true, capabilities: { vision: false } },
+    },
+  ]);
+  const conflictingMetadata = await discoverVibeModels({
+    cwd: dir,
+    command: process.execPath,
+    args: [
+      FAKE_AGENT,
+      "--report", join(dir, "metadata-conflict-report.json"),
+      "--image-capability", "true",
+      "--model-choices", conflictingChoices,
+    ],
+    env: { ...process.env, VIBE_HOME: vibeHome },
+    fresh: true,
+  });
+  assert.deepEqual(conflictingMetadata.map((model) => model.input), [["text"], ["text"]]);
+
+  // The child writes a new catalog only in its staged home during session/new.
+  // Discovery must read that file, not require a pre-existing source cache.
+  const generatedHome = join(dir, "generated-home");
+  mkdirSync(generatedHome);
+  const generatedCatalog = JSON.stringify({
+    account: {
+      payload: {
+        models: [
+          { id: "fake-one", capabilities: { vision: true } },
+          { id: "fake-two", capabilities: { vision: true } },
+        ],
+      },
+    },
+  });
+  const generated = await discoverVibeModels({
+    cwd: dir,
+    command: process.execPath,
+    args: [
+      FAKE_AGENT,
+      "--report", join(dir, "generated-report.json"),
+      "--image-capability", "true",
+      "--model-choices", choices,
+      "--write-model-catalog", generatedCatalog,
+    ],
+    env: { ...process.env, VIBE_HOME: generatedHome },
+    fresh: true,
+  });
+  assert.deepEqual(generated.map((model) => model.input), [["text", "image"], ["text"]]);
 }));
 
 for (const [behavior, secondaryWindow] of [
@@ -371,6 +551,15 @@ test("prompt renderers format cold transcripts and keep single-user deltas clean
   const fp1 = fingerprintMessages([userMessage("a")]);
   const fp2 = fingerprintMessages([userMessage("b")]);
   assert.notEqual(fp1, fp2);
+  // Text-only fingerprints remain compatible with persisted sync points.
+  assert.equal(fp1, "d3e97820841cc4eb4fee2abe8b23933831b5acf1184ab66979034ed75dfa627f");
+
+  const imageA = imageUserMessage("a", "aGk=");
+  const imageB = imageUserMessage("a", "aGz=");
+  const imageOtherMime = imageUserMessage("a", "aGk=", "image/jpeg");
+  assert.notEqual(fingerprintMessages([imageA]), fingerprintMessages([imageB]));
+  assert.notEqual(fingerprintMessages([imageA]), fingerprintMessages([imageOtherMime]));
+  assert.equal(renderDeltaPrompt([imageA]), "a\n[image attached]");
 });
 
 for (const behavior of ["provider-context", "provider-no-context", "provider-estimated-fit"]) {
@@ -469,6 +658,134 @@ test("provider streams thinking, text, status, and reuses warm session with delt
   assert.match(report.prompts[0], /Stay brief\./);
   assert.equal(report.prompts[1], "Second question");
   assert.equal(report.closeSession, true);
+}));
+
+test("provider sends real images with cold, delta and instructions-update prompts", withTempDir(async (dir) => {
+  const reportPath = join(dir, "report.json");
+  const pool = new VibeSessionPool();
+  const disclosures: Array<{ key: string }> = [];
+  const provider = createVibeProvider({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ permission: "deny" }),
+    recordDisclosure: (entry) => disclosures.push(entry),
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", reportPath, "--image-capability", "true"],
+  });
+  provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+  const model = fakeModel("fake-one", true);
+
+  try {
+    const firstMessages: Message[] = [systemMessage("Stay brief."), imageUserMessage("first", "aGk=")];
+    const msg1 = doneMessage(await collectEvents(provider.streamSimple!(model, transcript(firstMessages))));
+
+    // A delta can carry a tool-result image just like a user image.
+    const secondMessages: Message[] = [
+      ...firstMessages,
+      msg1,
+      imageToolResultMessage("tool-1", "second", "aGz=", "image/jpeg"),
+    ];
+    const msg2 = doneMessage(await collectEvents(provider.streamSimple!(model, transcript(secondMessages))));
+
+    // Changing only the system message reuses the conversation and rides with
+    // the next delta, which carries its own image too.
+    const thirdMessages: Message[] = [
+      systemMessage("Be exact."),
+      ...secondMessages.slice(1),
+      msg2,
+      imageUserMessage("third", "aGT=", "image/webp"),
+    ];
+    await collectEvents(provider.streamSimple!(model, transcript(thirdMessages)));
+  } finally {
+    await pool.reset();
+  }
+
+  const report = JSON.parse(readFileSync(reportPath, "utf8")) as FakeReport;
+  assert.equal(report.promptContents.length, 3);
+  const imagesAt = (index: number) => report.promptContents[index]!.filter((block) => block.type === "image");
+  assert.deepEqual(imagesAt(0), [{ type: "image", data: "aGk=", mimeType: "image/png" }]);
+  assert.deepEqual(imagesAt(1), [{ type: "image", data: "aGz=", mimeType: "image/jpeg" }]);
+  assert.deepEqual(imagesAt(2), [{ type: "image", data: "aGT=", mimeType: "image/webp" }]);
+
+  // The established text render is unchanged and still carries placeholders.
+  assert.match(report.prompts[0]!, /first\n\[image attached\]/);
+  assert.equal(report.prompts[1], "Tool (tool):\nsecond\n[image output]");
+  assert.match(report.prompts[2]!, /<system_instructions_update>/);
+  assert.match(report.prompts[2]!, /third\n\[image attached\]/);
+  assert.equal(disclosures.some((entry) => entry.key === "vibe-prompt-images-flattened"), false);
+}));
+
+test("editing an image diverges the warm transcript instead of reusing identical text", withTempDir(async (dir) => {
+  const reportPath = join(dir, "report.json");
+  const pool = new VibeSessionPool();
+  const provider = createVibeProvider({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ permission: "deny" }),
+    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", reportPath, "--image-capability", "true"],
+  });
+  provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+  const model = fakeModel("fake-one", true);
+
+  try {
+    const firstMessages: Message[] = [imageUserMessage("same text", "aGk=")];
+    const msg1 = doneMessage(await collectEvents(provider.streamSimple!(model, transcript(firstMessages))));
+    const editedMessages: Message[] = [
+      imageUserMessage("same text", "aGz="),
+      msg1,
+      userMessage("next"),
+    ];
+    await collectEvents(provider.streamSimple!(model, transcript(editedMessages)));
+    assert.equal(pool.getLastDecision(dir)?.reason, "transcript-divergence");
+  } finally {
+    await pool.reset();
+  }
+
+  const report = JSON.parse(readFileSync(reportPath, "utf8")) as FakeReport;
+  const lastPrompt = report.prompts.at(-1)!;
+  const lastContent = report.promptContents.at(-1)!;
+  assert.match(lastPrompt, /same text/);
+  assert.match(lastPrompt, /next/);
+  assert.deepEqual(
+    lastContent.filter((block) => block.type === "image"),
+    [{ type: "image", data: "aGz=", mimeType: "image/png" }],
+  );
+}));
+
+test("image delivery follows the model confirmed by configuration, not the requested one", withTempDir(async (dir) => {
+  const reportPath = join(dir, "report.json");
+  const pool = new VibeSessionPool();
+  const disclosures: Array<{ key: string }> = [];
+  const provider = createVibeProvider({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ permission: "deny" }),
+    recordDisclosure: (entry) => disclosures.push(entry),
+    args: [FAKE_AGENT, "--behavior", "config-stale", "--report", reportPath, "--image-capability", "true"],
+  });
+  provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+
+  try {
+    const firstMessages: Message[] = [imageUserMessage("first", "aGk=")];
+    const msg1 = doneMessage(
+      await collectEvents(provider.streamSimple!(fakeModel("fake-one", false), transcript(firstMessages))),
+    );
+    const secondMessages: Message[] = [...firstMessages, msg1, imageUserMessage("second", "aGz=")];
+    await collectEvents(
+      provider.streamSimple!(fakeModel("fake-two", true), transcript(secondMessages)),
+    );
+  } finally {
+    await pool.reset();
+  }
+
+  const report = JSON.parse(readFileSync(reportPath, "utf8")) as FakeReport;
+  assert.equal(report.promptContents.length, 2);
+  for (const content of report.promptContents) {
+    assert.equal(content.some((block) => block.type === "image"), false);
+  }
+  assert.equal(
+    disclosures.filter((entry) => entry.key === "vibe-prompt-images-flattened").length,
+    2,
+  );
 }));
 
 test("provider coalesces a burst of small deltas without losing text", withTempDir(async (dir) => {
