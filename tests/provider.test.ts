@@ -740,7 +740,7 @@ test("bridge opt-in does not bypass approval for Vibe-native tools", withTempDir
   assert.deepEqual(report.permissionOutcomes, ["selected:allow_once"]);
 }));
 
-test("default settings answer Vibe's requests with no dialog, like Pi's own tools", withTempDir(async (dir) => {
+test("default settings refuse Vibe's own requests in bridge-only mode", withTempDir(async (dir) => {
   const reportPath = join(dir, "report.json");
   const pool = new VibeSessionPool();
   const prompts: string[] = [];
@@ -766,6 +766,38 @@ test("default settings answer Vibe's requests with no dialog, like Pi's own tool
   );
   assert.equal(events.at(-1)?.type, "done");
   assert.deepEqual(prompts, []);
+
+  await pool.reset();
+  const report = JSON.parse(readFileSync(reportPath, "utf8"));
+  assert.deepEqual(report.permissionOutcomes, ["cancelled"]);
+}));
+
+test("default settings show Vibe's requests when its own tools are on", withTempDir(async (dir) => {
+  const reportPath = join(dir, "report.json");
+  const pool = new VibeSessionPool();
+  const prompts: string[] = [];
+
+  const provider = createVibeProvider({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ bridgeOnly: false }),
+    ui: {
+      hasUI: () => true,
+      confirm: async (title, message) => {
+        prompts.push(`${title}: ${message}`);
+        return true;
+      },
+    },
+    args: [FAKE_AGENT, "--report", reportPath],
+  });
+
+  provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+
+  const events = await collectEvents(
+    provider.streamSimple!(fakeModel("fake-one"), transcript([userMessage("Run ls")])),
+  );
+  assert.equal(events.at(-1)?.type, "done");
+  assert.equal(prompts.length, 1);
 
   await pool.reset();
   const report = JSON.parse(readFileSync(reportPath, "utf8"));

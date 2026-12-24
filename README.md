@@ -102,10 +102,10 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   come from Vibe's `available_commands_update`; until that arrives every
   candidate is quoted. Quoted token counts are recorded as a log-only
   disclosure.
-- **Permissions like Pi's own tools**: a provider turn does not open a dialog
-  per action. Requests default to `approve`, the same posture Pi takes for its
-  own tool calls; `ask` restores a dialog per action pattern, and `deny` refuses
-  them. Set it with `/vibe mode`, `/vibe permission`, or the env vars
+- **Permission requests are not approved by default**: Vibe's requests for its
+  own tools are refused in bridge-only mode. With bridge-only off they open a
+  dialog per action pattern, or are refused without a UI. `approve` accepts
+  them without a dialog. Set it with `/vibe mode`, `/vibe permission`, or the env vars
   `PI_VIBE_ACP_MODE` / `PI_VIBE_ACP_PERMISSION`.
 - **Account scope attestation**: before a turn and before reusing or restoring
   a session, the provider reads the signed-in Vibe account (`_auth/status`,
@@ -182,7 +182,7 @@ Pi's conversation.
 |---|---|---|
 | `prompt` | — | Task for Vibe. Required. |
 | `cwd` | current dir | Working directory for the Vibe session. A leading `@` is stripped. |
-| `permission` | `approve` | How to answer Vibe's tool-permission requests: `approve` (no dialog), `ask` (prompt per pattern, needs a UI), `deny`. |
+| `permission` | `ask`, or `deny` without a UI | How to answer Vibe's tool-permission requests: `approve` (no dialog), `ask` (prompt per pattern, needs a UI), `deny`. |
 | `mode` | Vibe's config | Vibe approval policy for the session: `ask`, `accept-edits`, `smart-approve`, `auto-approve`. |
 | `model` | Vibe's config | Vibe model alias, spelled exactly as `vibe-acp` reports it. |
 | `thinking` | Vibe's config | `off`, `low`, `medium`, `high`, `xhigh`, `max`. |
