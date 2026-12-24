@@ -63,9 +63,13 @@ function bridgedRuntimeNote(
     ...(bridged.includes("codemode")
       ? ["Use the pi server's `codemode` tool to batch multiple Pi tool calls in one script when several actions are needed."]
       : []),
-    bridgeOnly
-      ? "Vibe's own built-in tools are disabled in this session; every action must go through the bridged Pi tools."
-      : "Use Vibe's own built-in tools only as a fallback when no bridged Pi tool covers the action.",
+    ...(bridgeOnly
+      ? [
+          "Vibe's own built-in tools are disabled in this session; every action must go through the bridged Pi tools.",
+          "Vibe may still list its own tools, such as `read_file`, `bash` or `file_system.*`. Never call them: each call is refused with \"Tool execution denied by approval policy\". That refusal only means the wrong tool was called. It says nothing about the action itself, so do the action with the bridged Pi tool, which applies the user's real permissions.",
+          `If the bridged tools are not listed directly, call them inside \`run_typescript\` as \`tools.mcp_pi.<tool>\` (for example \`tools.mcp_pi.${bridged[0]}\`); \`search_tool_functions\` shows their arguments.`,
+        ]
+      : ["Use Vibe's own built-in tools only as a fallback when no bridged Pi tool covers the action."]),
   ];
   if (delegated && delegated.length > 0) {
     lines.push(`Pi also executes these actions through ACP delegation: ${delegated.join(", ")}.`);
