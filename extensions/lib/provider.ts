@@ -16,7 +16,6 @@ import {
   type ToolCall,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import { fileURLToPath } from "node:url";
 import type { AcpClientCapabilities } from "./protocol.js";
 import {
@@ -47,6 +46,7 @@ import {
   type BridgeToolDef,
   type ProviderToolSource,
 } from "./provider-tools.js";
+import { estimateTokens } from "./tokens.js";
 import { VIBE_PERMISSIONS, type VibePermission } from "./vibe.js";
 
 /** Coalesce rapid Vibe chunks before pushing to Pi so the TUI does not re-render per token. */
@@ -110,6 +110,8 @@ export interface CreateVibeProviderOptions {
   /** Extra args passed to the ACP binary (used by tests with fake-agent). */
   args?: string[];
   abortGraceMs?: number;
+  /** Folder holding `pi-bridge.toml`, for a host that bundles this module away from `agents/`. */
+  agentDir?: string;
 }
 
 async function readProviderEnv(ctx: AuthContext): Promise<ProviderEnv | undefined> {
@@ -163,7 +165,10 @@ function setEnvValue(env: NodeJS.ProcessEnv, name: string, value: string): void 
  * written to the user's `~/.vibe` config. Existing `VIBE_AGENT_PATHS` entries
  * are preserved.
  */
-export function applyBridgeOnlyEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function applyBridgeOnlyEnv(
+  env: NodeJS.ProcessEnv,
+  agentDir: string = BRIDGE_ONLY_AGENT_DIR,
+): NodeJS.ProcessEnv {
   const rawPaths = readEnvVar(env, "VIBE_AGENT_PATHS");
   const paths: string[] = [];
   if (rawPaths) {
@@ -178,7 +183,7 @@ export function applyBridgeOnlyEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
       // Vibe parses this list as JSON; an unreadable value was already ignored.
     }
   }
-  if (!paths.includes(BRIDGE_ONLY_AGENT_DIR)) paths.push(BRIDGE_ONLY_AGENT_DIR);
+  if (!paths.includes(agentDir)) paths.push(agentDir);
   setEnvValue(env, "VIBE_DEFAULT_AGENT", BRIDGE_ONLY_AGENT_NAME);
   setEnvValue(env, "VIBE_AGENT_PATHS", JSON.stringify(paths));
   return env;
@@ -357,7 +362,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
       settings.permission ?? parsePermissionEnv(readEnvVar(env, "PI_VIBE_ACP_PERMISSION"));
     const bridge = bridgeEnabled(settings, env);
     const bridgeOnly = bridge && bridgeOnlyEnabled(settings, env);
-    if (bridgeOnly) applyBridgeOnlyEnv(env);
+    if (bridgeOnly) applyBridgeOnlyEnv(env, deps.agentDir);
     const resolvedThinking = resolveThinkingLevel(model, options);
     return {
       env,

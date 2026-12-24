@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Export the provider, model discovery and session pool, and drop the provider's import of the Pi CLI, so another host
+  can reuse them. `agentDir` names the folder of `pi-bridge.toml` for a host that bundles the module.
+
 ## [0.10.0] - 2026-12-23
 
 - Make bridge-only the default for provider turns: Vibe's native tools are

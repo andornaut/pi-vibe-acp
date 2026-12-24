@@ -3,6 +3,12 @@
   "version": "0.10.0",
   "description": "Mistral Vibe for Pi: Vibe's models in Pi's /model picker over ACP (vibe-acp), plus a delegation tool, with streaming, permission control, and token accounting.",
   "type": "module",
+  "exports": {
+    "./provider": "./extensions/lib/provider.ts",
+    "./models": "./extensions/lib/provider-models.ts",
+    "./session": "./extensions/lib/provider-session.ts",
+    "./package.json": "./package.json"
+  },
   "license": "MIT",
   "author": "Juan Benjumea",
   "keywords": [
@@ -49,6 +55,14 @@
     "@earendil-works/pi-coding-agent": "*",
     "@earendil-works/pi-tui": "*",
     "typebox": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "@earendil-works/pi-tui": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.8.0",
