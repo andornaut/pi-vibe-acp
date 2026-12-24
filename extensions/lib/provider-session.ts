@@ -488,7 +488,7 @@ export class VibeSessionPool {
   /** A resume point dropped because the claim could not be taken for an environmental reason. */
   private readonly unclaimed = new Map<string, string>();
   /** How long a resident worker may sit idle before it is closed. 0 disables. */
-  private readonly idleReapMs: number;
+  private idleReapMs: number;
   /** Durable hook for completed sync points; failures never break a turn. */
   private readonly onPersist?: (record: PersistedVibeSessionRecord) => void;
 
@@ -498,6 +498,13 @@ export class VibeSessionPool {
   } = {}) {
     this.idleReapMs = options.idleReapMs ?? DEFAULT_IDLE_REAP_MS;
     this.onPersist = options.onPersist;
+  }
+
+  /** Change the idle limit, for resident workers too: their wait starts again with the new limit. */
+  setIdleReapMs(idleReapMs: number): void {
+    if (idleReapMs === this.idleReapMs) return;
+    this.idleReapMs = idleReapMs;
+    for (const [key, session] of this.sessions) this.armIdleReap(key, session);
   }
 
   getStatus(cwd: string, sessionId?: string): WarmSessionInfo | undefined {

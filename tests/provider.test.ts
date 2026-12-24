@@ -1209,6 +1209,26 @@ test("a Vibe session another Pi process holds is not restored here", withTempDir
   }
 }));
 
+test("a new idle limit applies to a session that is already open", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool({ idleReapMs: 60_000 });
+  try {
+    await pool.runTurn({
+      cwd: dir,
+      sessionId: "s1",
+      model: "fake-two",
+      permission: "deny",
+      command: process.execPath,
+      args: [FAKE_AGENT, "--behavior", "provider-multi"],
+      messages: [systemMessage("Stay brief."), userMessage("First question")],
+    });
+    assert.ok(pool.getStatus(dir, "s1"));
+    pool.setIdleReapMs(60);
+    await waitFor(() => pool.getStatus(dir, "s1") === undefined, "worker to be idle-reaped");
+  } finally {
+    await pool.reset();
+  }
+}));
+
 test("a conversation this process runs is claimed for it, and freed on close", withTempDir(async (dir) => {
   // The claim has to exist for a conversation that was never resumed, or a
   // second Pi reading its persisted entry later would load and append to it.
