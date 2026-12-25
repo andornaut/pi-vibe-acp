@@ -445,13 +445,12 @@ degradation.
   `PI_VIBE_ACP_CLIENT_TOOLS=1` the warm agent advertises the tools Pi currently
   has, so the first bridged turn adopts it instead of replacing it; with client
   tools off there is nothing to negotiate and the prewarm is adopted unchanged.
-- A turn whose prompt was already sent is never replayed automatically. Once
-  `session/prompt` leaves this client, Vibe can write files or run commands
-  before it reports anything, so a failure with no output still might have done
-  work: the error says it is not retried and Pi starts no second attempt.
-  Failures before the prompt is sent (spawn, handshake, applying options) keep
-  their own wording and whatever Pi makes of it; an abort, a rejected prompt, or
-  the wall-clock limit is final because a replay cannot change the answer.
+- Pi replays a failed turn automatically when the error reads as transient,
+  also after the prompt was sent. That covers a `vibe-acp` process that crashed
+  or was killed, a broken connection and an inactivity timeout. A replay starts
+  a new agent with the Pi transcript and can repeat files written or commands
+  run by the failed one. An abort, a rejected prompt, a missing sign-in or the
+  wall-clock limit is final because a replay cannot change the answer.
 - A finished tool call returns its answer before the agent process has exited
   (measured 1.45s of shutdown). `session_shutdown` waits for any shutdown still
   in flight, so nothing is left behind.

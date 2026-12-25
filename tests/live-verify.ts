@@ -7,8 +7,9 @@
  *
  *   1. a launch-profile change rebuilds instead of reusing the warm worker —
  *      two turns, the second with a different `VIBE_ACP_BIN`;
- *   2. a failure that happens after `session/prompt` was dispatched is final —
- *      the turn ends, nothing stays warm, and no second prompt reaches an agent;
+ *   2. a failure that happens after `session/prompt` was dispatched reads as
+ *      retryable to Pi: the turn ends, nothing stays warm, and the provider
+ *      itself sends no second prompt;
  *   3. a turn that selects another model leaves the user's `~/.vibe/config.toml`
  *      untouched (staged VIBE_HOME), and an idle reap closes the worker without
  *      writing it either;
@@ -323,26 +324,23 @@ async function checkLaunchProfileRebuild(model: VibeModel): Promise<void> {
 }
 
 /**
- * 2. A failure after the prompt was dispatched must end the turn, not replay it.
+ * 2. A failure after the prompt was dispatched must leave the replay to Pi.
  *
- * The agent is killed mid-reply, which is the dropped-connection case Pi's own
- * retry classifier would otherwise read as transient. "Not replayed" is two
- * separate measurements: Pi's classifier says no to the message the turn
- * produced, and no further prompt frame or spawn ever appears.
+ * The agent is killed mid-reply. Pi's classifier must say yes to the message
+ * the turn produced, and the provider itself must send no further prompt frame
+ * and spawn no agent, or Pi's replay would run the turn twice.
  */
-async function checkNoReplayAfterDispatch(model: VibeModel): Promise<void> {
-  console.log("== check 2: a post-dispatch failure is never replayed ==");
+async function checkReplayIsLeftToPi(model: VibeModel): Promise<void> {
+  console.log("== check 2: a post-dispatch failure is left to Pi to replay ==");
   const dir = await scratch("pi-vibe-live-replay-");
   const proxy = makeProxy(dir, "p");
   const pool = new VibeSessionPool({ idleReapMs: 0 });
   const { provider, useEnv } = makeProvider(pool, dir);
   await useEnv({ VIBE_ACP_BIN: proxy.bin });
 
-  // Control: the classifier does say yes to a transient transport failure, so a
-  // "no" below is a decision about this turn rather than a function that never
-  // asks for a retry.
-  if (!piRetriesFailure("connection lost")) {
-    fail(2, "piRetriesFailure rejected a plainly transient error, so the classifier check proves nothing");
+  // Control: the classifier can say no, so a "yes" below is about this turn.
+  if (piRetriesFailure("this model does not support the requested mode")) {
+    fail(2, "piRetriesFailure accepted a final error, so the classifier check proves nothing");
   }
 
   const events: AssistantMessageEvent[] = [];
@@ -380,10 +378,7 @@ async function checkNoReplayAfterDispatch(model: VibeModel): Promise<void> {
 
     if (last?.type !== "error") fail(2, `a killed agent produced ${last?.type} instead of an error`);
     if (errorMessage === "") fail(2, "the failed turn carried no errorMessage, so Pi has nothing to classify");
-    if (piRetriesFailure(errorMessage)) fail(2, "Pi's classifier would replay this turn");
-    if (!/not retried automatically/i.test(errorMessage)) {
-      fail(2, `the error text does not refuse a replay: ${errorMessage}`);
-    }
+    if (!piRetriesFailure(errorMessage)) fail(2, `Pi would not replay a killed turn: ${errorMessage}`);
     if (status) fail(2, `the failed session stayed warm (${status.sessionId}) instead of being dropped`);
     if (decision?.dropped !== "error") fail(2, `decision dropped=${decision?.dropped}, expected error`);
 
@@ -560,7 +555,7 @@ console.log(`base model: ${baseModel.id}`);
 
 try {
   await checkLaunchProfileRebuild(baseModel);
-  await checkNoReplayAfterDispatch(baseModel);
+  await checkReplayIsLeftToPi(baseModel);
 
   const altModel = pickModel(
     models,

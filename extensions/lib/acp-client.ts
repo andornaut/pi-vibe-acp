@@ -37,6 +37,14 @@ export class AcpError extends Error {
   }
 }
 
+/** The agent process ended, so the connection to it is gone. */
+export class AcpConnectionLostError extends AcpError {
+  constructor(message: string) {
+    super(message);
+    this.name = "AcpConnectionLostError";
+  }
+}
+
 export class AcpTimeoutError extends AcpError {
   readonly method: string;
   readonly kind: "response" | "hard-cap";
@@ -255,7 +263,7 @@ export class AcpClient {
       if (error) {
         this.settleAll(new AcpError(`could not start "${this.options.command}": ${error.message}`));
       } else {
-        this.settleAll(new AcpError(
+        this.settleAll(new AcpConnectionLostError(
           `agent exited before answering (code ${code ?? "null"}, signal ${signal ?? "none"})` +
             this.describeStderr(),
         ));
@@ -520,7 +528,7 @@ export class AcpClient {
 
   async request<T>(method: string, params: unknown, options: RequestOptions = {}): Promise<T> {
     if (this.settled) {
-      throw new AcpError(`cannot send ${method}: connection is closed`);
+      throw new AcpConnectionLostError(`cannot send ${method}: connection is closed`);
     }
     if (options.signal?.aborted) {
       throw new AcpAbortError(method);
@@ -629,7 +637,7 @@ export class AcpClient {
 
   private async send(message: Record<string, unknown>): Promise<void> {
     if (this.settled || this.disposed) {
-      throw new AcpError(`cannot send ${String(message.method ?? "response")}: connection is closed`);
+      throw new AcpConnectionLostError(`cannot send ${String(message.method ?? "response")}: connection is closed`);
     }
     try {
       await this.child.write(message);

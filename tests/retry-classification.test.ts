@@ -11,7 +11,7 @@ import {
   type Model,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { AcpAbortError, AcpError, AcpTimeoutError } from "../extensions/lib/acp-client.js";
+import { AcpAbortError, AcpConnectionLostError, AcpError, AcpTimeoutError } from "../extensions/lib/acp-client.js";
 import { createVibeProvider, VIBE_API_ID } from "../extensions/lib/provider.js";
 import { modelFromDiscovery } from "../extensions/lib/provider-models.js";
 import { VibeSessionPool } from "../extensions/lib/provider-session.js";
@@ -25,14 +25,9 @@ import "./vibe-home.js";
  * this extension writes into `errorMessage` is therefore the whole retry
  * decision, and these tests pin that decision per failure mode.
  *
- * Two rules:
- *  - before a `session/prompt` is sent, the message is the plain explanation and
- *    Pi's own classifier decides. Which way each shape falls is pinned below so
- *    a wording change cannot silently turn into a retry;
- *  - once the request is sent it may have reached the agent, which can write
- *    files or run commands without reporting anything first, so zero updates
- *    prove nothing. Such a turn is never replayable, and the message must say so
- *    in words Pi treats as final.
+ * The message is the plain explanation whether or not a `session/prompt` was
+ * sent, and Pi's own classifier decides. Which way each shape falls is pinned
+ * below so a wording change cannot silently change it.
  */
 
 function withTempDir(fn: (dir: string) => Promise<void> | void) {
@@ -84,25 +79,34 @@ function failedMessage(events: AssistantMessageEvent[]): AssistantMessage {
 }
 
 const TRANSPORT_FAILURES = [
-  new AcpError("agent exited before answering (code 3, signal none): fake agent exploded"),
+  new AcpConnectionLostError("agent exited before answering (code 3, signal none): fake agent exploded"),
   new AcpError("write to agent failed: write EPIPE"),
   new AcpError("agent sent an oversized frame; dropping the connection"),
-  new AcpError("cannot send session/prompt: connection is closed"),
+  new AcpConnectionLostError("cannot send session/prompt: connection is closed"),
 ];
 
 /**
- * What Pi does today with each failure explained before the prompt is accepted.
+ * What Pi does today with each explained failure.
  *
  * This is a record, not an aspiration: the wording is what Pi reads, so a change
  * to either side shows up here as a changed classification.
  */
-const BEFORE_DISPATCH: Array<{ name: string; error: Error; retried: boolean }> = [
-  // A crash reads as a plain failure, so Pi leaves the retry to the user.
-  { name: "agent crash", error: TRANSPORT_FAILURES[0]!, retried: false },
+const FAILURES: Array<{ name: string; error: Error; retried: boolean }> = [
+  { name: "agent crash", error: TRANSPORT_FAILURES[0]!, retried: true },
+  {
+    name: "killed agent",
+    error: new AcpConnectionLostError("agent exited before answering (code null, signal SIGKILL)"),
+    retried: true,
+  },
+  {
+    name: "crash without sign-in",
+    error: new AcpConnectionLostError("agent exited before answering (code 1, signal none): no api key"),
+    retried: false,
+  },
   // Pi's own classifier reads a bare socket code as transient.
   { name: "broken pipe", error: TRANSPORT_FAILURES[1]!, retried: true },
   { name: "oversized frame", error: TRANSPORT_FAILURES[2]!, retried: false },
-  { name: "closed connection", error: TRANSPORT_FAILURES[3]!, retried: false },
+  { name: "closed connection", error: TRANSPORT_FAILURES[3]!, retried: true },
   {
     name: "startup stall",
     error: new AcpTimeoutError("initialize", 30_000),
@@ -129,8 +133,8 @@ const BEFORE_DISPATCH: Array<{ name: string; error: Error; retried: boolean }> =
   { name: "caller abort", error: new AcpAbortError("session/prompt"), retried: false },
 ];
 
-test("a failure before the prompt is sent keeps its own wording and classification", () => {
-  for (const { name, error, retried } of BEFORE_DISPATCH) {
+test("a failure keeps its own wording and classification", () => {
+  for (const { name, error, retried } of FAILURES) {
     const explained = explainTurnError(error, 0, { stage: "agent_thought_chunk", silentMs: 12_000 });
     assert.equal(
       piWouldRetry(explained.message),
@@ -142,85 +146,15 @@ test("a failure before the prompt is sent keeps its own wording and classificati
       explained.message.includes(error.message),
       `${name}: cause dropped from "${explained.message}"`,
     );
-    assert.doesNotMatch(explained.message, /not retried automatically/i);
   }
 });
 
-test("a failure after the prompt is sent is never retryable, even with zero updates", () => {
-  // No stage and no silence: the request may have reached the agent, which then
-  // said nothing — exactly the case where it may already have acted.
-  for (const { name, error } of BEFORE_DISPATCH) {
-    const explained = explainTurnError(error, 0, { dispatched: true });
-    assert.equal(
-      piWouldRetry(explained.message),
-      false,
-      `${name}: a dispatched turn must not be replayed: ${explained.message}`,
-    );
-    assert.match(explained.message, /not retried automatically/i);
-    assert.match(explained.message, /may already have run its own tools/i);
-  }
+test("an already-explained error passes through untouched", () => {
+  const inner = new VibeAcpError('vibe has no mode "fast"; available: ask, auto');
+  assert.equal(explainTurnError(inner, 0, { silentMs: 1_000 }), inner);
 });
 
-test("untrusted stage text cannot make a dispatched failure retryable", () => {
-  // "503" is a word Pi retries on. The stage comes off the wire, so it must not
-  // reach a message that is supposed to be final.
-  const timeout = new AcpTimeoutError("session/prompt", 900_000);
-  const explained = explainTurnError(timeout, 0, {
-    dispatched: true,
-    stage: "503",
-    silentMs: 720_000,
-  });
-  assert.equal(piWouldRetry(explained.message), false, `must stay final: ${explained.message}`);
-  assert.doesNotMatch(explained.message, /503/);
-  // Only the elapsed silence is kept; the stage is not echoed anywhere.
-  assert.match(explained.message, /after 12m without an update from the agent/i);
-  assert.match(explained.message, /not retried automatically/i);
-});
-
-test("an already-explained error cannot bypass the replay guard", () => {
-  // Inner layers explain their own failures, and one of those messages could
-  // well read as transient. Re-wrapping must not let it past the guard.
-  const inner = new VibeAcpError('vibe has no mode "503"; available: ask, auto');
-  const explained = explainTurnError(inner, 0, { dispatched: true, silentMs: 1_000 });
-  assert.equal(piWouldRetry(explained.message), false);
-  assert.doesNotMatch(explained.message, /503/);
-  assert.match(explained.message, /not retried automatically/i);
-
-  // A harmless already-explained message still reads as itself, plus the reason
-  // nothing was retried.
-  const harmless = new VibeAcpError('vibe has no mode "fast"; available: ask, auto');
-  const kept = explainTurnError(harmless, 0, { dispatched: true });
-  assert.match(kept.message, /vibe has no mode "fast"/);
-  assert.equal(piWouldRetry(kept.message), false);
-
-  // Before dispatch the original error passes through untouched.
-  const before = explainTurnError(harmless, 0);
-  assert.equal(before, harmless);
-});
-
-test("a dispatched failure keeps a final cause and replaces a retryable one", () => {
-  // A cause Pi does not retry can stay: the user still learns what broke.
-  const crash = explainTurnError(TRANSPORT_FAILURES[0]!, 0, { dispatched: true });
-  assert.match(crash.message, /agent exited before answering/);
-  assert.equal(piWouldRetry(crash.message), false);
-
-  // "EPIPE" is a word Pi retries, so it is dropped rather than forwarded.
-  const pipe = explainTurnError(TRANSPORT_FAILURES[1]!, 0, { dispatched: true });
-  assert.doesNotMatch(pipe.message, /EPIPE/);
-  assert.equal(piWouldRetry(pipe.message), false);
-
-  // An inactivity timeout keeps its silence report without its retry hint.
-  const timeout = explainTurnError(new AcpTimeoutError("session/prompt", 900_000), 0, {
-    dispatched: true,
-    stage: "agent_thought_chunk",
-    silentMs: 720_000,
-  });
-  assert.match(timeout.message, /after 12m without an update from the agent/);
-  assert.doesNotMatch(timeout.message, /timeoutSeconds|stop the turn and retry/);
-  assert.equal(piWouldRetry(timeout.message), false);
-});
-
-test("a post-dispatch drop with zero updates reaches Pi as final and is not replayed", withTempDir(async (dir) => {
+test("a post-dispatch drop with zero updates reaches Pi as retryable", withTempDir(async (dir) => {
   const pool = new VibeSessionPool();
   const reportPath = join(dir, "report.json");
   const provider = createVibeProvider({
@@ -245,21 +179,15 @@ test("a post-dispatch drop with zero updates reaches Pi as final and is not repl
       events.filter((event) => event.type === "text_delta" || event.type === "thinking_delta").length,
       0,
     );
-    assert.equal(
-      piWouldRetry(failed.errorMessage!),
-      false,
-      "silence is not proof that the agent did nothing",
-    );
-    assert.match(failed.errorMessage!, /not retried automatically/i);
-    // Nothing replayed it: the one dispatch above, and no warm session left to
-    // resume on a later turn.
+    assert.equal(piWouldRetry(failed.errorMessage!), true, failed.errorMessage);
+    // The replay is Pi's: no warm session is left to resume.
     assert.equal(pool.getStatus(dir), undefined);
   } finally {
     await pool.reset();
   }
 }));
 
-test("a post-dispatch drop after output or agent tool activity is final", withTempDir(async (dir) => {
+test("a post-dispatch drop after output or agent tool activity is retryable", withTempDir(async (dir) => {
   for (const behavior of ["exit-mid-after-output", "exit-mid-after-tool"] as const) {
     const pool = new VibeSessionPool();
     const reportPath = join(dir, `${behavior}.json`);
@@ -276,8 +204,7 @@ test("a post-dispatch drop after output or agent tool activity is final", withTe
         provider.streamSimple!(fakeModel(), transcript([userMessage("Clean up the build")])),
       );
       const failed = failedMessage(events);
-      assert.equal(piWouldRetry(failed.errorMessage!), false, `${behavior}: must not be replayed`);
-      assert.match(failed.errorMessage!, /not retried automatically/i);
+      assert.equal(piWouldRetry(failed.errorMessage!), true, `${behavior}: ${failed.errorMessage}`);
       assert.equal(JSON.parse(readFileSync(reportPath, "utf8")).prompts.length, 1);
       assert.equal(pool.getStatus(dir), undefined);
     } finally {
@@ -286,7 +213,7 @@ test("a post-dispatch drop after output or agent tool activity is final", withTe
   }
 }));
 
-test("an inactivity timeout on a dispatched turn is final", withTempDir(async (dir) => {
+test("an inactivity timeout on a dispatched turn is retryable", withTempDir(async (dir) => {
   const pool = new VibeSessionPool();
   const reportPath = join(dir, "report.json");
   try {
@@ -304,13 +231,8 @@ test("an inactivity timeout on a dispatched turn is final", withTempDir(async (d
         abortGraceMs: 50,
       }),
       (error: Error) => {
-        assert.match(error.message, /without an update from the agent/i);
-        assert.match(error.message, /not retried automatically/i);
-        assert.equal(
-          piWouldRetry(error.message),
-          false,
-          "a silent dispatched turn may have acted before it went quiet",
-        );
+        assert.match(error.message, /Nothing is coming from vibe-acp/);
+        assert.equal(piWouldRetry(error.message), true, error.message);
         return true;
       },
     );
@@ -382,7 +304,7 @@ test("a warm session that fails after output is dropped, not resumed", withTempD
       ),
     );
     assert.equal(spawnCount(), 1, "the failing turn reused the warm agent instead of starting over");
-    assert.equal(piWouldRetry(failed.errorMessage!), false, "a replay would redo the warm turn's work");
+    assert.equal(piWouldRetry(failed.errorMessage!), true, failed.errorMessage);
     assert.equal(pool.getStatus(dir), undefined, "the failed warm session is gone, not resumable");
   } finally {
     await pool.reset();
@@ -416,15 +338,14 @@ test("a failed session is replaced, never silently re-prompted", withTempDir(asy
           spawnLog,
         ],
       }),
-      /not retried automatically/,
+      /Connection lost: agent exited before answering/,
     );
     assert.equal(pool.getStatus(dir), undefined, "the failed session must not stay warm");
     assert.equal(spawnCount(), 1);
     // The dead agent was asked exactly once: the failure did not re-dispatch.
     assert.equal(JSON.parse(readFileSync(join(dir, "first.json"), "utf8")).prompts.length, 1);
 
-    // A caller that asks again gets a fresh agent and a cold prompt: the turn is
-    // replayed because someone asked, not because a failure retried it.
+    // Pi's replay gets a fresh agent and a cold prompt.
     const result = await pool.runTurn({
       ...spec,
       args: [
