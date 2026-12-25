@@ -2,23 +2,16 @@
 
 ## [Unreleased]
 
-- Remove case-insensitive `(Mistral hosted)` suffixes from discovered model display names without changing model IDs.
-- Send supported Pi images as ACP base64/MIME blocks on cold, delta and instructions-update prompts and bridged tool
-  results. Advertise image input only when runtime and per-model metadata allow it, include images in transcript
-  fingerprints, and disclose only images that still flatten to placeholders.
-- Export the provider, model discovery and session pool, and drop the provider's import of the Pi CLI, so another host
-  can reuse them. `agentDir` names the folder of `pi-bridge.toml` for a host that bundles the module.
-- Stop approving Vibe's permission requests by default. Provider turns refuse them in bridge-only mode and otherwise
-  ask, or refuse without a UI. The `vibe` tool asks, or refuses without a UI.
-- Tell the model in bridge-only mode how to call the bridged tools and what a refused Vibe tool means. Some models
-  tried Vibe's own tools, were refused and gave up.
-- Keep the sign-in of every private `VIBE_HOME` equal to the user's while sessions run, and share Vibe's refresh lock.
-  A token refresh in one session used to sign out the others and the Vibe CLI.
-- Read context windows from Vibe's model catalog. ACP reports Vibe's compaction threshold as the window, and most models
-  fell back to 256,000 tokens, so the staged threshold was lower than Vibe's own and long turns failed with "Context
-  window exceeded".
-- Add `VibeSessionPool.drain`, so a host can replace the module without aborting running turns.
-- Add `VibeSessionPool.setIdleReapMs`, so a host can change the idle limit of running sessions.
+- Turns and sign-in: let Pi replay a turn that fails after its prompt was sent, and report a crashed or killed agent as a
+  lost connection, which Pi retries. A replay can repeat work Vibe had already done. Keep the sign-in of every private
+  `VIBE_HOME` equal to the user's while sessions run, so a token refresh no longer signs out other sessions. Read context
+  windows from Vibe's model catalog, so long turns no longer fail with "Context window exceeded".
+- Permissions and models: stop approving Vibe's permission requests by default; ask, or refuse without a UI and in
+  bridge-only mode. Tell the model in bridge-only mode how to call the bridged tools. Send images to models that accept
+  them. Remove the `(Mistral hosted)` suffix from model names.
+- Reuse by other hosts: export the provider, model discovery and session pool without importing the Pi CLI. `agentDir`
+  names the folder of `pi-bridge.toml`, `VibeSessionPool.drain` lets a host replace the module without aborting turns, and
+  `VibeSessionPool.setIdleReapMs` changes the idle limit of running sessions.
 
 ## [0.10.0] - 2026-12-23
 

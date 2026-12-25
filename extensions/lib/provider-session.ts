@@ -1259,16 +1259,6 @@ export class VibeSessionPool {
     let contextTokens: number | undefined;
     let text = "";
     let thinking = "";
-    /**
-     * A `session/prompt` was written for this turn, or an earlier one is still
-     * in flight for this session.
-     *
-     * Delivery is unknown rather than acknowledged: a prompt that reached the
-     * agent can make it write files or run commands before it reports anything,
-     * so no update does not mean no effect, and a failure past this point must
-     * not be replayed.
-     */
-    let dispatched = false;
     let compactionIntercepted = false;
     const toolTitles = new Map<string, string>();
     // Client-tool requests are separate from Vibe's own tool-permission flow.
@@ -1458,9 +1448,6 @@ export class VibeSessionPool {
       if (promptText !== undefined) {
         this.startPrompt(session, promptText, promptImages, options);
       }
-      // Whatever path got here, a prompt is now pending: on a resume it was
-      // dispatched by the turn before this one.
-      dispatched = session.pending !== undefined;
       // Silence is measured from the moment this turn starts waiting. Without
       // this reset, the first check of any turn that follows a pause reports the
       // pause as agent silence — `vibe · silent 3m` half a second into a turn the
@@ -1572,7 +1559,6 @@ export class VibeSessionPool {
       throw explainTurnError(error, session.authMethodCount, {
         stage: session.lastStage,
         silentMs: Date.now() - session.lastUpdateAt,
-        dispatched,
       });
     } finally {
       session.active = undefined;
