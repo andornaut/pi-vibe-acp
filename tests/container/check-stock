@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+checkout=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+# shellcheck source=tests/container/stock
+source "${checkout}/tests/container/stock"
+action=${1:-check}
+case "${action}" in check|lint|test|build) ;; *) printf 'Unknown check: %s\n' "${action}" >&2; exit 2 ;; esac
+stock_begin "${checkout}"
+case "${action}" in
+    check)
+        STOCK_NETWORK=bridge stock_run "${NODE_IMAGE}" -- sh tests/container/checks check
+        STOCK_NETWORK=bridge stock_run "${MARKDOWN_IMAGE}" -- sh tests/container/markdown
+        stock_readonly "${SHELLCHECK_IMAGE}" /bin/shellcheck -x -P SCRIPTDIR \
+            tests/container/stock tests/container/check-stock tests/container/checks tests/container/markdown
+        ;;
+    lint)
+        STOCK_NETWORK=bridge stock_run "${NODE_IMAGE}" -- sh tests/container/checks lint
+        STOCK_NETWORK=bridge stock_run "${MARKDOWN_IMAGE}" -- sh tests/container/markdown
+        stock_readonly "${SHELLCHECK_IMAGE}" /bin/shellcheck -x -P SCRIPTDIR \
+            tests/container/stock tests/container/check-stock tests/container/checks tests/container/markdown
+        ;;
+    test)
+        STOCK_NETWORK=bridge stock_run "${NODE_IMAGE}" -- sh tests/container/checks test
+        ;;
+    build)
+        STOCK_NETWORK=bridge stock_run "${NODE_IMAGE}" -- sh tests/container/checks build
+        ;;
+esac
+stock_finish

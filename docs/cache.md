@@ -27,11 +27,11 @@ README), so it is not used here.
 Snapshot of this machine's log; later turns add sessions, so a re-run will drift
 upward by however much has been used since.
 
-| Path | Sessions | Input tokens | Cached | Cache hit | Uncached |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Provider (`vibe/*`) | 327 | 5,474,710,159 | 5,413,991,424 | 98.891% | 60,718,735 |
-| Delegation (`vibe` tool) | 240 | 318,027,996 | 309,410,048 | 97.290% | 8,617,948 |
-| All Pi Vibe sessions | 567 | 5,792,738,155 | 5,723,401,472 | 98.803% | 69,336,683 |
+| Path                     | Sessions |  Input tokens |        Cached | Cache hit |   Uncached |
+| ------------------------ | -------: | ------------: | ------------: | --------: | ---------: |
+| Provider (`vibe/*`)      |      327 | 5,474,710,159 | 5,413,991,424 |   98.891% | 60,718,735 |
+| Delegation (`vibe` tool) |      240 |   318,027,996 |   309,410,048 |   97.290% |  8,617,948 |
+| All Pi Vibe sessions     |      567 | 5,792,738,155 | 5,723,401,472 |   98.803% | 69,336,683 |
 
 Last 7 days: provider hit 98.914% over 4.10B input tokens; last 24 hours:
 99.097% over 794M input tokens.

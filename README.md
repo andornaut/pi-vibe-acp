@@ -1,9 +1,11 @@
 # Mistral Vibe
 
-[![Test](https://github.com/andornaut/pi-vibe-acp/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/andornaut/pi-vibe-acp/actions/workflows/ci.yml)
+[![Test](https://github.com/andornaut/pi-vibe-acp/actions/workflows/test.yml/badge.svg?branch=main&event=push)](https://github.com/andornaut/pi-vibe-acp/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/license/MIT)
 
-Pi extension that adds Mistral Vibe's models and a delegation tool over the Agent Client Protocol. Fork of @juanbenjumea/pi-vibe-acp.
+Pi extension that adds Mistral Vibe's models and a delegation tool over the Agent Client Protocol.
+
+Fork of [`@juanbenjumea/pi-vibe-acp`](https://github.com/huaxel/pi-vibe-acp).
 
 ## Features
 
@@ -230,6 +232,7 @@ nothing has arrived for a while (`vibe · silent 40s`). With the bridge off,
 what you see in Pi is Vibe's text and a status line only.
 
 Commands:
+
 - `/vibe` — print account, plan and budget, agent identity, protocol version, provider settings, warm session status, why the last turn reused or rebuilt it, and session options (no prompt, no token spend). Same as `/vibe status`.
 - `/vibe status [refresh]` — print the signed-in account, workspace and organization, plan, monthly budget (used %, reset date, pay-as-you-go, paused), API key preview, and config warnings. `refresh` also clears the model-discovery cache and refreshes the live model catalog in Pi's model registry (including removals). Reuses an idle warm worker instead of spawning a second agent.
 - `/vibe login` — run Vibe's delegated browser sign-in (`browser-auth-delegated`, falling back to `browser-auth`), print and open the sign-in URL, then drop warm workers, refresh models in Pi's registry, and report the signed-in account.
@@ -250,19 +253,19 @@ Pi's conversation.
   "cwd": "packages/api",
   "permission": "approve",
   "mode": "accept-edits",
-  "timeoutSeconds": 900
+  "timeoutSeconds": 900,
 }
 ```
 
-| Parameter | Default | Meaning |
-|---|---|---|
-| `prompt` | — | Task for Vibe. Required. |
-| `cwd` | current dir | Working directory for the Vibe session. A leading `@` is stripped. |
-| `permission` | `ask`, or `deny` without a UI | How to answer Vibe's tool-permission requests: `approve` (no dialog), `ask` (prompt per pattern, needs a UI), `deny`. |
-| `mode` | Vibe's config | Vibe approval policy for the session: `ask`, `accept-edits`, `smart-approve`, `auto-approve`. |
-| `model` | Vibe's config | Vibe model alias, spelled exactly as `vibe-acp` reports it. |
-| `thinking` | Vibe's config | `off`, `low`, `medium`, `high`, `xhigh`, `max`. |
-| `timeoutSeconds` | `900` | Inactivity timeout in seconds, 5–3600 (resets on agent activity; wall-clock ceiling is 8h by default, see `PI_VIBE_ACP_MAX_PROMPT_MS`). |
+| Parameter        | Default                       | Meaning                                                                                                                                 |
+| ---------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `prompt`         | —                             | Task for Vibe. Required.                                                                                                                |
+| `cwd`            | current dir                   | Working directory for the Vibe session. A leading `@` is stripped.                                                                      |
+| `permission`     | `ask`, or `deny` without a UI | How to answer Vibe's tool-permission requests: `approve` (no dialog), `ask` (prompt per pattern, needs a UI), `deny`.                   |
+| `mode`           | Vibe's config                 | Vibe approval policy for the session: `ask`, `accept-edits`, `smart-approve`, `auto-approve`.                                           |
+| `model`          | Vibe's config                 | Vibe model alias, spelled exactly as `vibe-acp` reports it.                                                                             |
+| `thinking`       | Vibe's config                 | `off`, `low`, `medium`, `high`, `xhigh`, `max`.                                                                                         |
+| `timeoutSeconds` | `900`                         | Inactivity timeout in seconds, 5–3600 (resets on agent activity; wall-clock ceiling is 8h by default, see `PI_VIBE_ACP_MAX_PROMPT_MS`). |
 
 The pending call reports what Vibe is doing — `starting vibe-acp`, `thinking`,
 `running tools`, `replying`, and `silent 12s` when the agent has gone quiet. The
@@ -276,7 +279,7 @@ and session options (no prompt, no token spend).
 
 It also prints why the last turn kept or rebuilt its warm session:
 
-```
+```text
 last turn: reused · the transcript continued the warm session, so only the delta was sent · 4s ago
 last turn: rebuilt · Pi's client tools changed, which is only negotiated at startup · 12s ago
 last turn: rebuilt · no warm session: the previous one closed after its prompt timed out · 2m01s ago
@@ -513,10 +516,20 @@ degradation.
 
 ## Developing
 
+Requires Node.js `22.18.0` or later, GNU Make, Bash, Git, GNU coreutils/findutils, POSIX awk and Docker. CI uses Docker `29.10.2` and also runs the tests on Windows. Container checks follow the [container check contract](./docs/container-checks.md).
+
 ```bash
-npm install
-npm test                  # offline, against tests/fake-agent.mjs
-npm run typecheck
+make check  # Static checks, all tests, markdownlint, ShellCheck and package dry run
+make lint   # Static checks, markdownlint and ShellCheck
+make test   # Offline tests, against tests/fake-agent.mjs
+make build  # Package dry run
+```
+
+To load a local checkout, and to run the tests against a real `vibe-acp`:
+
+```bash
+npm install --ignore-scripts
+pi -e ./extensions/index.ts
 npm run test:live          # real vibe-acp, spends three minimal turns
 npm run test:live:provider # real vibe-acp, spends two minimal turns
 npm run test:live:verify   # real vibe-acp, spends six minimal turns
@@ -602,7 +615,7 @@ waits for the tarball to become downloadable before reporting success.
 
 ```bash
 # bump package.json first
-npm run gate
+make check
 git commit -am "Release X.Y.Z: ..."
 git tag -a vX.Y.Z -m "X.Y.Z: ..."
 git push origin main --follow-tags

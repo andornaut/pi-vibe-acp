@@ -1,0 +1,51 @@
+name: AI attributions
+
+# Scan direct pushes as well as pull requests.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  # Allow a calling workflow to wait for this scan.
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Keyed on the branch rather than the ref, so a re-push to one branch cancels
+# its own earlier scan and not another branch's. Keyed by the event as well: a
+# cancelled run leaves its check runs on the head commit, and GitHub counts
+# those against the required checks, so a push and its pull request cancelling
+# each other would block the merge.
+# Keyed by the calling workflow as well, so independent callers do not cancel
+# each other's runs.
+# Qualified by the repository the branch lives in, since a fork names its
+# branches itself: two pull requests from different forks would otherwise share
+# a group whenever they pick the same branch name.
+concurrency:
+  group: attributions-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  ai-attributions:
+    name: AI attributions
+    runs-on: ubuntu-latest
+    # A job still going at fifteen minutes has hung rather than failed; the default cap is six hours.
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7.0.1
+        with:
+          # Do not leave checkout credentials in .git/config for later steps.
+          persist-credentials: false
+          fetch-depth: 0
+
+      # Scan commits over the pull request base branch or the commit a push
+      # started from, falling back to the default branch. A default-branch push
+      # has no base and scans full history.
+      - name: Scan for AI attributions
+        uses: andornaut/ai-attributions@v1
+        with:
+          # Fail on local-only agent instruction files at the tip of each ref in scope.
+          agents-files: true

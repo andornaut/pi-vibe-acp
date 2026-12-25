@@ -1,17 +1,33 @@
 node_modules/
-dist/
+.env
+.env.*
 *.log
 .DS_Store
-*.tgz
-.worksheets/
-.pi/
-!/.pi/
-/.pi/*
-!/.pi/todos/
+Thumbs.db
+coverage/
+.*-kit/
+.worktrees/
 
-# Local agent instructions and worktrees
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# AI agent instructions, local only
 AGENTS.md
 CLAUDE.md
 GEMINI.md
-/.claude/
-.worktrees/
+/.agents/*
+!/.agents/skills/
+/.claude/*
+!/.claude/skills
+
+/dist/
+
+# npm pack output
+*.tgz
+
+# Project-local Pi state
+.pi/

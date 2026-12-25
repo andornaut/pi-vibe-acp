@@ -1,0 +1,15 @@
+.github/
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+coverage/
+dist/
+node_modules/
+package-lock.json
+
+# CLEANUP (added 2026-12-25): remove once the source is formatted and ESLint is added.
+extensions/
+scripts/
+tests/*.ts
+tests/*.mjs
+tests/fixtures/

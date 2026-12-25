@@ -2,21 +2,22 @@
   "name": "@andornaut/pi-vibe-acp",
   "version": "0.11.1",
   "description": "Pi extension that adds Mistral Vibe's models and a delegation tool over the Agent Client Protocol. Fork of @juanbenjumea/pi-vibe-acp.",
-  "type": "module",
-  "exports": {
-    "./provider": "./extensions/lib/provider.ts",
-    "./models": "./extensions/lib/provider-models.ts",
-    "./session": "./extensions/lib/provider-session.ts",
-    "./package.json": "./package.json"
-  },
   "license": "MIT",
-  "publishConfig": {
-    "access": "public"
-  },
   "author": "andornaut",
   "contributors": [
     "Juan Benjumea"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/andornaut/pi-vibe-acp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/andornaut/pi-vibe-acp/issues"
+  },
+  "homepage": "https://github.com/andornaut/pi-vibe-acp#readme",
+  "publishConfig": {
+    "access": "public"
+  },
   "keywords": [
     "pi-package",
     "pi-extension",
@@ -25,19 +26,17 @@
     "model-provider",
     "delegation"
   ],
-  "engines": {
-    "node": ">=22.18.0"
+  "pi": {
+    "extensions": [
+      "./extensions/index.ts"
+    ]
   },
-  "scripts": {
-    "test": "node --import ./tests/resolve-hook.mjs --test tests/*.test.ts",
-    "typecheck": "tsc --noEmit --pretty false",
-    "pack:check": "npm pack --dry-run --json",
-    "gate": "npm run typecheck && npm test && npm run pack:check",
-    "test:live": "node --import ./tests/resolve-hook.mjs tests/live-smoke.ts",
-    "test:live:provider": "node --import ./tests/resolve-hook.mjs tests/live-provider.ts",
-    "test:live:verify": "node --import ./tests/resolve-hook.mjs tests/live-verify.ts",
-    "cache:report": "node scripts/cache-report.mjs",
-    "prepublishOnly": "npm run gate"
+  "type": "module",
+  "exports": {
+    "./provider": "./extensions/lib/provider.ts",
+    "./models": "./extensions/lib/provider-models.ts",
+    "./session": "./extensions/lib/provider-session.ts",
+    "./package.json": "./package.json"
   },
   "files": [
     "LICENSE",
@@ -48,10 +47,11 @@
     "scripts/cache-report.mjs",
     "tests/fake-agent.mjs"
   ],
-  "pi": {
-    "extensions": [
-      "./extensions/index.ts"
-    ]
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "dependencies": {
+    "@juanbenjumea/pi-agent-runtime": "0.2.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
@@ -72,22 +72,28 @@
     "@earendil-works/pi-coding-agent": "1.8.0",
     "@earendil-works/pi-tui": "1.8.0",
     "@types/node": "^22.20.4",
+    "husky": "9.1.7",
+    "lint-staged": "17.7.1",
+    "prettier": "3.10.3",
     "typebox": "^1.4.7",
-    "typescript": "^5.9.3"
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "typescript-7": "npm:typescript@7.1.2"
   },
   "overrides": {
     "cross-spawn": "7.1.2",
-    "minimatch": "11.0.10"
+    "minimatch": "11.0.10",
+    "semver": "7.8.6"
   },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/andornaut/pi-vibe-acp.git"
-  },
-  "homepage": "https://github.com/andornaut/pi-vibe-acp#readme",
-  "bugs": {
-    "url": "https://github.com/andornaut/pi-vibe-acp/issues"
-  },
-  "dependencies": {
-    "@juanbenjumea/pi-agent-runtime": "0.2.0"
+  "scripts": {
+    "format": "prettier --write .",
+    "lint": "prettier --check .",
+    "check": "node node_modules/typescript-7/bin/tsc -p . && npm run lint",
+    "test": "node --import ./tests/resolve-hook.mjs --test tests/*.test.ts",
+    "test:live": "node --import ./tests/resolve-hook.mjs tests/live-smoke.ts",
+    "test:live:provider": "node --import ./tests/resolve-hook.mjs tests/live-provider.ts",
+    "test:live:verify": "node --import ./tests/resolve-hook.mjs tests/live-verify.ts",
+    "cache:report": "node scripts/cache-report.mjs",
+    "prepublishOnly": "npm run check && npm test",
+    "prepare": "husky"
   }
 }
