@@ -64,8 +64,8 @@ test("runs a turn, applies requested options, and reports Vibe's tokens", async 
 
   const report = await reportOf(agent);
   assert.equal(report.initialize?.clientInfo?.name, "pi");
-  // The claim in README/CHANGELOG that Vibe cannot borrow Pi's authority rests on
-  // this staying empty: no filesystem, terminal, elicitation, or MCP capabilities.
+  // The claim in README that Vibe cannot borrow Pi's authority rests on this
+  // staying empty: no filesystem, terminal, elicitation, or MCP capabilities.
   assert.deepEqual(report.initialize?.clientCapabilities, {});
   assert.equal(report.newSession?.cwd, agent.dir);
   assert.deepEqual(report.configOptions, [
