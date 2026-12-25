@@ -1,6 +1,6 @@
 {
   "name": "@andornaut/pi-vibe-acp",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "description": "Pi extension that adds Mistral Vibe's models and a delegation tool over the Agent Client Protocol. Fork of @juanbenjumea/pi-vibe-acp.",
   "type": "module",
   "exports": {
