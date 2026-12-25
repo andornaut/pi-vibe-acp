@@ -1,7 +1,11 @@
 # pi-vibe-acp
 
-Mistral Vibe for [Pi](https://pi.dev), over the
-[Agent Client Protocol](https://agentclientprotocol.com/overview/clients) (`vibe-acp`).
+[![Test](https://github.com/andornaut/pi-vibe-acp/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/andornaut/pi-vibe-acp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/license/MIT)
+
+Pi extension that adds Mistral Vibe's models and a delegation tool over the Agent Client Protocol. Fork of @juanbenjumea/pi-vibe-acp.
+
+## Features
 
 Works in two ways:
 
@@ -13,7 +17,7 @@ pi (/model → vibe/*) ── warm ACP session ──▶ vibe-acp ──▶ Mist
 pi (vibe tool)       ── one-shot ACP run ──▶ vibe-acp ──▶ Mistral models
 ```
 
-## Why
+### Why
 
 Two independent reasons, useful separately:
 
@@ -39,14 +43,73 @@ Two independent reasons, useful separately:
 - Vibe signed in: run `vibe --setup` once, or export `MISTRAL_API_KEY`.
   The extension reuses Vibe's own credential store; it never reads your key.
 
-## Install
+## Installation
 
 ```bash
-pi install ./pi-extensions/pi-vibe-acp          # add to settings
-pi -e ./pi-extensions/pi-vibe-acp              # or try it for one invocation
+pi install npm:@andornaut/pi-vibe-acp
 ```
 
-## Use
+Or from the repository:
+
+```bash
+pi install git:github.com/andornaut/pi-vibe-acp
+```
+
+To use the same models in Pi Roam, install [pi-roam-vibe-acp](https://github.com/andornaut/pi-roam-vibe-acp) instead.
+
+## Configuration
+
+Settings are changed with the `/vibe` commands listed under [Usage](#usage) or with the environment variables named in each section.
+
+### Permissions
+
+Vibe's own policy (`mode`) and its configured allowlists decide which
+actions run without asking Pi. For example, `accept-edits` can write files
+without sending a request. **`permission: "deny"` cancels the requests Pi
+receives; it does not make the session read-only.** Use OS-level isolation
+when you need to enforce filesystem restrictions.
+
+Provider turns refuse Vibe's requests in bridge-only mode, which is the default.
+With bridge-only off they ask, or refuse without a UI. `approve` accepts every
+request without a dialog.
+
+For interactive review, set `mode: "ask"` and `permission: "ask"`. Each dialog
+names the pattern the approval covers, and approving it takes Vibe's
+session-scoped grant for that pattern, so the same action does not ask twice.
+
+### Delegating Vibe's actions to Pi (opt-in, inert through 3.2.x)
+
+`PI_VIBE_ACP_CLIENT_TOOLS=1` advertises `fs.writeTextFile` and `terminal` at
+`initialize`, so an agent that delegates its file and shell work runs it through
+Pi's `write` and `bash` tools instead: Pi's approvals, Pi's sandbox, Pi's
+rendering. The request is parked, emitted as a real Pi tool call, and answered
+only when Pi reports the result, which resumes the same Vibe turn.
+
+`vibe-acp` 3.1.5 through 3.2.1 **does not use it**. Its harness runs file and shell tools
+against a native executor that has no client mode, and no setting enables one,
+so Vibe keeps writing and running commands itself however the client advertises
+(this was verified against the live agent: the turn reports no tool calls, and
+the file appears with Vibe's own tool activity). Advertising is inert, not
+harmful: `PI_VIBE_ACP_CLIENT_TOOLS=1 npm run test:live:provider` asserts a turn
+still completes and still produces its file either way (last run against 3.2.1). The flag does not auto-approve Vibe-native tools: Vibe's own
+permission requests still follow `/vibe permission` and the configured policy.
+The flag exists so a future agent that does delegate gets Pi's tools with no
+code change; the path is covered offline against a spec-conformant fake agent.
+
+Delegation reads are deliberately excluded. ACP has no "read only this much"
+contract and Pi's `read` truncates at 50 KB, so content truncated on the way to
+the model could be written back over the real file.
+
+Without the flag the client advertises no filesystem, terminal, elicitation, or
+MCP capabilities, so Vibe uses its own tools and cannot borrow Pi's authority. If an
+agent asks anyway, the request is refused with JSON-RPC `-32601`. A test asserts
+`clientCapabilities` stays empty.
+
+`ask` declines unidentified tool calls instead of asking you to approve them
+blindly. Both `ask` and `approve` prefer a session grant and never select a
+permanent one, which would rewrite your Vibe config.
+
+## Usage
 
 ### As a Pi model provider (`/model`)
 
@@ -236,109 +299,7 @@ them. The text is a fixed vocabulary — no prompts, transcript messages,
 environment values, agent error text, or capability fingerprints, because
 `/vibe` output is what ends up in a bug report.
 
-## Permissions
-
-Vibe's own policy (`mode`) and its configured allowlists decide which
-actions run without asking Pi. For example, `accept-edits` can write files
-without sending a request. **`permission: "deny"` cancels the requests Pi
-receives; it does not make the session read-only.** Use OS-level isolation
-when you need to enforce filesystem restrictions.
-
-Provider turns default to `permission: "approve"`, the same posture as Pi's own
-tools: Pi does not open a dialog before every tool call, so Vibe's turns do not
-either. `deny` is available when you want every request refused.
-
-For interactive review, set `mode: "ask"` and `permission: "ask"`. Each dialog
-names the pattern the approval covers, and approving it takes Vibe's
-session-scoped grant for that pattern, so the same action does not ask twice.
-
-## Delegating Vibe's actions to Pi (opt-in, inert through 3.2.x)
-
-`PI_VIBE_ACP_CLIENT_TOOLS=1` advertises `fs.writeTextFile` and `terminal` at
-`initialize`, so an agent that delegates its file and shell work runs it through
-Pi's `write` and `bash` tools instead: Pi's approvals, Pi's sandbox, Pi's
-rendering. The request is parked, emitted as a real Pi tool call, and answered
-only when Pi reports the result, which resumes the same Vibe turn.
-
-`vibe-acp` 3.1.5 through 3.2.1 **does not use it**. Its harness runs file and shell tools
-against a native executor that has no client mode, and no setting enables one,
-so Vibe keeps writing and running commands itself however the client advertises
-(this was verified against the live agent: the turn reports no tool calls, and
-the file appears with Vibe's own tool activity). Advertising is inert, not
-harmful: `PI_VIBE_ACP_CLIENT_TOOLS=1 npm run test:live:provider` asserts a turn
-still completes and still produces its file either way (last run against 3.2.1). The flag does not auto-approve Vibe-native tools: Vibe's own
-permission requests still follow `/vibe permission` and the configured policy.
-The flag exists so a future agent that does delegate gets Pi's tools with no
-code change; the path is covered offline against a spec-conformant fake agent.
-
-Delegation reads are deliberately excluded. ACP has no "read only this much"
-contract and Pi's `read` truncates at 50 KB, so content truncated on the way to
-the model could be written back over the real file.
-
-Without the flag the client advertises no filesystem, terminal, elicitation, or
-MCP capabilities, so Vibe uses its own tools and cannot borrow Pi's authority. If an
-agent asks anyway, the request is refused with JSON-RPC `-32601`. A test asserts
-`clientCapabilities` stays empty.
-
-`ask` declines unidentified tool calls instead of asking you to approve them
-blindly. Both `ask` and `approve` prefer a session grant and never select a
-permanent one, which would rewrite your Vibe config.
-
-## What changes in your Vibe install
-
-Nothing writes to your `~/.vibe/config.toml`. Each provider worker, delegation
-run, and discovery probe runs against a private staged `VIBE_HOME` mirrored
-from your real Vibe home (`$VIBE_HOME`, or `~/.vibe`), so model and thinking
-changes persist only for that worker and vanish when it closes. A crashed Pi or
-concurrent Pi sessions cannot leave your CLI defaults changed.
-
-The staged directory is created `0700` in the system temp directory and holds:
-
-- `0600` copies of `config.toml`, `oidc_tokens.json`,
-  `oidc_tokens.sealed.json`, and `mcp_oauth_tokens.json` (Vibe mutates
-  `config.toml`, and its token store refuses symlinks). On Windows, Vibe
-  encrypts OIDC tokens into `oidc_tokens.sealed.json` using a key shared from
-  the OS keyring, so the staged copy stays signed in without a path-bound
-  ciphertext. While a worker runs, its token files and those in your real Vibe
-  home are kept equal: a refresh in one worker reaches your Vibe home and every
-  other worker at once, and so does a new login. Your Vibe home wins if both
-  changed, and a sign-in you removed there is not restored. `config.toml`
-  changes are never written back.
-- Symlinks for `.env`, `auth_mechanism.json`, `trusted_folders.toml`, the lock
-  that Vibe holds while it refreshes a sign-in (not on Windows), and the startup caches, so credential bytes are never copied.
-- A `logs/session` link to your Vibe session logs for provider workers and
-  delegation runs (probes omit it), so `session/load` across Pi restarts and
-  `cache:report` still see Vibe's session history.
-
-Workers also pin isolation env flags: telemetry, update checks, auto-update, and
-session-title generation are off; with the bridge on, Vibe's own project
-context and commit signature are off because Pi supplies them in the prompt; in
-bridge-only mode subagents, background processes, and connectors are off.
-Probes additionally disable session logging, MCP, connectors, and project
-context. API key (`.env`) and OS keyring auth work unchanged, including
-Windows' sealed OIDC token file. An OS keyring is the safest store, because all
-workers then use one sign-in. With Windows' sealed OIDC store, two workers that
-refresh at the same moment can still race; the other may need `/vibe login` once.
-
-Thinking is only sent when Pi actually picked a level. With no level selected,
-Vibe keeps whatever its staged copy had, instead of being reset to `off`.
-
-## Metering
-
-Mistral support confirmed in writing (25 November 2026) that a session served
-by `vibe-acp` keeps drawing from the Vibe allowance after 1 December 2026, no
-matter which editor launched it: what counts is that Vibe is the agent, not the
-ACP client name or version the editor declares. Headless `vibe -p` counts the
-same way. Only a tool that calls the models with your Vibe key directly moves
-to the API allowance.
-
-`/vibe status` shows the current plan, monthly budget used %, reset date, and
-whether pay-as-you-go is on. The classification still happens server-side, so [docs/metering.md](docs/metering.md)
-keeps a cheap monthly cross-check: one sized turn after the reset, compared
-against both balances. This extension's `details.usage` supplies the token
-counts that check needs.
-
-## Token accounting
+### Token accounting
 
 Two paths, two rules, because the model attribution differs.
 
@@ -377,7 +338,65 @@ Reports that carry counts without a total are kept rather than dropped, and
 `details.applied` reports the value Vibe confirmed, not the one requested; if
 Vibe kept a different model or mode, the tool result says so.
 
-## Disclosures
+## Privacy and safety
+
+Prompts, tool definitions and tool results go to `vibe-acp`, which sends them to the services behind its models.
+
+### What changes in your Vibe install
+
+Nothing writes to your `~/.vibe/config.toml`. Each provider worker, delegation
+run, and discovery probe runs against a private staged `VIBE_HOME` mirrored
+from your real Vibe home (`$VIBE_HOME`, or `~/.vibe`), so model and thinking
+changes persist only for that worker and vanish when it closes. A crashed Pi or
+concurrent Pi sessions cannot leave your CLI defaults changed.
+
+The staged directory is created `0700` in the system temp directory and holds:
+
+- `0600` copies of `config.toml`, `oidc_tokens.json`,
+  `oidc_tokens.sealed.json`, and `mcp_oauth_tokens.json` (Vibe mutates
+  `config.toml`, and its token store refuses symlinks). On Windows, Vibe
+  encrypts OIDC tokens into `oidc_tokens.sealed.json` using a key shared from
+  the OS keyring, so the staged copy stays signed in without a path-bound
+  ciphertext. While a worker runs, its token files and those in your real Vibe
+  home are kept equal: a refresh in one worker reaches your Vibe home and every
+  other worker at once, and so does a new login. Your Vibe home wins if both
+  changed, and a sign-in you removed there is not restored. `config.toml`
+  changes are never written back.
+- Symlinks for `.env`, `auth_mechanism.json`, `trusted_folders.toml`, the lock
+  that Vibe holds while it refreshes a sign-in (not on Windows), and the startup caches, so credential bytes are never copied.
+- A `logs/session` link to your Vibe session logs for provider workers and
+  delegation runs (probes omit it), so `session/load` across Pi restarts and
+  `cache:report` still see Vibe's session history.
+
+Workers also pin isolation env flags: telemetry, update checks, auto-update, and
+session-title generation are off; with the bridge on, Vibe's own project
+context and commit signature are off because Pi supplies them in the prompt; in
+bridge-only mode subagents, background processes, and connectors are off.
+Probes additionally disable session logging, MCP, connectors, and project
+context. API key (`.env`) and OS keyring auth work unchanged, including
+Windows' sealed OIDC token file. An OS keyring is the safest store, because all
+workers then use one sign-in. With Windows' sealed OIDC store, two workers that
+refresh at the same moment can still race; the other may need `/vibe login` once.
+
+Thinking is only sent when Pi actually picked a level. With no level selected,
+Vibe keeps whatever its staged copy had, instead of being reset to `off`.
+
+### Metering
+
+Mistral support confirmed in writing (25 November 2026) that a session served
+by `vibe-acp` keeps drawing from the Vibe allowance after 1 December 2026, no
+matter which editor launched it: what counts is that Vibe is the agent, not the
+ACP client name or version the editor declares. Headless `vibe -p` counts the
+same way. Only a tool that calls the models with your Vibe key directly moves
+to the API allowance.
+
+`/vibe status` shows the current plan, monthly budget used %, reset date, and
+whether pay-as-you-go is on. The classification still happens server-side, so [docs/metering.md](docs/metering.md)
+keeps a cheap monthly cross-check: one sized turn after the reset, compared
+against both balances. This extension's `details.usage` supplies the token
+counts that check needs.
+
+### Disclosures
 
 Everything the ACP transport cannot carry verbatim is disclosed instead of
 happening silently. Each occurrence is recorded as a custom Pi session entry
@@ -413,7 +432,7 @@ Set `PI_VIBE_ACP_STRICT=1` to refuse instead: any disclosure becomes an error
 error tool result for an oversized bridged result) rather than a silent
 degradation.
 
-## Limits
+## Limitations
 
 - Replies are capped at 60k characters for the model-facing content; the tail
   is dropped and `details.truncated` is set.
@@ -495,7 +514,7 @@ degradation.
   process also sweeps dead claims, so the directory does not grow with months of
   sessions.
 
-## Development
+## Developing
 
 ```bash
 npm install
@@ -521,15 +540,16 @@ name looks fast — `medium` or `flash` — else the first one discovered).
 `test:live:verify` covers the four behaviors the offline suite can only simulate,
 each of which can affect user data: a changed launch profile must rebuild through
 the new binary instead of reusing the warm worker, a turn that fails after
-`session/prompt` was dispatched must not be replayed, a model turn must leave the
+`session/prompt` was dispatched must read as retryable to Pi without the provider
+sending it again itself, a model turn must leave the
 user's `~/.vibe/config.toml` untouched in its staged `VIBE_HOME` and survive an
 idle reap the same way, and switching Vibe models must keep the warm worker
 until an idle reap, after which returning reloads the persisted session with
 `session/load`, sends only the next delta, and carries the earlier spend forward
 in its cumulative usage. It spawns every agent
 through a small stdio proxy that records pids, exits, and each `session/prompt`
-and `session/load` frame, so "the new binary served turn 2", "nothing was
-replayed", and "session/load really ran" are measured from outside the extension
+and `session/load` frame, so "the new binary served turn 2", "the prompt
+was sent once", and "session/load really ran" are measured from outside the extension
 rather than read from its own report. The config file is snapshotted first,
 compared byte for byte at the end, and written back if a run leaves it changed.
 
@@ -577,7 +597,7 @@ The offline suite drives a scripted ACP agent that can misbehave on purpose
 (unparsable frames, a dying process, a hung prompt, an unadvertised client
 method), so transport failures are covered without touching Mistral.
 
-## Releasing
+### Releasing
 
 Pushing a `v*.*.*` tag publishes through GitHub Actions; no npm token lives on
 a developer machine. The workflow refuses to republish an existing version and
@@ -596,3 +616,7 @@ Trusted publishing must be configured once on npmjs.com for this package
 stays `@andornaut`), or the OIDC token exchange in `publish.yml` fails with a
 token-exchange error. The first publish after adding or editing the
 configuration also validates it — npm shows the trust as pending until then.
+
+## License
+
+[MIT](./LICENSE). The original [pi-vibe-acp](https://github.com/huaxel/pi-vibe-acp) is by Juan Benjumea.

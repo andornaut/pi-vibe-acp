@@ -1,7 +1,7 @@
 {
   "name": "@andornaut/pi-vibe-acp",
   "version": "0.11.0",
-  "description": "Mistral Vibe for Pi: Vibe's models in Pi's /model picker over ACP (vibe-acp), plus a delegation tool, with streaming, permission control, and token accounting.",
+  "description": "Pi extension that adds Mistral Vibe's models and a delegation tool over the Agent Client Protocol. Fork of @juanbenjumea/pi-vibe-acp.",
   "type": "module",
   "exports": {
     "./provider": "./extensions/lib/provider.ts",
@@ -10,17 +10,20 @@
     "./package.json": "./package.json"
   },
   "license": "MIT",
-  "author": "Juan Benjumea",
+  "publishConfig": {
+    "access": "public"
+  },
+  "author": "andornaut",
+  "contributors": [
+    "Juan Benjumea"
+  ],
   "keywords": [
     "pi-package",
     "pi-extension",
-    "mistral",
     "mistral-vibe",
-    "vibe-acp",
-    "acp",
     "agent-client-protocol",
-    "delegation",
-    "model-provider"
+    "model-provider",
+    "delegation"
   ],
   "engines": {
     "node": ">=22.18.0"
@@ -42,7 +45,8 @@
     "docs/cache.md",
     "docs/metering.md",
     "extensions/",
-    "scripts/cache-report.mjs"
+    "scripts/cache-report.mjs",
+    "tests/fake-agent.mjs"
   ],
   "pi": {
     "extensions": [
@@ -82,9 +86,6 @@
   "homepage": "https://github.com/andornaut/pi-vibe-acp#readme",
   "bugs": {
     "url": "https://github.com/andornaut/pi-vibe-acp/issues"
-  },
-  "publishConfig": {
-    "access": "public"
   },
   "dependencies": {
     "@juanbenjumea/pi-agent-runtime": "0.2.0"
