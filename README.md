@@ -609,23 +609,12 @@ method), so transport failures are covered without touching Mistral.
 
 ### Releasing
 
-Pushing a `v*.*.*` tag publishes through GitHub Actions; no npm token lives on
-a developer machine. The workflow refuses to republish an existing version and
-waits for the tarball to become downloadable before reporting success.
+Set the new version in `package.json` and `package-lock.json`, commit it to `main` and wait for its checks. Then push a tag named after the version, which publishes to npm through [trusted publishing](https://docs.npmjs.com/trusted-publishers):
 
 ```bash
-# bump package.json first
-make check
-git commit -am "Release X.Y.Z: ..."
-git tag -a vX.Y.Z -m "X.Y.Z: ..."
-git push origin main --follow-tags
+git tag -a v1.2.3 -m v1.2.3
+git push origin v1.2.3
 ```
-
-Trusted publishing must be configured once on npmjs.com for this package
-(GitHub repository `andornaut/pi-vibe-acp`, workflow `publish.yml`; the npm scope
-stays `@andornaut`), or the OIDC token exchange in `publish.yml` fails with a
-token-exchange error. The first publish after adding or editing the
-configuration also validates it — npm shows the trust as pending until then.
 
 ## License
 
