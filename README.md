@@ -418,9 +418,6 @@ and a notice is shown once per Pi session and cause:
   does, and the snap is disclosed.
 - A bridged Pi tool result over 64,000 characters is truncated (head and tail
   kept) before Vibe sees it; Pi keeps the full result.
-- An agent version outside the verified usage-format set is recorded as a
-  log-only ledger entry once per session (no on-screen notice) and flagged in
-  `/vibe` and `vibe` tool results.
 - Prompt tokens wrapped in backticks so Vibe does not act on them as commands or
   skill mentions are counted in a log-only ledger entry per prompt.
 - Vibe's own internal compaction is cancelled and reported as a context
