@@ -298,12 +298,13 @@ The staged directory is created `0700` in the system temp directory and holds:
   `config.toml`, and its token store refuses symlinks). On Windows, Vibe
   encrypts OIDC tokens into `oidc_tokens.sealed.json` using a key shared from
   the OS keyring, so the staged copy stays signed in without a path-bound
-  ciphertext. If Vibe refreshes or rotates tokens in a staged copy, the updated
-  token files are copied back to your real Vibe home when the worker closes —
-  unless that file changed at the source meanwhile. `config.toml` changes are
-  never written back.
-- Symlinks for `.env`, `auth_mechanism.json`, `trusted_folders.toml`, and the
-  startup caches, so credential bytes are never copied.
+  ciphertext. While a worker runs, its token files and those in your real Vibe
+  home are kept equal: a refresh in one worker reaches your Vibe home and every
+  other worker at once, and so does a new login. Your Vibe home wins if both
+  changed, and a sign-in you removed there is not restored. `config.toml`
+  changes are never written back.
+- Symlinks for `.env`, `auth_mechanism.json`, `trusted_folders.toml`, the lock
+  that Vibe holds while it refreshes a sign-in (not on Windows), and the startup caches, so credential bytes are never copied.
 - A `logs/session` link to your Vibe session logs for provider workers and
   delegation runs (probes omit it), so `session/load` across Pi restarts and
   `cache:report` still see Vibe's session history.
@@ -314,9 +315,9 @@ context and commit signature are off because Pi supplies them in the prompt; in
 bridge-only mode subagents, background processes, and connectors are off.
 Probes additionally disable session logging, MCP, connectors, and project
 context. API key (`.env`) and OS keyring auth work unchanged, including
-Windows' sealed OIDC token file. With file-backed token stores or Windows'
-sealed OIDC store, concurrent workers can still race a token refresh; the first
-rotation wins and the other may need `/vibe login` once.
+Windows' sealed OIDC token file. An OS keyring is the safest store, because all
+workers then use one sign-in. With Windows' sealed OIDC store, two workers that
+refresh at the same moment can still race; the other may need `/vibe login` once.
 
 Thinking is only sent when Pi actually picked a level. With no level selected,
 Vibe keeps whatever its staged copy had, instead of being reset to `off`.

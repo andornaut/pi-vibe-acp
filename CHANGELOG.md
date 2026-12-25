@@ -12,6 +12,8 @@
   ask, or refuse without a UI. The `vibe` tool asks, or refuses without a UI.
 - Tell the model in bridge-only mode how to call the bridged tools and what a refused Vibe tool means. Some models
   tried Vibe's own tools, were refused and gave up.
+- Keep the sign-in of every private `VIBE_HOME` equal to the user's while sessions run, and share Vibe's refresh lock.
+  A token refresh in one session used to sign out the others and the Vibe CLI.
 - Add `VibeSessionPool.setIdleReapMs`, so a host can change the idle limit of running sessions.
 
 ## [0.10.0] - 2026-12-23
