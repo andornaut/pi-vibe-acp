@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export type ModelVisionLookup = (modelId: string) => boolean | undefined;
+type ModelLookup<T> = (modelId: string) => T | undefined;
+export type ModelVisionLookup = ModelLookup<boolean>;
+export type ModelWindowLookup = ModelLookup<number>;
 
-const UNKNOWN_VISION: ModelVisionLookup = () => undefined;
+const UNKNOWN = (): undefined => undefined;
 
 /**
  * Read Vibe's per-model `capabilities.vision` metadata without changing it.
@@ -15,37 +17,61 @@ const UNKNOWN_VISION: ModelVisionLookup = () => undefined;
  * with multiple accounts is ambiguous rather than merged across principals.
  */
 export function readModelCatalogVision(vibeHome: string): ModelVisionLookup {
-  try {
-    return parseModelCatalogVision(readFileSync(join(vibeHome, "model_catalog_cache.json"), "utf8"));
-  } catch {
-    return UNKNOWN_VISION;
-  }
+  return parseModelCatalogVision(readCatalogText(vibeHome));
+}
+
+/**
+ * Read each model's context window (`max_context_length`) from the same catalog, under the same rules.
+ *
+ * ACP does not carry the window: the `size` of Vibe's `usage_update` is its compaction threshold.
+ */
+export function readModelCatalogWindows(vibeHome: string): ModelWindowLookup {
+  return parseModelCatalogWindows(readCatalogText(vibeHome));
 }
 
 export function parseModelCatalogVision(text: string): ModelVisionLookup {
+  return parseCatalog(text, (entry) => readVision(entry.capabilities));
+}
+
+export function parseModelCatalogWindows(text: string): ModelWindowLookup {
+  return parseCatalog(text, (entry) => readWindow(entry.max_context_length));
+}
+
+function readCatalogText(vibeHome: string): string {
+  try {
+    return readFileSync(join(vibeHome, "model_catalog_cache.json"), "utf8");
+  } catch {
+    return "";
+  }
+}
+
+function parseCatalog<T>(
+  text: string,
+  read: (entry: Record<string, unknown>) => T | undefined,
+): ModelLookup<T> {
   let document: unknown;
   try {
     document = JSON.parse(text);
   } catch {
-    return UNKNOWN_VISION;
+    return UNKNOWN;
   }
 
-  if (hasMultipleAccountEntries(document)) return UNKNOWN_VISION;
+  if (hasMultipleAccountEntries(document)) return UNKNOWN;
   const containers = catalogContainers(document);
   // Without the active account's cache key, merging several principals could
   // attribute one account's capabilities to another. Direct option metadata
   // remains usable; catalog metadata does not.
-  if (containers.length !== 1) return UNKNOWN_VISION;
+  if (containers.length !== 1) return UNKNOWN;
 
-  const byId = new Map<string, boolean | null>();
-  const byAlias = new Map<string, boolean | null>();
+  const byId = new Map<string, T | null>();
+  const byAlias = new Map<string, T | null>();
   for (const entry of catalogEntries(containers[0])) {
     const id = nonEmptyString(entry.id);
     if (id === undefined) continue;
-    const vision = readVision(entry.capabilities);
-    if (vision === undefined) continue;
-    claim(byId, id, vision);
-    for (const alias of aliases(entry.aliases)) claim(byAlias, alias, vision);
+    const value = read(entry);
+    if (value === undefined) continue;
+    claim(byId, id, value);
+    for (const alias of aliases(entry.aliases)) claim(byAlias, alias, value);
   }
 
   return (modelId) => {
@@ -105,6 +131,10 @@ function readVision(capabilities: unknown): boolean | undefined {
   return typeof vision === "boolean" ? vision : undefined;
 }
 
+function readWindow(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
 function aliases(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.filter((alias): alias is string => nonEmptyString(alias) !== undefined);
@@ -114,7 +144,7 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-function claim(map: Map<string, boolean | null>, key: string, value: boolean): void {
+function claim<T>(map: Map<string, T | null>, key: string, value: T): void {
   const previous = map.get(key);
   if (previous === undefined) map.set(key, value);
   else if (previous !== value) map.set(key, null);

@@ -101,7 +101,8 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
 - **Pi-first compaction**: Vibe's `auto_compact_threshold` is raised in the
   worker's staged `config.toml` to the maximum Vibe allows for the model's
   context window (`window - min(24k, ceil(window/4))`), so Vibe does not
-  compact its own history early. If Vibe starts internal compaction anyway (or
+  compact its own history early. The window comes from Vibe's model catalog,
+  because ACP reports only the compaction threshold. If Vibe starts internal compaction anyway (or
   fails compaction with ACP code `-31006`), the provider cancels the turn,
   drops the tainted Vibe session, and reports a context-overflow error; Pi
   compacts its own transcript and retries on a fresh Vibe session instead of

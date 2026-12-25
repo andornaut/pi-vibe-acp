@@ -389,6 +389,34 @@ for (const [behavior, secondaryWindow] of [
   }));
 }
 
+test("discovery prefers the catalog's context window to the threshold that ACP reports", withTempDir(async (dir) => {
+  const vibeHome = join(dir, "home");
+  mkdirSync(vibeHome);
+  const reportPath = join(dir, "report.json");
+  const models = await discoverVibeModels({
+    cwd: dir,
+    command: process.execPath,
+    args: [
+      FAKE_AGENT,
+      "--behavior", "discovery-window-mismatch",
+      "--report", reportPath,
+      "--write-model-catalog", JSON.stringify({
+        account: { payload: { models: [
+          { id: "fake-one", max_context_length: 1_048_576 },
+          { id: "fake-two", max_context_length: 262_144 },
+        ] } },
+      }),
+    ],
+    env: { ...process.env, VIBE_HOME: vibeHome },
+    fresh: true,
+  });
+  assert.deepEqual(models.map(({ id, contextWindow }) => [id, contextWindow]), [
+    ["fake-one", 1_048_576], ["fake-two", 262_144],
+  ]);
+  const report = JSON.parse(readFileSync(reportPath, "utf8"));
+  assert.equal(report.newSessionIds.length, 1, "a known window needs no probe session");
+}));
+
 test("refreshVibeModelsInRegistry forces a fresh Vibe-only refresh and reports its models", async () => {
   const calls: Array<ModelsRefreshOptions | undefined> = [];
   const registry = {
@@ -1523,6 +1551,35 @@ test("a Vibe session another Pi process holds is not restored here", withTempDir
     await seed.reset();
     await blocked.reset();
     await resumed.reset();
+  }
+}));
+
+test("draining closes idle workers at once and lets a running turn finish", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  const turn = (sessionId: string, delayMs: number) =>
+    pool.runTurn({
+      cwd: dir,
+      sessionId,
+      model: "fake-two",
+      permission: "deny",
+      command: process.execPath,
+      args: [FAKE_AGENT, "--behavior", "normal", "--turn-delay", String(delayMs)],
+      messages: [systemMessage("Stay brief."), userMessage("First question")],
+    });
+  try {
+    await turn("idle", 0);
+    const running = turn("busy", 1_500);
+    await waitFor(() => pool.getStatus(dir, "busy") !== undefined, "the busy worker to open");
+    const drained = pool.drain();
+    await waitFor(() => pool.getStatus(dir, "idle") === undefined, "the idle worker to close");
+    assert.ok(pool.getStatus(dir, "busy"), "the running turn lost its worker");
+    const result = await running;
+    assert.equal(result.cancelled, false);
+    assert.ok(result.text.length > 0);
+    await drained;
+    assert.equal(pool.getStatus(dir, "busy"), undefined);
+  } finally {
+    await pool.reset();
   }
 }));
 

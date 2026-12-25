@@ -14,6 +14,10 @@
   tried Vibe's own tools, were refused and gave up.
 - Keep the sign-in of every private `VIBE_HOME` equal to the user's while sessions run, and share Vibe's refresh lock.
   A token refresh in one session used to sign out the others and the Vibe CLI.
+- Read context windows from Vibe's model catalog. ACP reports Vibe's compaction threshold as the window, and most models
+  fell back to 256,000 tokens, so the staged threshold was lower than Vibe's own and long turns failed with "Context
+  window exceeded".
+- Add `VibeSessionPool.drain`, so a host can replace the module without aborting running turns.
 - Add `VibeSessionPool.setIdleReapMs`, so a host can change the idle limit of running sessions.
 
 ## [0.10.0] - 2026-12-23

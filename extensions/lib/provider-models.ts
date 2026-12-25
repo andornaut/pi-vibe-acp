@@ -9,7 +9,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { AcpClient, resolveCommand } from "./acp-client.js";
 import { readEnvVar } from "./env.js";
-import { readModelCatalogVision, type ModelVisionLookup } from "./model-catalog.js";
+import { readModelCatalogVision, readModelCatalogWindows, type ModelVisionLookup } from "./model-catalog.js";
 import {
   supportsImagePrompt,
   supportsSessionClose,
@@ -250,6 +250,7 @@ export async function discoverVibeModels(
     if (choices.length === 0) return [];
     // session/new can create or refresh the catalog before returning the choices.
     const catalogVision = stagedHome ? readModelCatalogVision(stagedHome.path) : undefined;
+    const catalogWindows = readModelCatalogWindows(stagedHome.path);
 
     initialModelId = readSelectedModel(initialOptions);
     const initialThinkingLevels = readThinkingLevels(initialOptions);
@@ -269,10 +270,15 @@ export async function discoverVibeModels(
         appliedModel = readSelectedModel(updated ?? []);
       }
 
+      // The catalog holds the real window. Without it, use the capacity that ACP reports: Vibe's
+      // compaction threshold, which is a lower bound.
+      let contextWindow =
+        (choice.description ? catalogWindows(choice.description) : undefined) ??
+        catalogWindows(choice.value) ??
+        (appliedModel ? windowsByModel.get(appliedModel) : undefined);
       // A model switch changes Vibe's default but does not send a reliably
       // attributable usage update. A new session has its own ID and reports
       // both the effective model (sometimes an alias) and its capacity.
-      let contextWindow = appliedModel ? windowsByModel.get(appliedModel) : undefined;
       if (initialWindow && appliedModel && contextWindow === undefined) {
         let probeId: string | undefined;
         try {
