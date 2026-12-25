@@ -1,6 +1,6 @@
 {
-  "name": "@juanbenjumea/pi-vibe-acp",
-  "version": "0.10.0",
+  "name": "@andornaut/pi-vibe-acp",
+  "version": "0.11.0",
   "description": "Mistral Vibe for Pi: Vibe's models in Pi's /model picker over ACP (vibe-acp), plus a delegation tool, with streaming, permission control, and token accounting.",
   "type": "module",
   "exports": {
@@ -28,7 +28,6 @@
   "scripts": {
     "test": "node --import ./tests/resolve-hook.mjs --test tests/*.test.ts",
     "typecheck": "tsc --noEmit --pretty false",
-    "check:release-notes": "node scripts/check-release-notes.mjs",
     "pack:check": "npm pack --dry-run --json",
     "gate": "npm run typecheck && npm test && npm run pack:check",
     "test:live": "node --import ./tests/resolve-hook.mjs tests/live-smoke.ts",
@@ -40,10 +39,10 @@
   "files": [
     "LICENSE",
     "README.md",
-    "CHANGELOG.md",
-    "docs/",
+    "docs/cache.md",
+    "docs/metering.md",
     "extensions/",
-    "scripts/"
+    "scripts/cache-report.mjs"
   ],
   "pi": {
     "extensions": [
@@ -78,11 +77,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/huaxel/pi-vibe-acp.git"
+    "url": "git+https://github.com/andornaut/pi-vibe-acp.git"
   },
-  "homepage": "https://github.com/huaxel/pi-vibe-acp#readme",
+  "homepage": "https://github.com/andornaut/pi-vibe-acp#readme",
   "bugs": {
-    "url": "https://github.com/huaxel/pi-vibe-acp/issues"
+    "url": "https://github.com/andornaut/pi-vibe-acp/issues"
   },
   "publishConfig": {
     "access": "public"

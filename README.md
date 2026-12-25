@@ -583,14 +583,8 @@ Pushing a `v*.*.*` tag publishes through GitHub Actions; no npm token lives on
 a developer machine. The workflow refuses to republish an existing version and
 waits for the tarball to become downloadable before reporting success.
 
-Release notes should stay around 2-3 rows (about 200 words). The tracked
-pre-push hook checks `## [Unreleased]` on branch pushes and `## [X.Y.Z]` on
-version-tag pushes; enable it once per clone with
-`git config core.hooksPath .githooks`. Run `npm run check:release-notes` to
-check the working tree on demand.
-
 ```bash
-# bump package.json and CHANGELOG.md first
+# bump package.json first
 npm run gate
 git commit -am "Release X.Y.Z: ..."
 git tag -a vX.Y.Z -m "X.Y.Z: ..."
@@ -598,7 +592,7 @@ git push origin main --follow-tags
 ```
 
 Trusted publishing must be configured once on npmjs.com for this package
-(GitHub repository `huaxel/pi-vibe-acp`, workflow `publish.yml`; the npm scope
-stays `@juanbenjumea`), or the OIDC token exchange in `publish.yml` fails with a
+(GitHub repository `andornaut/pi-vibe-acp`, workflow `publish.yml`; the npm scope
+stays `@andornaut`), or the OIDC token exchange in `publish.yml` fails with a
 token-exchange error. The first publish after adding or editing the
 configuration also validates it — npm shows the trust as pending until then.

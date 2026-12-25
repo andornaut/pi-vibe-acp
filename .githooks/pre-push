@@ -1,5 +1,0 @@
-#!/bin/sh
-# Refuse to push release notes over the word budget.
-set -eu
-root=$(git rev-parse --show-toplevel)
-exec node "$root/scripts/check-release-notes.mjs" --pre-push
