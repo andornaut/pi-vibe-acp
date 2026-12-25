@@ -37,7 +37,8 @@ import {
 import { isVerifiedUsageVersion } from "./usage-version.js";
 import { acpImagesFromMessages, acpImagesFromToolResult } from "./images.js";
 import { readEnvVar } from "./env.js";
-import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
+import { readModelCatalogWindows } from "./model-catalog.js";
+import { buildStagedVibeEnv, resolveVibeHome, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
 import {
   CLIENT_METHODS,
   readUsageMeta,
@@ -755,6 +756,17 @@ export class VibeSessionPool {
     const stored = this.decisions.get(sessionKey(cwd, sessionId));
     if (!stored) return undefined;
     return { ...stored.decision };
+  }
+
+  /**
+   * Close idle workers now and each busy one when its turn ends. For a host that replaces this module while turns
+   * run: `reset()` would abort them. A turn that parks on a host tool counts as ended.
+   */
+  async drain(): Promise<void> {
+    const idle = [...this.sessions.entries()].filter(([key]) => !this.queues.has(key));
+    await Promise.all(idle.map(([key, session]) => this.dropSession(key, session)));
+    while (this.queues.size > 0) await Promise.all(this.queues.values());
+    await this.reset();
   }
 
   async reset(cwd?: string, sessionId?: string): Promise<void> {
@@ -1874,7 +1886,10 @@ export class VibeSessionPool {
       env: options.env,
       shareSessions: true,
       model: options.model,
-      autoCompactThreshold: maxVibeAutoCompactThreshold(options.contextWindow),
+      // The host may hold a window from an older discovery, and a low one would make Vibe compact early.
+      autoCompactThreshold: maxVibeAutoCompactThreshold(
+        readModelCatalogWindows(resolveVibeHome(options.env))(options.model) ?? options.contextWindow,
+      ),
     });
     const stagedEnv = buildStagedVibeEnv({
       baseEnv: options.env,

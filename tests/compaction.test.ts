@@ -1,6 +1,6 @@
 import "./vibe-home.js";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -274,6 +274,38 @@ test("strict mode refuses intercepted Vibe compaction with the disclosure messag
     assert.ok(disclosures.some((entry) => entry.key === "vibe-compaction-intercepted"));
     assert.equal(pool.getStatus(dir), undefined);
   } finally {
+    await pool.reset();
+  }
+}));
+
+test("a session's compaction threshold follows the catalog window, not a lower one from the host", withTempDir(async (dir) => {
+  const vibeHome = join(dir, "home");
+  const temp = join(dir, "tmp");
+  mkdirSync(vibeHome);
+  mkdirSync(temp);
+  writeFileSync(join(vibeHome, "model_catalog_cache.json"), JSON.stringify({
+    account: { payload: { models: [{ id: "fake-two", max_context_length: 1_048_576 }] } },
+  }));
+  const pool = new VibeSessionPool();
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = temp;
+  try {
+    await pool.runTurn({
+      cwd: dir,
+      model: "fake-two",
+      contextWindow: 256_000,
+      permission: "deny",
+      command: process.execPath,
+      args: [FAKE_AGENT, "--behavior", "provider-multi"],
+      env: { ...process.env, VIBE_HOME: vibeHome },
+      messages: [userMessage("Hello")],
+    });
+    const [staged] = readdirSync(temp).filter((name) => name.startsWith("pi-vibe-home-"));
+    assert.ok(staged, "no staged home");
+    assert.match(readFileSync(join(temp, staged, "config.toml"), "utf8"), /auto_compact_threshold = 1024576/);
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
     await pool.reset();
   }
 }));

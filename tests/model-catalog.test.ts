@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseModelCatalogVision } from "../extensions/lib/model-catalog.js";
+import { parseModelCatalogVision, parseModelCatalogWindows } from "../extensions/lib/model-catalog.js";
 
 test("model catalog vision reads exact ids and aliases without guessing conflicts", () => {
   const lookup = parseModelCatalogVision(JSON.stringify({
@@ -50,4 +50,22 @@ test("malformed or absent catalog metadata leaves vision unknown", () => {
     const lookup = parseModelCatalogVision(text);
     assert.equal(lookup("model-a"), undefined);
   }
+});
+
+test("model catalog windows read exact ids and aliases and skip invalid values", () => {
+  const lookup = parseModelCatalogWindows(JSON.stringify({
+    account: {
+      payload: {
+        models: [
+          { id: "model-a", aliases: ["alias-a"], max_context_length: 1_048_576 },
+          { id: "model-b", max_context_length: 0 },
+          { id: "model-c", max_context_length: "262144" },
+          { id: "model-d" },
+        ],
+      },
+    },
+  }));
+  assert.equal(lookup("model-a"), 1_048_576);
+  assert.equal(lookup("alias-a"), 1_048_576);
+  for (const id of ["model-b", "model-c", "model-d", "missing"]) assert.equal(lookup(id), undefined);
 });
