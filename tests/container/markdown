@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+npm ci --prefix tests/container --ignore-scripts --no-audit --no-fund --maxsockets=1 >&2
+exec tests/container/node_modules/.bin/markdownlint-cli2

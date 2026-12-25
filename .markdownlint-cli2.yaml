@@ -1,0 +1,40 @@
+# Keep CI and bare local `markdownlint-cli2` runs on the same file list.
+
+# Keep ignored local files out of lint runs.
+gitignore: true
+
+globs:
+  - "**/*.md"
+
+# Cover nested dependencies and local agent files excluded by the global
+# gitignore, which this setting does not read. Trailing `**` excludes a tree.
+# If `.agents/skills` is tracked and re-included in `.gitignore`, replace
+# `.agents/**` with `.agents/*` and `.agents/!(skills)/**` to lint skills but
+# exclude other agent files. Entries are negated before micromatch, so a
+# leading `!` would re-include rather than exclude.
+ignores:
+  - "**/node_modules/**"
+  - ".agents/**"
+  - ".claude/**"
+  - ".codex/**"
+  - AGENTS.md
+  - CLAUDE.md
+  - GEMINI.md
+
+config:
+  # Allow long tables and link-bearing prose.
+  MD013: false
+  # Keybinding tables use <kbd> for key names, which Markdown cannot express.
+  MD033: false
+  # CommonMark can treat spaced asterisks as literal text; MD037's auto-fix
+  # deletes that whitespace and can change the text's meaning.
+  MD037: false
+  # MD055 takes its pipe style from the first table, affecting later tables.
+  # MD060 analyzes each table's column style independently by default. MD056
+  # still catches unequal column counts: extra cells can be hidden and short
+  # rows lose data.
+  MD055: false
+  MD060: false
+  # Allow repeated headings in separate sections but catch duplicate siblings.
+  MD024:
+    siblings_only: true

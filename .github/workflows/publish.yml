@@ -18,21 +18,23 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    # A job still going at fifteen minutes has hung rather than failed; the default cap is six hours.
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       # Mutable major tags are not acceptable in a job that can mint npm tokens:
       # a compromised tag runs before the OIDC exchange. Both actions are pinned
-      # to the reviewed v6 commits.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      # to reviewed commits.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           package-manager-cache: false
       - run: npm ci
-      - run: npm run typecheck
+      - run: npm run check
       - run: npm test
-      - run: npm run pack:check
+      - run: npm pack --dry-run
       # The published tarball comes from the committed tree, so an uncommitted
       # change that the gate depends on would ship something unreviewed.
       - run: git diff --exit-code
@@ -42,6 +44,7 @@ jobs:
   publish:
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       id-token: write
       contents: read
@@ -49,14 +52,14 @@ jobs:
     steps:
       # Mutable major tags are not acceptable in a job that can mint npm tokens:
       # a compromised tag runs before the OIDC exchange. Both actions are pinned
-      # to the reviewed v6 commits.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      # to reviewed commits.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
-      # `npm publish` runs the package's own `prepublishOnly` (npm run gate), so
+      # `npm publish` runs the package's own `prepublishOnly` (checks and tests), so
       # the publish job needs the devDependencies the `verify` job installed in
       # its own checkout. Skipping this fails with `tsc: not found` (exit 127).
       - run: npm ci

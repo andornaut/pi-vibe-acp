@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+action=${1:?Expected check, lint, test or build}
+case "$action" in check|lint|test|build) ;; *) exit 2 ;; esac
+if [ "$action" = check ] || [ "$action" = lint ]; then
+    for script in tests/container/stock tests/container/check-stock; do
+        bash -n "$script"
+    done
+    for script in tests/container/checks tests/container/markdown; do
+        sh -n "$script"
+    done
+fi
+npm ci --ignore-scripts --no-audit --no-fund --maxsockets=1 >&2
+if [ "$action" = check ] || [ "$action" = lint ]; then
+    npm run check >&2
+fi
+if [ "$action" = check ] || [ "$action" = test ]; then
+    npm test >&2
+fi
+if [ "$action" = check ] || [ "$action" = build ]; then
+    npm pack --dry-run >&2
+fi
