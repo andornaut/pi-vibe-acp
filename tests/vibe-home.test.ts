@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   readFileSync,
   rmSync,
   statSync,
@@ -14,6 +15,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { buildStagedVibeEnv, resolveVibeHome, stageVibeHome } from "../extensions/lib/vibe-home.js";
 
 test("resolveVibeHome honors VIBE_HOME, expands ~, and treats empty as unset", () => {
@@ -246,4 +248,82 @@ test("buildStagedVibeEnv pins isolation flags per mode and preserves caller agen
   assert.equal(bridgeOnlyEnv.VIBE_ENABLE_SUBAGENTS, "false");
   assert.equal(bridgeOnlyEnv.VIBE_ENABLE_BACKGROUND_PROCESSES, "false");
   assert.equal(bridgeOnlyEnv.VIBE_ENABLE_CONNECTORS, "false");
+});
+
+async function untilEqual(file: string, expected: string): Promise<void> {
+  const read = (): string | undefined => (existsSync(file) ? readFileSync(file, "utf8") : undefined);
+  for (let i = 0; i < 100 && read() !== expected; i++) await sleep(20);
+  assert.equal(read(), expected);
+}
+
+test("a refresh in one staged home reaches the source and other staged homes while they run", async () => {
+  const source = mkdtempSync(join(tmpdir(), "pi-vibe-token-sync-"));
+  const original = join(source, "oidc_tokens.json");
+  writeFileSync(original, "r1");
+  const first = stageVibeHome({ sourceHome: source, shareSessions: false });
+  const second = stageVibeHome({ sourceHome: source, shareSessions: false });
+  try {
+    writeFileSync(join(first.path, "oidc_tokens.json"), "r2");
+    await untilEqual(original, "r2");
+    await untilEqual(join(second.path, "oidc_tokens.json"), "r2");
+
+    writeFileSync(join(second.path, "oidc_tokens.json"), "r3");
+    await untilEqual(original, "r3");
+    await untilEqual(join(first.path, "oidc_tokens.json"), "r3");
+  } finally {
+    first.dispose();
+    second.dispose();
+    assert.equal(readFileSync(original, "utf8"), "r3");
+    rmSync(source, { recursive: true, force: true });
+  }
+});
+
+test("a login at the source reaches a staged home that lost or never had its sign-in", async () => {
+  const source = mkdtempSync(join(tmpdir(), "pi-vibe-token-login-"));
+  const signedOut = stageVibeHome({ sourceHome: source, shareSessions: false });
+  try {
+    writeFileSync(join(source, "oidc_tokens.json"), "login-1");
+    await untilEqual(join(signedOut.path, "oidc_tokens.json"), "login-1");
+
+    rmSync(join(signedOut.path, "oidc_tokens.json"));
+    writeFileSync(join(source, "oidc_tokens.json"), "login-2");
+    await untilEqual(join(signedOut.path, "oidc_tokens.json"), "login-2");
+  } finally {
+    signedOut.dispose();
+    rmSync(source, { recursive: true, force: true });
+  }
+});
+
+test("a staged home neither restores a sign-in removed at the source nor removes the source's", () => {
+  const source = mkdtempSync(join(tmpdir(), "pi-vibe-token-logout-"));
+  const original = join(source, "oidc_tokens.json");
+  try {
+    writeFileSync(original, "r1");
+    const loggedOut = stageVibeHome({ sourceHome: source, shareSessions: false });
+    rmSync(original);
+    writeFileSync(join(loggedOut.path, "oidc_tokens.json"), "r2");
+    loggedOut.dispose();
+    assert.equal(existsSync(original), false);
+
+    writeFileSync(original, "r1");
+    const rejected = stageVibeHome({ sourceHome: source, shareSessions: false });
+    rmSync(join(rejected.path, "oidc_tokens.json"));
+    rejected.dispose();
+    assert.equal(readFileSync(original, "utf8"), "r1");
+  } finally {
+    rmSync(source, { recursive: true, force: true });
+  }
+});
+
+test("staged homes share the source's OIDC refresh lock", { skip: process.platform === "win32" }, () => {
+  const source = mkdtempSync(join(tmpdir(), "pi-vibe-refresh-lock-"));
+  const name = ".oidc_tokens.json.refresh.lock";
+  const staged = stageVibeHome({ sourceHome: source, shareSessions: false });
+  try {
+    assert.equal(realpathSync(join(staged.path, name)), realpathSync(join(source, name)));
+  } finally {
+    staged.dispose();
+    assert.equal(existsSync(join(source, name)), true);
+    rmSync(source, { recursive: true, force: true });
+  }
 });

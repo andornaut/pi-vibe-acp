@@ -9,10 +9,13 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  watch,
   writeFileSync,
+  type FSWatcher,
 } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { patchConfigAutoCompactThreshold } from "./compaction.js";
 import { readEnvVar } from "./env.js";
 
@@ -79,20 +82,20 @@ const COPIED_FILES = [
 ] as const;
 
 /**
- * Copied token-store files whose refreshed contents are written back to the
- * source home on dispose.
+ * Copied token-store files kept equal to the source home while a staged home exists.
  *
- * Vibe rotates refresh tokens when it refreshes OIDC/MCP credentials and saves
- * the new tokens beside the staged home. Without write-back the real store
- * keeps the old (now rejected) refresh token, so the next Vibe run outside this
- * worker would need a fresh login. A file that changed at the source while this
- * worker was alive is left alone rather than clobbered.
+ * Vibe rotates refresh tokens, so a copy that refreshes leaves every other copy with a rejected token, and Vibe
+ * then deletes that copy's sign-in. A change in the staged home is therefore written to the source home at once, and
+ * a change at the source, such as a new login or another worker's refresh, replaces the staged copy. The source wins
+ * when both changed, and a file missing at the source is never recreated, so a logout stays a logout.
  */
-const TOKEN_FILES: ReadonlySet<string> = new Set([
-  "oidc_tokens.json",
-  "oidc_tokens.sealed.json",
-  "mcp_oauth_tokens.json",
-]);
+const TOKEN_FILES = ["oidc_tokens.json", "oidc_tokens.sealed.json", "mcp_oauth_tokens.json"] as const;
+
+/**
+ * Vibe's lock around an OIDC refresh with the file store. Vibe places it beside the token file and opens it through
+ * symlinks, so linking it makes all homes refresh one at a time.
+ */
+const OIDC_REFRESH_LOCK = ".oidc_tokens.json.refresh.lock";
 
 /**
  * Files symlinked into the staged home without reading their contents:
@@ -141,6 +144,84 @@ function isReadableFile(target: string): boolean {
   }
 }
 
+function readIfFile(target: string): Buffer | undefined {
+  return isReadableFile(target) ? readFileSync(target) : undefined;
+}
+
+function replacePrivateFile(target: string, content: Buffer): void {
+  const temp = join(dirname(target), `.${basename(target)}.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(temp, content, { mode: 0o600 });
+    tryChmod(temp, 0o600);
+    renameSync(temp, target);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
+function linkRefreshLock(sourceHome: string, stagedPath: string): void {
+  if (process.platform === "win32") return;
+  try {
+    const lock = join(sourceHome, OIDC_REFRESH_LOCK);
+    writeFileSync(lock, "", { flag: "a", mode: 0o600 });
+    symlinkSync(lock, join(stagedPath, OIDC_REFRESH_LOCK));
+  } catch {
+    // Best-effort: without the shared lock, Vibe still reloads a token that another home refreshed.
+  }
+}
+
+/** Keep the token files of a staged home and its source equal until `stop()`, which syncs once more. */
+function syncTokens(
+  sourceHome: string,
+  stagedPath: string,
+  synced: Map<string, Buffer>,
+): { stop(): void } {
+  const sync = (name: string): void => {
+    try {
+      const sourceFile = join(sourceHome, name);
+      const source = readIfFile(sourceFile);
+      if (!source) return;
+      const last = synced.get(name);
+      const stagedFile = join(stagedPath, name);
+      if (!last || !source.equals(last)) {
+        replacePrivateFile(stagedFile, source);
+        synced.set(name, source);
+        return;
+      }
+      const staged = readIfFile(stagedFile);
+      if (!staged || staged.equals(last)) return;
+      replacePrivateFile(sourceFile, staged);
+      synced.set(name, staged);
+    } catch {
+      // Best-effort: the next change or dispose tries again.
+    }
+  };
+  const syncAll = (): void => TOKEN_FILES.forEach(sync);
+
+  const watchers: FSWatcher[] = [];
+  for (const home of [sourceHome, stagedPath]) {
+    try {
+      const watcher = watch(home, { persistent: false }, (_event, name) => {
+        if (name === null) syncAll();
+        else if ((TOKEN_FILES as readonly string[]).includes(name)) sync(name);
+      });
+      watcher.on("error", () => watcher.close());
+      watchers.push(watcher);
+    } catch {
+      // Without a watcher, tokens still sync on dispose.
+    }
+  }
+  // Catches a change made between the copy and the watchers.
+  syncAll();
+  return {
+    stop() {
+      for (const watcher of watchers) watcher.close();
+      syncAll();
+    },
+  };
+}
+
 /**
  * Create an isolated `0700` Vibe home directory mirrored from `sourceHome`.
  *
@@ -152,7 +233,7 @@ export function stageVibeHome(options: StageVibeHomeOptions = {}): StagedVibeHom
     : resolveVibeHome(options.env ?? process.env);
   const stagedPath = mkdtempSync(join(tmpdir(), "pi-vibe-home-"));
   tryChmod(stagedPath, 0o700);
-  const tokenBaselines = new Map<string, Buffer>();
+  const syncedTokens = new Map<string, Buffer>();
 
   try {
     if (existsSync(sourceHome)) {
@@ -162,8 +243,10 @@ export function stageVibeHome(options: StageVibeHomeOptions = {}): StagedVibeHom
         const dst = join(stagedPath, name);
         copyFileSync(src, dst);
         tryChmod(dst, 0o600);
-        if (TOKEN_FILES.has(name)) tokenBaselines.set(name, readFileSync(src));
+        if ((TOKEN_FILES as readonly string[]).includes(name)) syncedTokens.set(name, readFileSync(dst));
       }
+
+      linkRefreshLock(sourceHome, stagedPath);
 
       for (const name of SYMLINKED_FILES) {
         const src = join(sourceHome, name);
@@ -211,31 +294,7 @@ export function stageVibeHome(options: StageVibeHomeOptions = {}): StagedVibeHom
     throw error;
   }
 
-  const writeBackTokens = (): void => {
-    for (const [name, baseline] of tokenBaselines) {
-      try {
-        const stagedFile = join(stagedPath, name);
-        if (!isReadableFile(stagedFile)) continue;
-        const updated = readFileSync(stagedFile);
-        if (updated.equals(baseline)) continue;
-        const sourceFile = join(sourceHome, name);
-        if (!isReadableFile(sourceFile)) continue;
-        if (!readFileSync(sourceFile).equals(baseline)) continue;
-        const temp = join(sourceHome, `.${name}.${process.pid}.tmp`);
-        try {
-          writeFileSync(temp, updated, { mode: 0o600 });
-          tryChmod(temp, 0o600);
-          renameSync(temp, sourceFile);
-          tryChmod(sourceFile, 0o600);
-        } catch (error) {
-          rmSync(temp, { force: true });
-          throw error;
-        }
-      } catch {
-        // Token write-back is best-effort: cleanup must never throw.
-      }
-    }
-  };
+  const tokens = syncTokens(sourceHome, stagedPath, syncedTokens);
 
   let disposed = false;
   return {
@@ -244,7 +303,7 @@ export function stageVibeHome(options: StageVibeHomeOptions = {}): StagedVibeHom
     dispose() {
       if (disposed) return;
       disposed = true;
-      writeBackTokens();
+      tokens.stop();
       try {
         rmSync(stagedPath, { recursive: true, force: true });
       } catch {
