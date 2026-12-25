@@ -287,8 +287,10 @@ test("a session's compaction threshold follows the catalog window, not a lower o
     account: { payload: { models: [{ id: "fake-two", max_context_length: 1_048_576 }] } },
   }));
   const pool = new VibeSessionPool();
-  const previous = process.env.TMPDIR;
-  process.env.TMPDIR = temp;
+  // Node reads TMPDIR on POSIX, and TEMP on Windows.
+  const variable = process.platform === "win32" ? "TEMP" : "TMPDIR";
+  const previous = process.env[variable];
+  process.env[variable] = temp;
   try {
     await pool.runTurn({
       cwd: dir,
@@ -304,8 +306,8 @@ test("a session's compaction threshold follows the catalog window, not a lower o
     assert.ok(staged, "no staged home");
     assert.match(readFileSync(join(temp, staged, "config.toml"), "utf8"), /auto_compact_threshold = 1024576/);
   } finally {
-    if (previous === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = previous;
+    if (previous === undefined) delete process.env[variable];
+    else process.env[variable] = previous;
     await pool.reset();
   }
 }));
