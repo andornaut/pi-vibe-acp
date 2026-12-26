@@ -147,6 +147,10 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   idle reap, so a quick switch back keeps its prompt cache. Returning after the
   worker was closed or reaped loads its persisted Vibe session with
   `session/load` and sends only the delta instead of replaying the transcript.
+  Messages recorded while a delegated action is parked are sent as a follow-up
+  prompt in the same Pi turn after the resumed request finishes, before the
+  sync point is committed. Steering images use the same capability and
+  disclosure rules as other prompts.
   That reload buys history fidelity, not cache: measured on real Vibe, the
   return turn re-sent the whole conversation and only the ~3.1k static prefix
   was cached (11,015 input, 3,072 cached).

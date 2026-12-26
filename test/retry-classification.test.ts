@@ -100,6 +100,73 @@ function failedMessage(events: AssistantMessageEvent[]): AssistantMessage {
   return (last as Extract<AssistantMessageEvent, { type: "error" }>).error;
 }
 
+/** Build a provider transcript whose next prompt is a steering follow-up. */
+async function followUpTranscript(
+  dir: string,
+  steering: string,
+): Promise<{
+  pool: VibeSessionPool;
+  provider: ReturnType<typeof createVibeProvider>;
+  reportPath: string;
+  messages: Message[];
+}> {
+  const pool = new VibeSessionPool();
+  const reportPath = join(dir, "report.json");
+  const provider = createVibeProvider({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ permission: "approve" }),
+    args: [
+      FAKE_AGENT,
+      "--behavior",
+      "client-tools-once",
+      "--report",
+      reportPath,
+    ],
+  });
+  provider.setEnv({
+    VIBE_ACP_BIN: process.execPath,
+    PI_VIBE_ACP_CLIENT_TOOLS: "1",
+  });
+  const system: Message = {
+    role: "system",
+    content: "Use the available tools.",
+    toolsAdded: [
+      {
+        name: "write",
+        description: "Write",
+        parameters: { type: "object", properties: {} },
+      },
+    ],
+    timestamp: Date.now(),
+  };
+  const opening: Message[] = [system, userMessage("do it")];
+  const first = await collectEvents(
+    provider.streamSimple!(fakeModel(), transcript(opening)),
+  );
+  const last = first.at(-1);
+  assert.equal(last?.type, "done");
+  const done = last as Extract<AssistantMessageEvent, { type: "done" }>;
+  assert.equal(done.reason, "toolUse");
+  const parked = done.message;
+  const call = parked.content.find((block) => block.type === "toolCall");
+  assert.ok(call?.type === "toolCall");
+  const result: Message = {
+    role: "toolResult",
+    toolCallId: call.id,
+    toolName: call.name,
+    content: [{ type: "text", text: "Wrote note.txt" }],
+    isError: false,
+    timestamp: Date.now(),
+  };
+  return {
+    pool,
+    provider,
+    reportPath,
+    messages: [...opening, parked, result, userMessage(steering)],
+  };
+}
+
 const TRANSPORT_FAILURES = [
   new AcpConnectionLostError(
     "agent exited before answering (code 3, signal none): fake agent exploded",
@@ -413,6 +480,89 @@ for (const { behavior, name, synchronous } of [
     assert.equal(pool.getStatus(dir), undefined);
   });
 }
+
+test(
+  "an unrequested cancellation on the follow-up path is retryable",
+  withTempDir(async (dir) => {
+    const { messages, pool, provider, reportPath } = await followUpTranscript(
+      dir,
+      "cancel-unrequested",
+    );
+    try {
+      const failed = failedMessage(
+        await collectEvents(
+          provider.streamSimple!(fakeModel(), transcript(messages), {
+            signal: new AbortController().signal,
+          }),
+        ),
+      );
+      assert.equal(failed.stopReason, "error");
+      assert.match(failed.errorMessage!, /^Connection lost: /);
+      assert.equal(
+        isRetryableAssistantError(failed),
+        true,
+        failed.errorMessage,
+      );
+      assert.equal(pool.getStatus(dir), undefined);
+      await pool.reset();
+      const report = JSON.parse(readFileSync(reportPath, "utf8")) as {
+        prompts: string[];
+        cancelReceived: boolean;
+      };
+      assert.equal(report.prompts.length, 2);
+      assert.equal(report.cancelReceived, false);
+    } finally {
+      await pool.reset();
+    }
+  }),
+);
+
+test(
+  "a caller abort on the follow-up path is final and non-retryable",
+  { timeout: 10_000 },
+  async (t) => {
+    await withTempDir(async (dir) => {
+      const { messages, pool, provider, reportPath } = await followUpTranscript(
+        dir,
+        "hang",
+      );
+      const controller = new AbortController();
+      const prompt = AcpClient.prototype.prompt;
+      const abortAfterDispatch = t.mock.method(
+        AcpClient.prototype,
+        "prompt",
+        function (this: AcpClient, ...args: Parameters<typeof prompt>) {
+          const pending = prompt.apply(this, args);
+          // The first prompt already parked before this mock was installed.
+          setImmediate(() => controller.abort());
+          return pending;
+        },
+      );
+      try {
+        const failed = failedMessage(
+          await collectEvents(
+            provider.streamSimple!(fakeModel(), transcript(messages), {
+              signal: controller.signal,
+            }),
+          ),
+        );
+        assert.equal(abortAfterDispatch.mock.callCount(), 1);
+        assert.equal(failed.stopReason, "aborted");
+        assert.equal(isRetryableAssistantError(failed), false);
+        assert.equal(pool.getStatus(dir), undefined);
+        await pool.reset();
+        const report = JSON.parse(readFileSync(reportPath, "utf8")) as {
+          prompts: string[];
+          cancelReceived: boolean;
+        };
+        assert.equal(report.prompts.length, 2);
+        assert.equal(report.cancelReceived, true);
+      } finally {
+        await pool.reset();
+      }
+    })();
+  },
+);
 
 test(
   "an inactivity timeout on a dispatched turn is retryable",

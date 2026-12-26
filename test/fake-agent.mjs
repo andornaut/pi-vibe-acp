@@ -603,7 +603,31 @@ function handlePrompt(message) {
     return;
   }
 
-  if (behavior === "client-tools") {
+  if (behavior === "client-tools-once" && turnCount > 1) {
+    // Only the first prompt delegates; later ones answer directly, or wait for
+    // a cancel when the prompt asks for it.
+    if (promptText.includes("hang")) {
+      pendingPromptId = message.id;
+      pendingPromptSession = sessionId;
+      return;
+    }
+    if (promptText.includes("cancel-unrequested")) {
+      // The agent cancels without receiving session/cancel from the client.
+      respond(message.id, { stopReason: "cancelled" });
+      return;
+    }
+    update(sessionId, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: `answer ${turnCount}` },
+    });
+    respond(message.id, {
+      stopReason: "end_turn",
+      usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+    });
+    return;
+  }
+
+  if (behavior === "client-tools" || behavior === "client-tools-once") {
     // Delegates the two things this client advertises, exactly as Vibe does:
     // a full-file write, then a command through create/wait/output/release.
     void (async () => {

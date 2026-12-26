@@ -42,6 +42,7 @@ export type FakeBehavior =
   | "usage-split"
   | "config-stale"
   | "client-tools"
+  | "client-tools-once"
   | "mcp-tool"
   | "mcp-tool-early-update"
   | "mcp-tool-parked-permission"

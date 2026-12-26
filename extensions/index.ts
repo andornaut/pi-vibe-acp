@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { StringEnum } from "@earendil-works/pi-ai";
+import { type Message, StringEnum } from "@earendil-works/pi-ai";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -29,6 +29,7 @@ import {
 import { refreshVibeModelsInRegistry } from "./lib/provider-models.js";
 import {
   describeSessionDecision,
+  fingerprintMessages,
   parsePersistedVibeSession,
   type PersistedVibeSessionRecord,
   VibeSessionPool,
@@ -61,6 +62,18 @@ const VIBE_MODES = [
   "smart-approve",
   "auto-approve",
 ] as const;
+
+type RecordedMessage = { content: unknown; timestamp: number };
+
+/** Identity retained by Pi when a custom message becomes a user message. */
+function recordedMessageIdentity(message: RecordedMessage): string {
+  const normalized = {
+    role: "user",
+    content: message.content,
+    timestamp: message.timestamp,
+  } as unknown as Message;
+  return `${message.timestamp}:${fingerprintMessages([normalized])}`;
+}
 
 const vibeParameters = Type.Object({
   prompt: Type.String({
@@ -137,11 +150,18 @@ export default function (pi: ExtensionAPI) {
   let activeSessionId: string | undefined;
   let activeUi: ExtensionUIContext | undefined;
   let activeHasUI = false;
+  // Object identity covers ordinary user messages. The content fingerprint
+  // also covers custom messages Pi converts to new user-message objects.
+  const recordedMessages = new Set<object>();
+  const recordedMessageIdentities = new Set<string>();
 
   const providerDeps: CreateVibeProviderOptions = {
     pool,
     getCwd: () => activeCwd,
     getSessionId: () => activeSessionId,
+    isRecordedMessage: (message) =>
+      recordedMessages.has(message) ||
+      recordedMessageIdentities.has(recordedMessageIdentity(message)),
     // Pi's live tool set, so a prewarm can advertise the capabilities the first
     // turn will negotiate and be adopted instead of replaced.
     getActiveToolNames: () => new Set(pi.getActiveTools?.() ?? []),
@@ -258,6 +278,19 @@ export default function (pi: ExtensionAPI) {
       return;
     }
   };
+
+  pi.on("agent_start", () => {
+    recordedMessages.clear();
+    recordedMessageIdentities.clear();
+  });
+
+  pi.on("message_end", (event) => {
+    const message = event.message;
+    if (message.role === "user" || message.role === "custom") {
+      recordedMessages.add(message);
+      recordedMessageIdentities.add(recordedMessageIdentity(message));
+    }
+  });
 
   pi.on("session_start", async (event, ctx) => {
     activeCwd = ctx.cwd;
