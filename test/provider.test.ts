@@ -602,10 +602,21 @@ test(
     const vibeHome = join(dir, "home");
     mkdirSync(vibeHome);
     const reportPath = join(dir, "report.json");
-    const abort = new AbortController();
-    // This behavior sends no initial usage update. An unnecessary wait would
-    // be aborted before the 3-second grace expired.
-    const timer = setTimeout(() => abort.abort(), 2_000);
+    const originalSetTimeout = globalThis.setTimeout;
+    const windowTimerDelays: number[] = [];
+    const setTimeoutWithoutWindowTimers = <TArgs extends unknown[]>(
+      callback: (...args: TArgs) => void,
+      delay?: number,
+      ...args: TArgs
+    ): NodeJS.Timeout => {
+      if (delay === 3_000) {
+        windowTimerDelays.push(delay);
+        throw new Error("unexpected 3-second ACP window timer");
+      }
+      return originalSetTimeout(callback, delay, ...args);
+    };
+    globalThis.setTimeout =
+      setTimeoutWithoutWindowTimers as typeof globalThis.setTimeout;
     try {
       const models = await discoverVibeModels({
         cwd: dir,
@@ -632,7 +643,6 @@ test(
           }),
         ],
         env: { ...process.env, VIBE_HOME: vibeHome },
-        signal: abort.signal,
         fresh: true,
       });
       assert.deepEqual(
@@ -642,8 +652,14 @@ test(
           ["fake-two", 262_144],
         ],
       );
+      assert.deepEqual(
+        windowTimerDelays,
+        [],
+        "complete catalog discovery scheduled an ACP window timer",
+      );
     } finally {
-      clearTimeout(timer);
+      // eslint-disable-next-line require-atomic-updates -- Restore the saved global timer.
+      globalThis.setTimeout = originalSetTimeout;
     }
     const report = JSON.parse(readFileSync(reportPath, "utf8"));
     assert.deepEqual(report.prompts, []);
