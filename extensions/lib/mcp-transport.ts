@@ -321,9 +321,23 @@ export class StreamableHTTPServerTransport {
       ]);
       return;
     }
-    const messages = raw.filter(isRequest);
+    const messages: JsonRpcRequest[] = [];
+    const responses: Record<string, unknown>[] = [];
+    for (const entry of raw) {
+      if (isRequest(entry)) messages.push(entry);
+      else {
+        responses.push(errorResponse(null, {
+          code: INVALID_REQUEST,
+          message: "not a JSON-RPC request",
+        }));
+      }
+    }
     if (messages.length === 0) {
-      this.respond(req, res, [errorResponse(null, { code: INVALID_REQUEST, message: "not a JSON-RPC request" })]);
+      // An empty array is one invalid batch, not an empty set of responses.
+      if (responses.length === 0) {
+        responses.push(errorResponse(null, { code: INVALID_REQUEST, message: "not a JSON-RPC request" }));
+      }
+      this.respond(req, res, responses);
       return;
     }
 
@@ -333,9 +347,8 @@ export class StreamableHTTPServerTransport {
       if (generated) this.sessionId = generated;
     }
 
-    const responses: Record<string, unknown>[] = [];
-    let responseBytes = 0;
-    let overBudget = false;
+    let responseBytes = responses.reduce((total, response) => total + JSON.stringify(response).length, 0);
+    let overBudget = responseBytes >= MAX_BATCH_RESPONSE_BYTES;
     if (this.closed || res.destroyed) return;
     const request = new AbortController();
     const disconnect = () => request.abort();

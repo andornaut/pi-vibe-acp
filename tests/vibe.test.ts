@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { delay, waitFor } from "./helpers.js";
+import { waitFor } from "./helpers.js";
 import { test } from "node:test";
 import {
   flushVibeTeardowns,
@@ -656,8 +656,8 @@ test("returns the answer without waiting for the agent to die", async () => {
 
   assert.equal(result.text.trim(), "Hello world");
   // The agent lingers 400ms after stdin closes; the answer must not wait for it.
-  // Without the deferred shutdown every one of these is slower by that much.
-  await delay(60);
+  // The report is written on exit, so its absence when the answer arrives is
+  // the observable distinction, without a scheduler-dependent sleep.
   assert.equal(existsSync(reportPath), false, "the run waited for the process to exit");
 
   // Shutdown still happens, and the host can wait for it on the way out.

@@ -89,10 +89,8 @@ export class TerminalRegistry {
     this.records.set(terminalId, record);
   }
 
-  read(terminalId: string): TerminalRecord {
-    // An unknown id is a cancel path or a stale reference, not a protocol
-    // violation: report an empty, already-finished terminal rather than failing.
-    return this.records.get(terminalId) ?? { output: "", truncated: false, exitCode: null, signal: null };
+  read(terminalId: string): TerminalRecord | undefined {
+    return this.records.get(terminalId);
   }
 
   release(terminalId: string): void {
@@ -157,12 +155,20 @@ export function planClientRequest(input: {
   }
 
   if (method === CLIENT_METHODS.terminalWaitForExit) {
-    const record = terminals.read(stringParam(params.terminalId));
+    const terminalId = stringParam(params.terminalId);
+    const record = terminals.read(terminalId);
+    if (!record) {
+      return { kind: "immediate", result: undefined, error: `${method} unknown terminal "${terminalId}"` };
+    }
     return { kind: "immediate", result: { exitCode: record.exitCode, signal: record.signal } };
   }
 
   if (method === CLIENT_METHODS.terminalOutput) {
-    const record = terminals.read(stringParam(params.terminalId));
+    const terminalId = stringParam(params.terminalId);
+    const record = terminals.read(terminalId);
+    if (!record) {
+      return { kind: "immediate", result: undefined, error: `${method} unknown terminal "${terminalId}"` };
+    }
     return { kind: "immediate", result: { output: record.output, truncated: record.truncated } };
   }
 
@@ -204,6 +210,10 @@ export function settleClientResult(input: {
 
   if (call.method === CLIENT_METHODS.terminalCreate) {
     const outcome = readTerminalOutcome(result);
+    if (result.isError && outcome.exitCode === null) {
+      call.deferred.fail(toolResultText(result) || "command did not report an exit code");
+      return;
+    }
     if (call.terminalId) {
       terminals.set(call.terminalId, outcome);
     }
@@ -222,8 +232,8 @@ export function settleClientResult(input: {
  *
  * Pi appends `Command exited with code N` to a failing result and sets
  * `isError`; a successful one carries no marker. Parsing the marker is the only
- * way to recover the exact code, and a failure with an unreadable marker stays
- * non-zero so Vibe cannot mistake it for success.
+ * way to recover the exact code. A tool failure without that marker has an
+ * unknown code, so the create request fails instead of inventing one.
  */
 export function readTerminalOutcome(result: ToolResultMessage): {
   output: string;
@@ -244,7 +254,7 @@ export function readTerminalOutcome(result: ToolResultMessage): {
   const exitCode = marker
     ? Number(marker[1])
     : result.isError
-      ? 1
+      ? null
       : 0;
   return { output, truncated: truncation !== null, exitCode, signal: null };
 }

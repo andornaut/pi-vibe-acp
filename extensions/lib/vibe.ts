@@ -3,15 +3,11 @@ import { readSessionAttestation, type VibeAttestation } from "./account.js";
 import {
   AcpAbortError,
   AcpClient,
-  AcpConnectionLostError,
-  AcpTimeoutError,
-  PROMPT_MAX_TIMEOUT_ENV,
   resolvePromptMaxTimeoutMs,
 } from "./acp-client.js";
 import { usageVersionInfo, type UsageVersionInfo } from "./usage-version.js";
 import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
 import {
-  AGENT_METHODS,
   readUsageMeta,
   supportsSessionClose,
   type AcpConfigOption,
@@ -22,6 +18,9 @@ import {
   type AcpSessionUpdate,
   type AcpUsage,
 } from "./protocol.js";
+import { explainTurnError, VibeAcpError } from "./turn-error.js";
+
+export { explainTurnError, VibeAcpError, type TurnErrorContext } from "./turn-error.js";
 
 /** How this client answers Vibe's tool-permission requests. */
 export type VibePermission = "deny" | "ask" | "approve";
@@ -244,6 +243,24 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
   let authMethodCount = 0;
   let closeSupported = false;
   let stagedHome: StagedVibeHome | undefined;
+  const completedResult = (stopReason: string, cancelled: boolean): VibeRunResult => ({
+    text: text.trim(),
+    toolCalls,
+    usage,
+    thinking,
+    thoughts,
+    stage: "done",
+    silentMs: Date.now() - lastUpdateAt,
+    sessionId,
+    stopReason,
+    cancelled,
+    agent,
+    usageVersion: usageVersionInfo(agent?.version),
+    applied,
+    adjusted: adjusted.length ? adjusted : undefined,
+    durationMs: Date.now() - startedAt,
+    truncated: textTruncated,
+  });
 
   try {
     // Already cancelled: report it without starting an agent just to kill it.
@@ -311,46 +328,12 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
       if (heartbeat) clearInterval(heartbeat);
     }
 
-    return {
-      text: text.trim(),
-      toolCalls,
-      usage,
-      thinking,
-      thoughts,
-      stage: "done",
-      silentMs: Date.now() - lastUpdateAt,
-      sessionId,
-      stopReason,
-      cancelled,
-      agent,
-      usageVersion: usageVersionInfo(agent?.version),
-      applied,
-      adjusted: adjusted.length ? adjusted : undefined,
-      durationMs: Date.now() - startedAt,
-      truncated: textTruncated,
-    };
+    return completedResult(stopReason, cancelled);
   } catch (error) {
     // A cancel before the turn starts has no text or stop reason to report, but
     // it is still a cancellation, not a failure.
     if (error instanceof AcpAbortError) {
-      return {
-        text: text.trim(),
-        toolCalls,
-        usage,
-        thinking,
-        thoughts,
-        stage: "done",
-        silentMs: Date.now() - lastUpdateAt,
-        sessionId,
-        stopReason: "cancelled",
-        cancelled: true,
-        agent,
-        usageVersion: usageVersionInfo(agent?.version),
-        applied,
-        adjusted: adjusted.length ? adjusted : undefined,
-        durationMs: Date.now() - startedAt,
-        truncated: textTruncated,
-      };
+      return completedResult("cancelled", true);
     }
     // Startup failures (missing binary, no session, a refused option) deserve
     // the same translated message as a failed turn.
@@ -724,88 +707,6 @@ export function reconcileTurnUsage(
   return { cumulative, perTurn: { ...promptUsage } };
 }
 
-/** Failure with a message written for the model and the user, not a stack trace. */
-export class VibeAcpError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "VibeAcpError";
-  }
-}
-
-/** What a failed turn had been doing. */
-export interface TurnErrorContext {
-  /** The agent stage last reported, named in the message. */
-  stage?: string;
-  /** How long the agent had said nothing. */
-  silentMs?: number;
-}
-
-/** The message for any failure. */
-function describeFailure(error: unknown, authMethodCount: number, context: TurnErrorContext): string {
-  if (error instanceof AcpTimeoutError) {
-    switch (error.method) {
-      case AGENT_METHODS.initialize:
-      case AGENT_METHODS.newSession:
-        return `${error.message}. Vibe startup stalled before the prompt was sent.`;
-      case AGENT_METHODS.setConfigOption:
-      case AGENT_METHODS.setSessionMode:
-        return `${error.message}. Vibe did not finish applying its session settings.`;
-      case AGENT_METHODS.prompt:
-        if (error.kind === "hard-cap") {
-          return `${error.message}. Split the task or raise ${PROMPT_MAX_TIMEOUT_ENV}.`;
-        }
-        break;
-      default:
-        return error.message;
-    }
-    // A deadline that fires after total silence is not a long task: nothing came
-    // back at all. Saying which one it was is the difference between waiting for
-    // a slow model and killing a stuck process.
-    const silent = context.silentMs;
-    const quiet =
-      silent !== undefined && silent > 0
-        ? ` (no update from the agent for ${formatSilence(silent)}` +
-          (context.stage ? ` after ${context.stage}` : "") +
-          ")"
-        : "";
-    return (
-      `${error.message}${quiet}. Nothing is coming from vibe-acp: stop the turn and retry. ` +
-      "If the agent legitimately pauses longer between updates, raise timeoutSeconds."
-    );
-  }
-  const message = error instanceof Error ? error.message : String(error);
-  if (/ENOENT|not found/i.test(message)) {
-    return (
-      `vibe-acp is not installed or not on PATH (${message}). Install Mistral Vibe ` +
-      "(uv tool install mistral-vibe) or point VIBE_ACP_BIN at the binary."
-    );
-  }
-  if (/auth|api key|sign in|credential|401/i.test(message)) {
-    return (
-      `${message}. Vibe is not signed in: run "vibe --setup" once, or export MISTRAL_API_KEY.` +
-      (authMethodCount > 0 ? ` (agent advertised auth methods: ${authMethodCount})` : "")
-    );
-  }
-  // Pi decides from the text alone, and "connection lost" is wording it retries.
-  if (error instanceof AcpConnectionLostError) return `Connection lost: ${message}`;
-  return message;
-}
-
-/**
- * The message Pi sees for a failed turn.
- *
- * Pi's classifier decides from this text whether to replay the turn, also when
- * the prompt was already sent. A replay can then repeat work Vibe had done.
- */
-export function explainTurnError(
-  error: unknown,
-  authMethodCount: number,
-  context: TurnErrorContext = {},
-): Error {
-  if (error instanceof VibeAcpError) return error;
-  return new VibeAcpError(describeFailure(error, authMethodCount, context));
-}
-
 /** Tracks one-shot agents through session close and process disposal. */
 const pendingTeardowns = new Set<Promise<void>>();
 
@@ -855,13 +756,4 @@ export function stripAnsi(text: string): string {
 
 function sanitize(text: string): string {
   return stripAnsi(text);
-}
-
-/** `12s`, `3m20s` — for saying how long an agent has been quiet. */
-function formatSilence(ms: number): string {
-  const totalSeconds = Math.max(1, Math.round(ms / 1_000));
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return seconds ? `${minutes}m${seconds}s` : `${minutes}m`;
 }

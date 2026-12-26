@@ -6,7 +6,7 @@ import {
   type AcpAuthStatus,
   type AcpIdentity,
 } from "./protocol.js";
-import { explainTurnError, VibeAcpError } from "./vibe.js";
+import { explainTurnError, VibeAcpError } from "./turn-error.js";
 
 const ATTESTATION_TIMEOUT_MS = 5_000;
 const DEFAULT_LOGIN_TIMEOUT_MS = 5 * 60 * 1_000;

@@ -235,6 +235,28 @@ test("a release never removes a claim that names another process", () => {
     writeFileSync(mine, JSON.stringify({ pid: process.pid + 1, start: "0", boot: "elsewhere" }));
     releaseSessionLock(id);
     assert.ok(existsSync(mine), "a release removed a claim whose record is another process");
+    writeFileSync(mine, "not json");
+    releaseSessionLock(id);
+    assert.ok(existsSync(mine), "a release removed a claim it could not read");
+  } finally {
+    cleanup(id);
+  }
+});
+
+test("an unreadable claim is kept and refuses a takeover", () => {
+  const id = freshId();
+  const dir = sessionLockDir(id);
+  const foreign = join(dir, "foreign.claim");
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(foreign, "not json");
+    sweepStaleSessionLocks();
+    assert.ok(existsSync(foreign), "the sweep removed a claim it could not judge");
+
+    const claim = claimSessionLock(id);
+    assert.deepEqual(claim, { ok: false, reason: "unavailable" });
+    assert.ok(existsSync(foreign), "the claimant removed a claim it could not judge");
+    assert.deepEqual(sessionClaimFiles(id), [foreign], "the refused claimant left its own claim behind");
   } finally {
     cleanup(id);
   }

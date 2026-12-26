@@ -98,17 +98,13 @@ export class DisclosureLedger {
     // Log-only standing facts (unknown usage version, etc.) are recorded once
     // per session; per-event screen disclosures record every occurrence and
     // only notify once per session and cause.
-    if (disclosure.surface === "log") {
-      if (dedupe && !this.markSeen(scope, disclosure.key)) {
-        if (options.strict) throw new Error(disclosure.message);
-        return;
-      }
-      options.record?.(record);
+    if (disclosure.surface === "log" && dedupe && !this.markSeen(scope, disclosure.key)) {
       if (options.strict) throw new Error(disclosure.message);
       return;
     }
     options.record?.(record);
     if (options.strict) throw new Error(disclosure.message);
+    if (disclosure.surface === "log") return;
     if (dedupe && !this.markSeen(scope, disclosure.key)) return;
     if (options.notify) options.notify(disclosure.message);
     else console.warn(`[pi-vibe-acp] ${disclosure.message}`);

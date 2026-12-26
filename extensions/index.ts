@@ -608,7 +608,7 @@ export default function (pi: ExtensionAPI) {
         let next = value;
         if (!next && ctx.hasUI) {
           const picked = await ctx.ui.select("Vibe provider permission policy", [
-            "default (approve)",
+            "default (deny in bridge-only mode or without a UI, else ask)",
             ...VIBE_PERMISSIONS,
           ]);
           if (!picked) return;
@@ -616,14 +616,14 @@ export default function (pi: ExtensionAPI) {
         }
         if (!next) {
           ctx.ui.notify(
-            `vibe permission: ${providerSettings.permission ?? "default (deny in bridge-only mode, else ask)"}`,
+            `vibe permission: ${providerSettings.permission ?? "default (deny in bridge-only mode or without a UI, else ask)"}`,
             "info",
           );
           return;
         }
         if (next === "default") {
           providerSettings.permission = undefined;
-          ctx.ui.notify("vibe permission: reset to default (deny in bridge-only mode, else ask)", "info");
+          ctx.ui.notify("vibe permission: reset to default (deny in bridge-only mode or without a UI, else ask)", "info");
           return;
         }
         if (!VIBE_PERMISSIONS.includes(next as VibePermission)) {
@@ -639,10 +639,9 @@ export default function (pi: ExtensionAPI) {
       }
 
       const wantsRefresh =
-        (subcommand === "status" && value?.toLowerCase() === "refresh") ||
-        subcommand === "refresh";
+        subcommand === "status" && value?.toLowerCase() === "refresh";
 
-      if (subcommand && subcommand !== "status" && subcommand !== "refresh") {
+      if (subcommand && subcommand !== "status") {
         ctx.ui.notify(
           `vibe: unknown subcommand "${subcommand}" (expected: status [refresh], login, reset, mode, permission, bridge, or bridge-only)`,
           "error",

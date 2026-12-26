@@ -25,8 +25,9 @@
  * frame even if the extension believed it had refused one.
  *
  * `~/.vibe/config.toml` is snapshotted before anything runs and compared byte for
- * byte at the end. If a run leaves it changed, the snapshot is written back and
- * the run fails loudly instead of quietly editing the model the `vibe` CLI uses.
+ * byte at the end. If a run leaves it changed or created, the snapshot is restored
+ * (or the created file removed) and the run fails loudly instead of quietly editing
+ * the model the `vibe` CLI uses.
  *
  * Environment:
  *   PI_VIBE_LIVE_AGENT      real binary the proxy execs (default `vibe-acp`)
@@ -571,18 +572,24 @@ try {
 } finally {
   for (const dir of scratchDirs) await rm(dir, { recursive: true, force: true });
 
-  if (configBefore) {
-    const configShaAfter = sha256(CONFIG_PATH);
-    if (configShaAfter !== configShaBefore) {
-      // The extension is supposed to restore this itself, so a difference is a
-      // failure — but the user's Vibe config is not test output, so put it back.
+  const configShaAfter = existsSync(CONFIG_PATH) ? sha256(CONFIG_PATH) : undefined;
+  if (configShaAfter !== configShaBefore) {
+    // The user's Vibe config is not test output, so restore it before failing.
+    let restored: string;
+    if (configBefore) {
       writeFileSync(CONFIG_PATH, configBefore);
-      fail(
-        0,
-        `config.toml was left changed (${configShaBefore?.slice(0, 12)} -> ${configShaAfter.slice(0, 12)}); ` +
-          "the snapshot was written back, so check the reap restore path",
-      );
+      restored = "the snapshot was written back";
+    } else {
+      await rm(CONFIG_PATH, { force: true });
+      restored = "the created file was removed";
     }
+    fail(
+      0,
+      `config.toml was left changed (${configShaBefore?.slice(0, 12) ?? "absent"} -> ${configShaAfter?.slice(0, 12) ?? "absent"}); ` +
+        `${restored}, so check the staged-home path`,
+    );
+  }
+  if (configShaAfter) {
     console.log(`config restored: sha256 ${configShaAfter.slice(0, 12)} matches the snapshot`);
   }
 }

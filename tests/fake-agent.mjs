@@ -51,6 +51,8 @@ const errorSentinel = flag("--error-sentinel");
 const agentVersion = flag("--agent-version") ?? "3.1.4-fake";
 // Advertise ACP image input only when the test explicitly asks for it.
 const imageCapability = flag("--image-capability") === "true";
+// Discovery fixtures can omit model choices or advertise an explicitly empty list.
+const modelOptionsMode = flag("--model-options-mode");
 // JSON overrides merged into the two discovered model choices by index.
 const modelChoicesFlag = flag("--model-choices");
 // JSON catalog the fake session writes into its own staged VIBE_HOME on session/new.
@@ -188,6 +190,12 @@ if (modelChoicesFlag) {
   } catch {
     // An invalid optional fixture leaves the default model choices intact.
   }
+}
+if (modelOptionsMode === "missing") {
+  options = options.filter((option) => option.id !== "model");
+}
+if (modelOptionsMode === "empty") {
+  options = options.map((option) => option.id === "model" ? { ...option, options: [] } : option);
 }
 let pendingPromptId = null;
 let pendingPromptSession = null;

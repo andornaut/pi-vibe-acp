@@ -56,12 +56,13 @@ directories can be pointed elsewhere with `VIBE_HOME` and
 - **Warm session reuse already preserves the cache.** A follow-up turn sends
   only the delta; a changed Pi system prompt is appended as an instruction update
   instead of rebuilding the session. Switching away from a `vibe/*` model keeps
-  the worker warm until the idle reap when it never changed Vibe's persisted
-  model/thinking level, so a quick switch back keeps the conversation and cache.
-  A worker that wrote either setting still closes immediately to restore
-  `~/.vibe/config.toml`, but its completed session is remembered: returning
-  loads it with `session/load` and sends only the delta instead of replaying the
-  transcript cold. Completed sync points are also stored as custom entries in
+  an idle worker warm until the idle reap; a worker with work in flight or
+  prewarming closes immediately. Each worker uses a private staged `VIBE_HOME`,
+  so model and thinking changes do not mutate `~/.vibe/config.toml` and need no
+  restore write. A quick switch back keeps the conversation and cache. When an
+  idle worker closes, its completed session is remembered: returning loads it with
+  `session/load` and sends only the delta instead of replaying the transcript
+  cold. Completed sync points are also stored as custom entries in
   Pi's session, so a Pi restart resumes the persisted Vibe session when its
   launch profile still matches; `/vibe reset` clears that record. Only one Pi
   process holds that conversation at a time: the resume point is claimed on
@@ -77,14 +78,14 @@ directories can be pointed elsewhere with `VIBE_HOME` and
   (compaction, an edit, a rewind), the load is spent and the turn then rebuilds
   cold. That costs a handshake, not tokens, and only the turn can tell.
 - **A `session/load` restore is a continuity win, not a cache win.** Measured
-  against real Vibe: after a config-restoring model switch, the return turn sent
-  11,015 input tokens of which only 3,072 (the static prefix) were cached, while
-  a still-warm worker's second turn cached about 9.7k of 11.2k. Loading restores
-  the native conversation and keeps the ACP prompt to the delta, but the model
-  re-reads the whole conversation after a prefix break, so it costs roughly what
-  a cold replay would. The cache survives a provider switch only when the worker
-  never changed Vibe's persisted model or thinking level and therefore stayed
-  warm.
+  against real Vibe: after a model switch, the return turn sent 11,015 input
+  tokens of which only 3,072 (the static prefix) were cached, while a still-warm
+  worker's second turn cached about 9.7k of 11.2k. Loading restores the native
+  conversation and keeps the ACP prompt to the delta, but the model re-reads the
+  whole conversation after a prefix break, so it costs roughly what a cold replay
+  would. The cache survives a provider switch only while the idle worker stays
+  warm; a closed or reaped worker restores continuity through `session/load`, not
+  the old cache.
 - **Pi's cache warmer cannot refresh a Vibe cache entry.** Pi warms HTTP
   providers by replaying the last request with a one-token output cap. ACP has
   no such replay, and sending the same request as a normal prompt would rebuild
