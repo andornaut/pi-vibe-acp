@@ -50,6 +50,7 @@ export type FakeBehavior =
   // Provider and tool behaviours: reasoning plus a tool call, no permission ask.
   | "provider-multi"
   | "provider-split-usage"
+  | "provider-retry"
   | "provider-burst";
 
 export interface FakeAgent {

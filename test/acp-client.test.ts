@@ -339,6 +339,43 @@ test("session/prompt resets its inactivity deadline on session/update notificati
   }
 });
 
+test("forwards valid _session/retrying notifications and ignores malformed ones", async (t) => {
+  const agent = fakeAgent("provider-retry");
+  t.after(agent.cleanup);
+  const retries: Array<{
+    sessionId: string;
+    category: string;
+    detail: string;
+  }> = [];
+  const client = connect(agent, {
+    onSessionRetrying: (retry) => retries.push(retry),
+  });
+  try {
+    const session = await client.newSession(agent.dir);
+    const prompt = await client.prompt(session.sessionId, "retry once");
+    assert.equal(prompt.stopReason, "end_turn");
+  } finally {
+    await client.dispose();
+  }
+  assert.deepEqual(retries, [
+    {
+      sessionId: "another-session",
+      category: "rate_limited",
+      detail: "Rate limit reached",
+    },
+    {
+      sessionId: agent.report().newSessionIds[0],
+      category: "rate_limited",
+      detail: "Rate limit reached",
+    },
+    {
+      sessionId: agent.report().newSessionIds[0],
+      category: "rate_limited",
+      detail: "Rate limit reached",
+    },
+  ]);
+});
+
 test("session/prompt resets its inactivity deadline on incoming agent requests", async (t) => {
   const agent = fakeAgent("keepalive-permission");
   agent.args.push("--permission-delay", "1200");

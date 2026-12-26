@@ -229,9 +229,10 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
 With the bridge on, bridged Pi tool calls appear as normal Pi `codemode`,
 `bash`, `read`, and `edit` blocks in the transcript. Vibe-native tool activity
 still appears only as a status-bar line naming the stage (`vibe · starting`,
-`thinking`, `replying`, or the tool Vibe is running) and reports silence when
-nothing has arrived for a while (`vibe · silent 40s`). With the bridge off,
-what you see in Pi is Vibe's text and a status line only.
+`thinking`, `replying`, or the tool Vibe is running). It also reports silence
+when nothing has arrived for a while (`vibe · silent 40s`), and each time Vibe
+retries a model request (`vibe · retry 1 · rate limited · Rate limit reached`).
+With the bridge off, what you see in Pi is Vibe's text and a status line only.
 
 Commands:
 

@@ -30,7 +30,7 @@ import {
   unsupportedControls,
 } from "./disclosures.js";
 import { readEnvVar } from "./env.js";
-import type { AcpClientCapabilities } from "./protocol.js";
+import type { AcpClientCapabilities, AcpSessionRetrying } from "./protocol.js";
 import {
   discoverVibeModels,
   isVibeAcpAvailable,
@@ -48,7 +48,7 @@ import {
   projectBridgeTools,
   type ProviderToolSource,
 } from "./provider-tools.js";
-import { formatDuration, previewText } from "./render.js";
+import { formatDuration, previewText, retryStatus } from "./render.js";
 import {
   buildVibeSystemPrompt,
   strippedPromptSections,
@@ -111,6 +111,11 @@ export interface CreateVibeProviderOptions {
   getActiveTools?: () => readonly ProviderToolSource[];
   getSettings: () => VibeProviderRuntimeSettings;
   ui?: VibeProviderUiBridge;
+  /** Called for each Vibe model-request retry, with Pi's provider-session id for correlation. */
+  onRetry?: (
+    retry: AcpSessionRetrying,
+    context: { readonly sessionId: string | undefined },
+  ) => void;
   /** Record a disclosure in Pi's session ledger (custom entry, outside LLM context). */
   recordDisclosure?: (entry: DisclosureRecord) => void;
   /** Override for tests. */
@@ -547,6 +552,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         : dialogLifetime.signal;
 
       let lastStatus: string | undefined;
+      let retryAttempt = 0;
       const setStatus = (label: string | undefined) => {
         // Tool updates arrive repeatedly with the same title; every setStatus
         // triggers a Pi UI render, so only send real transitions.
@@ -810,6 +816,11 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
           },
           onToolActivity: (title) => {
             setStatus(`vibe · ${previewText(title, 48)}`);
+          },
+          onRetry: (retry) => {
+            retryAttempt += 1;
+            setStatus(retryStatus(retry.category, retry.detail, retryAttempt));
+            deps.onRetry?.(retry, { sessionId });
           },
           onIdle: (silentMs) => {
             const quiet = formatDuration(silentMs);

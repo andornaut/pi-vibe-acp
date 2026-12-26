@@ -74,6 +74,7 @@ import {
   type AcpPromptResult,
   type AcpSessionLoadResult,
   type AcpSessionMode,
+  type AcpSessionRetrying,
   type AcpSessionUpdate,
   type AcpUsage,
   CLIENT_METHODS,
@@ -86,7 +87,7 @@ import {
   type BridgeToolDef,
   bridgeToolsFingerprint,
 } from "./provider-tools.js";
-import { formatDuration } from "./render.js";
+import { formatDuration, retryCategory, retryText } from "./render.js";
 import {
   claimSessionLock,
   isLockOwnerAlive,
@@ -233,6 +234,8 @@ export interface VibeProviderTurnOptions {
   onTextDelta?: (delta: string) => void;
   onThinkingDelta?: (delta: string) => void;
   onToolActivity?: (title: string) => void;
+  /** Called when Vibe reports that it will retry a model request. */
+  onRetry?: (retry: AcpSessionRetrying) => void;
   /**
    * Called while the agent is silent, so a caller can show that time is passing.
    * A turn that stops talking is indistinguishable from a hung process, and the
@@ -347,6 +350,7 @@ export interface SessionDecision {
 
 interface ActiveTurnCallbacks {
   onUpdate: (update: AcpSessionUpdate) => void;
+  onRetry: (retry: AcpSessionRetrying) => void;
   onPermission: (
     request: AcpPermissionRequest,
   ) => Promise<AcpPermissionOutcome>;
@@ -1572,6 +1576,15 @@ export class VibeSessionPool {
           }
         }
       },
+      onRetry: (retry) => {
+        session.lastUpdateAt = Date.now();
+        session.lastStage = "retrying";
+        options.onRetry?.({
+          ...retry,
+          category: retryCategory(retry.category),
+          detail: retryText(retry.detail, 500),
+        });
+      },
       onPermission: async (request) => {
         if (
           !request?.sessionId ||
@@ -2313,6 +2326,11 @@ export class VibeSessionPool {
               cachedReadTokens: meta.cachedTokens,
             });
           }
+        }
+      },
+      onSessionRetrying: (retry) => {
+        if (sessionRef && retry.sessionId === sessionRef.sessionId) {
+          sessionRef.active?.onRetry(retry);
         }
       },
       onPermissionRequest: async (request) => {

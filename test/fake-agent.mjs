@@ -55,12 +55,16 @@ const exitOnTurn = Number(flag("--exit-on-turn") ?? 0);
 // Text planted in an agent failure, so a test can prove it never reaches output
 // that gets pasted into a bug report.
 const errorSentinel = flag("--error-sentinel");
+const sentinel = errorSentinel ? `: ${errorSentinel}` : "";
 // Agent version reported in initialize, for usage-format verification tests.
 const agentVersion = flag("--agent-version") ?? "3.1.4-fake";
 // Advertise ACP image input only when the test explicitly asks for it.
 const imageCapability = flag("--image-capability") === "true";
 // Discovery fixtures can omit model choices or advertise an explicitly empty list.
 const modelOptionsMode = flag("--model-options-mode");
+// Retry notifications emitted by the provider-retry behavior.
+const retryCategory = flag("--retry-category") ?? "rate_limited";
+const retryDetail = flag("--retry-detail") ?? "Rate limit reached";
 // JSON overrides merged into the two discovered model choices by index.
 const modelChoicesFlag = flag("--model-choices");
 // JSON catalog the fake session writes into its own staged VIBE_HOME on session/new.
@@ -445,7 +449,7 @@ function handlePrompt(message) {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "half an answer" },
     });
-    process.stderr.write("fake agent exploded after replying\n");
+    process.stderr.write(`fake agent exploded after replying${sentinel}\n`);
     process.exit(3);
   }
 
@@ -658,6 +662,46 @@ function handlePrompt(message) {
     return;
   }
 
+  if (behavior === "provider-retry") {
+    // Malformed extension notifications are ignored; repeated valid ones each
+    // reach the host and keep their own attempt number.
+    send({
+      jsonrpc: "2.0",
+      method: "_session/retrying",
+      params: { sessionId, category: "", detail: "invalid" },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "_session/retrying",
+      params: { sessionId, category: retryCategory, detail: 42 },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "_session/retrying",
+      params: {
+        sessionId: "another-session",
+        category: retryCategory,
+        detail: retryDetail,
+      },
+    });
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      send({
+        jsonrpc: "2.0",
+        method: "_session/retrying",
+        params: { sessionId, category: retryCategory, detail: retryDetail },
+      });
+    }
+    update(sessionId, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: `reply ${turnCount} after retry` },
+    });
+    respond(message.id, {
+      stopReason: "end_turn",
+      usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+    });
+    return;
+  }
+
   if (behavior === "provider-burst") {
     for (let i = 0; i < 8; i++) {
       update(sessionId, {
@@ -835,7 +879,6 @@ function handlePrompt(message) {
   }
 
   if (behavior === "exit-mid") {
-    const sentinel = errorSentinel ? `: ${errorSentinel}` : "";
     process.stderr.write(`fake agent exploded before answering${sentinel}\n`);
     process.exit(3);
   }
@@ -847,7 +890,7 @@ function handlePrompt(message) {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "half an answer" },
     });
-    process.stderr.write("fake agent exploded after replying\n");
+    process.stderr.write(`fake agent exploded after replying${sentinel}\n`);
     process.exit(3);
   }
 
@@ -860,7 +903,7 @@ function handlePrompt(message) {
       kind: "execute",
       status: "pending",
     });
-    process.stderr.write("fake agent exploded after acting\n");
+    process.stderr.write(`fake agent exploded after acting${sentinel}\n`);
     process.exit(3);
   }
 

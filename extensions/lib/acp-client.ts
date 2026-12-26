@@ -23,6 +23,7 @@ import {
   type AcpPromptResult,
   type AcpSessionLoadResult,
   type AcpSessionNewResult,
+  type AcpSessionRetrying,
   type AcpSessionUpdate,
   AGENT_METHODS,
   CLIENT_METHODS,
@@ -196,6 +197,7 @@ export interface AcpClientOptions {
   /** How long an aborted request waits for the agent to acknowledge the cancel. */
   abortGraceMs?: number;
   onSessionUpdate?: (sessionId: string, update: AcpSessionUpdate) => void;
+  onSessionRetrying?: (retry: AcpSessionRetrying) => void;
   onPermissionRequest?: PermissionHandler;
   /**
    * Client tools to advertise. Omit to advertise none, which makes the agent do
@@ -885,6 +887,25 @@ export class AcpClient {
   }
 
   private onNotification(method: string, params: unknown): void {
+    if (method === CLIENT_METHODS.sessionRetrying) {
+      const payload = params as Partial<AcpSessionRetrying> | undefined;
+      if (
+        typeof payload?.sessionId !== "string" ||
+        !payload.sessionId ||
+        typeof payload.category !== "string" ||
+        !payload.category ||
+        typeof payload.detail !== "string"
+      ) {
+        return;
+      }
+      this.touchActivity(payload.sessionId);
+      this.options.onSessionRetrying?.({
+        sessionId: payload.sessionId,
+        category: payload.category,
+        detail: payload.detail,
+      });
+      return;
+    }
     if (method !== CLIENT_METHODS.sessionUpdate) {
       return;
     }

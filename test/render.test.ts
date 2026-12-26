@@ -11,6 +11,9 @@ import {
   formatTokens,
   formatUsage,
   previewText,
+  retryCategory,
+  retryStatus,
+  retryText,
   statusSummary,
   type VibeToolDetails,
 } from "../extensions/lib/render.js";
@@ -200,6 +203,18 @@ test("a pending turn names its stage and how long the agent has been silent", ()
   assert.equal(
     statusSummary({ ...thinking, stage: undefined, silentMs: 0 }, true),
     "starting vibe-acp …",
+  );
+});
+
+test("retry text is single-line, bounded, and keeps unknown categories readable", () => {
+  assert.equal(retryText("  Rate\u0007 limit\nnow  ", 80), "Rate limit now");
+  assert.equal(retryText("x".repeat(100), 10).length, 10);
+  assert.equal(retryCategory("rate_limited"), "rate limited");
+  assert.equal(retryCategory("future_category"), "future category");
+  assert.equal(retryCategory("\u0007"), "unknown");
+  assert.equal(
+    retryStatus("server_error", "Upstream unavailable", 2),
+    "vibe · retry 2 · server error · Upstream unavailable",
   );
 });
 

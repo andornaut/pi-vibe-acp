@@ -988,6 +988,87 @@ for (const behavior of [
 }
 
 test(
+  "provider shows each Vibe retry and tells the host which Pi provider session to annotate",
+  withTempDir(async (dir) => {
+    const pool = new VibeSessionPool();
+    const statuses: Array<string | undefined> = [];
+    const retries: Array<{
+      retry: { sessionId: string; category: string; detail: string };
+      sessionId: string | undefined;
+    }> = [];
+    const provider = createVibeProvider({
+      pool,
+      getCwd: () => dir,
+      getSettings: () => ({ permission: "deny" }),
+      ui: {
+        hasUI: () => false,
+        setStatus: (_key, text) => statuses.push(text),
+      },
+      onRetry: (retry, context) =>
+        retries.push({ retry, sessionId: context.sessionId }),
+      args: [
+        FAKE_AGENT,
+        "--behavior",
+        "provider-retry",
+        "--retry-detail",
+        "Rate\u0007 limit\n",
+      ],
+    });
+    provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+
+    try {
+      const events = await collectEvents(
+        provider.streamSimple!(
+          fakeModel(),
+          transcript([userMessage("Retry")]),
+          {
+            sessionId: "pi-provider-session",
+          },
+        ),
+      );
+      const done = events.at(-1);
+      assert.equal(done?.type, "done");
+      const acpSessionId = pool.getStatus(
+        dir,
+        "pi-provider-session",
+      )?.sessionId;
+      assert.ok(acpSessionId);
+      assert.deepEqual(retries, [
+        {
+          retry: {
+            sessionId: acpSessionId,
+            category: "rate limited",
+            detail: "Rate limit",
+          },
+          sessionId: "pi-provider-session",
+        },
+        {
+          retry: {
+            sessionId: acpSessionId,
+            category: "rate limited",
+            detail: "Rate limit",
+          },
+          sessionId: "pi-provider-session",
+        },
+      ]);
+      assert.deepEqual(
+        statuses.filter((status) => status?.includes("retry")),
+        [
+          "vibe · retry 1 · rate limited · Rate limit",
+          "vibe · retry 2 · rate limited · Rate limit",
+        ],
+      );
+      assert.equal(statuses.at(-1), undefined);
+      const message = (done as Extract<AssistantMessageEvent, { type: "done" }>)
+        .message;
+      assert.doesNotMatch(JSON.stringify(message.content), /Rate limit/);
+    } finally {
+      await pool.reset();
+    }
+  }),
+);
+
+test(
   "provider streams thinking, text, status, and reuses warm session with delta usage",
   withTempDir(async (dir) => {
     const reportPath = join(dir, "report.json");

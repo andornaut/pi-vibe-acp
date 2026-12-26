@@ -84,6 +84,26 @@ export function previewText(text: string, limit = 72): string {
   return `${flat.slice(0, Math.max(0, limit - 1)).trimEnd()}…`;
 }
 
+/** Single-line retry text with control and formatting characters removed. */
+export function retryText(text: string, limit: number): string {
+  return previewText(text.replace(/[\p{Cc}\p{Cf}]/gu, " "), limit);
+}
+
+/** A retry category people can read, including categories a newer Vibe adds. */
+export function retryCategory(category: string): string {
+  return retryText(category.replaceAll("_", " "), 40) || "unknown";
+}
+
+/** The status line for one of Vibe's own model-request retries. */
+export function retryStatus(
+  category: string,
+  detail: string,
+  attempt: number,
+): string {
+  const explanation = retryText(detail, 96);
+  return `vibe · retry ${attempt} · ${retryCategory(category)}${explanation ? ` · ${explanation}` : ""}`;
+}
+
 /** Collapsed status line, e.g. `vibe 2 tools · 12.4k in / 34 out · 8.2s`. */
 export function statusSummary(
   details: VibeToolDetails | undefined,
