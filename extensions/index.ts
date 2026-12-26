@@ -708,7 +708,7 @@ export default function (pi: ExtensionAPI) {
       if (subcommand === "bridge-only") {
         let next = value?.toLowerCase();
         if (!next && ctx.hasUI) {
-          const picked = await ctx.ui.select("Vibe tools", [
+          const picked = await ctx.ui.select("Vibe bridge-only mode", [
             "on (default; disable Vibe's native tools; use only bridged Pi tools)",
             "off (keep Vibe's native tools as a fallback)",
           ]);

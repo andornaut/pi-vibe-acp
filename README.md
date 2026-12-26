@@ -61,7 +61,7 @@ To use the same models in Pi Roam, install [pi-roam-vibe-acp](https://github.com
 
 ## Configuration
 
-Settings are changed with the `/vibe` commands listed under [Usage](#usage) or with the environment variables named in each section.
+Settings are changed with the `/vibe` commands listed under [Usage](#usage) or with the environment variables named alongside each setting.
 
 ### Permissions
 
