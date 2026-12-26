@@ -2459,25 +2459,36 @@ export class VibeSessionPool {
         }
       }
 
-      const attestation = await readSessionAttestation(client, sessionId, {
+      const freshAttestation = await readSessionAttestation(client, sessionId, {
         signal: options.signal,
       });
-      if (isSignedOut(attestation)) {
+      if (isSignedOut(freshAttestation)) {
         clearVibeModelsCache();
-        throw new VibeAttestationError(signedOutMessage(attestation));
+        throw new VibeAttestationError(signedOutMessage(freshAttestation));
       }
       if (
         resume?.scopeKey &&
-        scopesConflict(resume.scopeKey, attestation.scopeKey)
+        scopesConflict(resume.scopeKey, freshAttestation.scopeKey)
       ) {
         clearVibeModelsCache();
         this.clearPersisted();
         throw new VibeAttestationError(
           `Mistral Vibe account changed since this session was saved (now ` +
-            `${describeScope(attestation.scope)}). Retry to start a fresh session under the current ` +
+            `${describeScope(freshAttestation.scope)}). Retry to start a fresh session under the current ` +
             `account, or run /vibe status refresh.`,
         );
       }
+      // A persisted record has no display scope, so retain its key when the fresh read is fallback-only.
+      const attestation = retainKnownScope(
+        resume?.scopeKey
+          ? {
+              supported: true,
+              scopeKey: resume.scopeKey,
+              checkedAt: freshAttestation.checkedAt,
+            }
+          : undefined,
+        freshAttestation,
+      );
       sessionRef = {
         client,
         stagedHome,

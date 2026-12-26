@@ -100,23 +100,49 @@ export function scopeFingerprint(
   if (!scope) {
     return undefined;
   }
-  const hasIdentity = Boolean(
-    scope.accountId ||
-    scope.workspaceId ||
-    scope.organizationId ||
-    scope.customDomain ||
-    scope.apiKeyPreview,
-  );
-  if (!hasIdentity) {
+  const stable = [
+    scope.accountId || null,
+    scope.workspaceId || null,
+    scope.organizationId || null,
+    scope.customDomain || null,
+  ];
+  const hasStable = stable.some((value) => value !== null);
+  const apiKeyPreview = hasStable ? null : scope.apiKeyPreview || null;
+  if (!hasStable && !apiKeyPreview) {
     return undefined;
   }
-  return JSON.stringify([
-    scope.accountId ?? null,
-    scope.workspaceId ?? null,
-    scope.organizationId ?? null,
-    scope.customDomain ?? null,
-    scope.apiKeyPreview ?? null,
-  ]);
+  return JSON.stringify([...stable, apiKeyPreview]);
+}
+
+interface NormalizedScopeKey {
+  key: string;
+  stable: boolean;
+}
+
+function normalizeScopeKey(key: string): NormalizedScopeKey | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(key) as unknown;
+  } catch {
+    return undefined;
+  }
+  if (
+    !Array.isArray(parsed) ||
+    parsed.length !== 5 ||
+    !parsed.every((value) => value === null || typeof value === "string")
+  ) {
+    return undefined;
+  }
+  const fields = parsed.map((value) =>
+    typeof value === "string" && value.length > 0 ? value : null,
+  );
+  const stable = fields.slice(0, 4);
+  const hasStable = stable.some((value) => value !== null);
+  const apiKeyPreview = hasStable ? null : (fields[4] ?? null);
+  return {
+    key: JSON.stringify([...stable, apiKeyPreview]),
+    stable: hasStable,
+  };
 }
 
 export function describeScope(scope: VibeAccountScope | undefined): string {
@@ -153,7 +179,23 @@ export function scopesConflict(
   expectedKey: string | undefined,
   currentKey: string | undefined,
 ): boolean {
-  return Boolean(expectedKey && currentKey && expectedKey !== currentKey);
+  if (!expectedKey || !currentKey) {
+    return false;
+  }
+  const expected = normalizeScopeKey(expectedKey);
+  const current = normalizeScopeKey(currentKey);
+  if (!expected || !current) {
+    return expectedKey !== currentKey;
+  }
+  // A fallback-only fresh read is partial, so retain a stable expected scope.
+  if (expected.stable && !current.stable) {
+    return false;
+  }
+  // A stable identity cannot be matched to an earlier fallback-only key.
+  if (!expected.stable && current.stable) {
+    return true;
+  }
+  return expected.key !== current.key;
 }
 
 /**
@@ -166,7 +208,23 @@ export function retainKnownScope(
   previous: VibeAttestation | undefined,
   fresh: VibeAttestation,
 ): VibeAttestation {
-  if (!previous || fresh.scopeKey !== undefined) {
+  if (!previous) {
+    return fresh;
+  }
+  const previousKey = previous.scopeKey
+    ? normalizeScopeKey(previous.scopeKey)
+    : undefined;
+  const freshKey = fresh.scopeKey
+    ? normalizeScopeKey(fresh.scopeKey)
+    : undefined;
+  if (previousKey?.stable && freshKey && !freshKey.stable) {
+    return {
+      ...fresh,
+      ...(previous.scope ? { scope: previous.scope } : {}),
+      ...(previous.scopeKey ? { scopeKey: previous.scopeKey } : {}),
+    };
+  }
+  if (fresh.scopeKey !== undefined) {
     return fresh;
   }
   if (!fresh.supported) {
@@ -398,9 +456,9 @@ export async function runVibeLogin(
           "Vibe did not return a delegated browser sign-in URL.",
         );
       }
-      signInUrl = delegated.signInUrl;
+      signInUrl = requireHttpsUrl(delegated.signInUrl);
       await options.onSignInUrl?.({
-        signInUrl: delegated.signInUrl,
+        signInUrl,
         attemptId: delegated.attemptId,
         expiresAt: delegated.expiresAt,
       });
@@ -471,11 +529,28 @@ function readDelegatedMeta(
   };
 }
 
-/** Best-effort open of a sign-in URL in the system browser; never throws. */
+function requireHttpsUrl(value: string): string {
+  const parsed = URL.parse(value);
+  if (!parsed) {
+    throw new VibeAcpError(
+      "Vibe returned an invalid sign-in URL; expected a valid HTTPS URL.",
+    );
+  }
+  if (parsed.protocol !== "https:") {
+    throw new VibeAcpError(
+      "Vibe returned a non-HTTPS sign-in URL; refusing to open it.",
+    );
+  }
+  return value;
+}
+
+/** Open an HTTPS sign-in URL best-effort; invalid URLs throw and launch failures resolve false. */
 export function openUrlInBrowser(
   url: string,
-  opener: { command: string; args: string[] } = browserOpener(url),
+  opener?: { command: string; args: string[] },
 ): Promise<boolean> {
+  const validUrl = requireHttpsUrl(url);
+  const launch = opener ?? browserOpener(validUrl);
   return new Promise((resolve) => {
     let settled = false;
     // eslint-disable-next-line prefer-const -- finish() can run before the timer exists.
@@ -492,9 +567,10 @@ export function openUrlInBrowser(
     };
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(opener.command, opener.args, {
+      child = spawn(launch.command, launch.args, {
         stdio: "ignore",
         detached: true,
+        shell: false,
       });
     } catch {
       finish(false);
@@ -517,7 +593,10 @@ function browserOpener(url: string): { command: string; args: string[] } {
     return { command: "open", args: [url] };
   }
   if (process.platform === "win32") {
-    return { command: "cmd", args: ["/c", "start", "", url] };
+    return {
+      command: "rundll32",
+      args: ["url.dll,FileProtocolHandler", url],
+    };
   }
   return { command: "xdg-open", args: [url] };
 }

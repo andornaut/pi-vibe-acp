@@ -1323,7 +1323,9 @@ function handle(message) {
               "browser-auth-delegated": {
                 attemptId: "fake-attempt-1",
                 signInUrl:
-                  "https://console.mistral.ai/sign-in?attempt=fake-attempt-1",
+                  behavior === "insecure-browser-auth"
+                    ? "http://console.mistral.ai/sign-in?attempt=fake-attempt-1"
+                    : "https://console.mistral.ai/sign-in?attempt=fake-attempt-1",
                 expiresAt: "2027-01-01T00:00:00Z",
               },
             },

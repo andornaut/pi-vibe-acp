@@ -1,7 +1,10 @@
 import "./vibe-home.js";
 
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -14,6 +17,7 @@ import {
   formatAccountStatusLines,
   isSignedOut,
   openUrlInBrowser,
+  retainKnownScope,
   runVibeLogin,
   scopeFingerprint,
   scopesConflict,
@@ -25,6 +29,7 @@ import {
   type PersistedVibeSessionRecord,
   VibeSessionPool,
 } from "../extensions/lib/provider-session.js";
+import { VibeAcpError } from "../extensions/lib/turn-error.js";
 import { readVibeDoctor } from "../extensions/lib/vibe.js";
 import { FAKE_AGENT } from "./helpers.js";
 
@@ -72,6 +77,77 @@ test("scopeFingerprint and scopesConflict detect account/workspace changes and i
   assert.equal(scopesConflict(keyA, undefined), false);
   assert.equal(scopesConflict(undefined, keyB), false);
   assert.match(describeScope(scopeA), /alice@example.com.*Acme.*Acme Corp/);
+});
+
+test("scopeFingerprint ignores API key rotation when stable IDs exist", () => {
+  const scope = {
+    accountId: "user-1",
+    workspaceId: "ws-1",
+    organizationId: "org-1",
+    customDomain: "example.com",
+    apiKeyPreview: "...aaaa",
+  };
+  const key = scopeFingerprint(scope);
+  const rotatedKey = scopeFingerprint({
+    ...scope,
+    apiKeyPreview: "...bbbb",
+  });
+  const changedKey = scopeFingerprint({ ...scope, workspaceId: "ws-2" });
+  assert.ok(key);
+  assert.ok(rotatedKey);
+  assert.ok(changedKey);
+  assert.equal(key, rotatedKey);
+  assert.equal(scopesConflict(key, rotatedKey), false);
+  assert.equal(scopesConflict(key, changedKey), true);
+});
+
+test("scopesConflict normalizes legacy fingerprints and retains fallback semantics", () => {
+  const legacyKey = JSON.stringify(["user-1", "ws-1", null, null, "...aaaa"]);
+  const currentKey = scopeFingerprint({
+    accountId: "user-1",
+    workspaceId: "ws-1",
+    apiKeyPreview: "...bbbb",
+  });
+  const fallbackA = scopeFingerprint({ apiKeyPreview: "...aaaa" });
+  const fallbackB = scopeFingerprint({ apiKeyPreview: "...bbbb" });
+  assert.ok(currentKey);
+  assert.ok(fallbackA);
+  assert.ok(fallbackB);
+  assert.notEqual(currentKey, legacyKey);
+  assert.equal(scopesConflict(legacyKey, currentKey), false);
+  assert.equal(scopesConflict(currentKey, legacyKey), false);
+  assert.equal(scopesConflict(currentKey, fallbackA), false);
+  assert.equal(scopesConflict(fallbackA, currentKey), true);
+  assert.equal(scopesConflict(fallbackA, fallbackB), true);
+});
+
+test("retainKnownScope keeps a stable scope over a fallback-only attestation", () => {
+  const previousScope = {
+    accountId: "user-1",
+    workspaceId: "ws-1",
+    apiKeyPreview: "...aaaa",
+  };
+  const previousKey = JSON.stringify(["user-1", "ws-1", null, null, "...aaaa"]);
+  const previous: VibeAttestation = {
+    supported: true,
+    scope: previousScope,
+    scopeKey: previousKey,
+    checkedAt: 1,
+  };
+  const freshScope = { apiKeyPreview: "...bbbb" };
+  const fresh: VibeAttestation = {
+    supported: true,
+    scope: freshScope,
+    scopeKey: scopeFingerprint(freshScope),
+    account: { status: "ready" },
+    checkedAt: 2,
+  };
+
+  const retained = retainKnownScope(previous, fresh);
+  assert.equal(retained.scopeKey, previousKey);
+  assert.deepEqual(retained.scope, previousScope);
+  assert.equal(retained.account, fresh.account);
+  assert.equal(retained.checkedAt, fresh.checkedAt);
 });
 
 test("formatAccountStatusLines renders budget, reset date, PAYG, paused, API key, and signed-out states", () => {
@@ -423,6 +499,114 @@ test(
 );
 
 test(
+  "persisted resume retains a stable key during fallback-only attestation",
+  withTempDir(async (dir) => {
+    const accountFile = join(dir, "account.json");
+    const stableAccount = {
+      authStatus: { authenticated: true, authState: "ready" },
+      identity: {
+        id: "user-1",
+        email: "alice@example.com",
+        workspace: { id: "ws-a", name: "Alpha" },
+      },
+      account: {
+        status: "ready",
+        api_key: { preview: "...aaaa", scope: "vibe" },
+      },
+    };
+    writeFileSync(accountFile, JSON.stringify(stableAccount));
+    const base = {
+      cwd: dir,
+      model: "fake-one",
+      permission: "deny" as const,
+      command: process.execPath,
+      args: [FAKE_AGENT, "--account-file", accountFile],
+    };
+    const persisted: PersistedVibeSessionRecord[] = [];
+    const pool1 = new VibeSessionPool({
+      onPersist: (record) => persisted.push(record),
+    });
+    let firstReply: AssistantMessage;
+    try {
+      const first = await pool1.runTurn({
+        ...base,
+        messages: [userMessage("Turn 1")],
+      });
+      firstReply = {
+        role: "assistant",
+        content: [{ type: "text", text: first.text }],
+        api: "vibe-acp",
+        provider: "vibe",
+        model: "fake-one",
+        usage: {
+          input: 1,
+          output: 1,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 2,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop",
+        timestamp: Date.now(),
+      };
+      first.commitSync(firstReply);
+    } finally {
+      await pool1.reset();
+    }
+
+    const parsed = parsePersistedVibeSession(persisted.at(-1));
+    assert.ok(parsed);
+    const legacyKey = JSON.stringify(["user-1", "ws-a", null, null, "...aaaa"]);
+    const legacyRecord = { ...parsed, scopeKey: legacyKey };
+    writeFileSync(
+      accountFile,
+      JSON.stringify({
+        authStatus: stableAccount.authStatus,
+        identity: {},
+        account: {
+          status: "ready",
+          api_key: { preview: "...bbbb", scope: "vibe" },
+        },
+      }),
+    );
+
+    const resumed: PersistedVibeSessionRecord[] = [];
+    const pool2 = new VibeSessionPool({
+      onPersist: (record) => resumed.push(record),
+    });
+    try {
+      pool2.adoptPersisted(dir, undefined, legacyRecord);
+      const second = await pool2.runTurn({
+        ...base,
+        messages: [userMessage("Turn 1"), firstReply, userMessage("Turn 2")],
+      });
+      const secondReply: AssistantMessage = {
+        role: "assistant",
+        content: [{ type: "text", text: second.text }],
+        api: "vibe-acp",
+        provider: "vibe",
+        model: "fake-one",
+        usage: {
+          input: 1,
+          output: 1,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 2,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop",
+        timestamp: Date.now(),
+      };
+      second.commitSync(secondReply);
+      const saved = parsePersistedVibeSession(resumed.at(-1));
+      assert.equal(saved?.scopeKey, legacyKey);
+    } finally {
+      await pool2.reset();
+    }
+  }),
+);
+
+test(
   "transient attestation failures keep the last known account scope",
   withTempDir(async (dir) => {
     const accountFile = join(dir, "account.json");
@@ -531,6 +715,59 @@ test(
   }),
 );
 
+test("openUrlInBrowser rejects invalid and non-HTTPS URLs", () => {
+  for (const url of ["not a URL", "http://example.com/sign-in"]) {
+    assert.throws(
+      () => openUrlInBrowser(url),
+      (error: unknown) => {
+        assert.ok(error instanceof VibeAcpError);
+        assert.match(error.message, /HTTPS|invalid/i);
+        return true;
+      },
+    );
+  }
+});
+
+test("openUrlInBrowser uses shell-free rundll32 arguments on Windows", async () => {
+  const url = "https://example.com/sign-in?attempt=a&next=$(whoami);`whoami`";
+  const calls: Array<{
+    args: readonly string[];
+    command: string;
+    options: unknown;
+  }> = [];
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  assert.ok(platform);
+  const originalSpawn = childProcess.spawn;
+  try {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    childProcess.spawn = ((
+      command: string,
+      args: readonly string[],
+      options: unknown,
+    ) => {
+      calls.push({ args: [...args], command, options });
+      const child = new EventEmitter() as EventEmitter & { unref: () => void };
+      child.unref = () => undefined;
+      queueMicrotask(() => child.emit("spawn"));
+      return child;
+    }) as unknown as typeof childProcess.spawn;
+    syncBuiltinESMExports();
+    assert.equal(await openUrlInBrowser(url), true);
+  } finally {
+    // eslint-disable-next-line require-atomic-updates -- This restores the saved value.
+    childProcess.spawn = originalSpawn;
+    syncBuiltinESMExports();
+    Object.defineProperty(process, "platform", platform);
+  }
+  assert.deepEqual(calls, [
+    {
+      args: ["url.dll,FileProtocolHandler", url],
+      command: "rundll32",
+      options: { detached: true, shell: false, stdio: "ignore" },
+    },
+  ]);
+});
+
 test(
   "runVibeLogin runs delegated browser-auth flow and returns post-login attestation",
   withTempDir(async (dir) => {
@@ -568,6 +805,30 @@ test(
     );
     assert.equal(result.attestation?.identity?.email, "bob@example.com");
     assert.equal(result.attestation?.identity?.workspace?.name, "Team");
+  }),
+);
+
+test(
+  "runVibeLogin rejects a non-HTTPS delegated URL before the callback",
+  withTempDir(async (dir) => {
+    let called = false;
+    await assert.rejects(
+      () =>
+        runVibeLogin({
+          cwd: dir,
+          command: process.execPath,
+          args: [FAKE_AGENT, "--behavior", "insecure-browser-auth"],
+          onSignInUrl: () => {
+            called = true;
+          },
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof VibeAcpError);
+        assert.match(error.message, /non-HTTPS/i);
+        return true;
+      },
+    );
+    assert.equal(called, false);
   }),
 );
 
