@@ -26,6 +26,7 @@ const json = args.includes("--json");
 const topIndex = args.indexOf("--top");
 const wantedTop = topIndex >= 0 ? Number(args[topIndex + 1]) : Number.NaN;
 const topN = Number.isFinite(wantedTop) ? Math.max(0, wantedTop) : 5;
+const VIBE_TOOL_NAME = /"toolName"\s*:\s*"vibe"/;
 
 const home = homedir();
 const vibeRoot = process.env.VIBE_HOME
@@ -40,55 +41,88 @@ if (!existsSync(vibeRoot)) {
   process.exit(1);
 }
 
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function parseJson(source, path) {
+  try {
+    return JSON.parse(source);
+  } catch (error) {
+    throw new Error(`Invalid JSON in ${path}: ${errorMessage(error)}`, {
+      cause: error,
+    });
+  }
+}
+
+function readJson(path, allowMissing = false) {
+  let source;
+  try {
+    source = readFileSync(path, "utf8");
+  } catch (error) {
+    if (
+      allowMissing &&
+      (error?.code === "ENOENT" || error?.code === "ENOTDIR")
+    ) {
+      return undefined;
+    }
+    throw new Error(`Unable to read ${path}: ${errorMessage(error)}`, {
+      cause: error,
+    });
+  }
+  return parseJson(source, path);
+}
+
 /** Last cumulative usage per Vibe session id from Pi's `vibe` tool results. */
 async function readDelegationSessions() {
   const sessions = new Map();
   const files = existsSync(piDir) ? transcriptFiles(piDir) : [];
+  let readCount = 0;
   for (const file of files) {
-    try {
-      if (statSync(file).size > 256 * 1024 * 1024) {
+    if (statSync(file).size > 256 * 1024 * 1024) {
+      console.error(`Skipping oversized transcript ${file} (over 256 MiB).`);
+      continue;
+    }
+    const lines = createInterface({
+      input: createReadStream(file, { encoding: "utf8" }),
+    });
+    let lineNumber = 0;
+    // eslint-disable-next-line no-await-in-loop -- Lines arrive as a stream.
+    for await (const line of lines) {
+      lineNumber += 1;
+      if (!VIBE_TOOL_NAME.test(line)) {
         continue;
       }
-      const lines = createInterface({
-        input: createReadStream(file, { encoding: "utf8" }),
-      });
-      // eslint-disable-next-line no-await-in-loop -- Lines arrive as a stream.
-      for await (const line of lines) {
-        if (!line.includes('"toolName":"vibe"')) {
-          continue;
-        }
-        let entry;
-        try {
-          entry = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        const message = entry.message;
-        if (message?.role !== "toolResult" || message.toolName !== "vibe") {
-          continue;
-        }
-        const sessionId = message.details?.sessionId;
-        const usage = message.details?.usage;
-        if (!sessionId || !usage) {
-          continue;
-        }
-        const input = usage.inputTokens ?? 0;
-        const cached = usage.cachedReadTokens ?? 0;
-        const current = sessions.get(sessionId);
-        if (!current || input >= current.input) {
-          sessions.set(sessionId, {
-            input,
-            cached,
-            output: usage.outputTokens ?? 0,
-            at: entry.timestamp ?? message.timestamp ?? "",
-          });
-        }
+      const entry = parseJson(line, `${file}:${lineNumber}`);
+      const message = entry.message;
+      if (message?.role !== "toolResult" || message.toolName !== "vibe") {
+        continue;
       }
-    } catch {
-      // Best-effort measurement; an unreadable transcript is skipped.
+      if (message.isError === true) {
+        continue;
+      }
+      const sessionId = message.details?.sessionId;
+      const usage = message.details?.usage;
+      if (!sessionId || !usage) {
+        throw new Error(
+          `Missing Vibe session ID or usage in ${file}:${lineNumber}`,
+        );
+      }
+      const input = usage.inputTokens ?? 0;
+      const cached = usage.cachedReadTokens ?? 0;
+      const current = sessions.get(sessionId);
+      if (!current || input >= current.input) {
+        sessions.set(sessionId, {
+          input,
+          cached,
+          output: usage.outputTokens ?? 0,
+          at: entry.timestamp ?? message.timestamp ?? "",
+        });
+      }
     }
+    readCount += 1;
   }
-  return { sessions, transcripts: files.length };
+  return { sessions, transcripts: readCount };
 }
 
 /**
@@ -111,8 +145,11 @@ function transcriptFiles(root) {
       } else if (name.endsWith(".jsonl")) {
         files.push(path);
       }
-    } catch {
-      // An unreadable entry is skipped like an unreadable transcript.
+    } catch (error) {
+      if (error?.code === "ENOENT") {
+        continue;
+      }
+      throw error;
     }
   }
   return files;
@@ -122,13 +159,13 @@ function readProviderSessions(delegationIds) {
   const sessions = [];
   for (const name of readdirSync(vibeRoot)) {
     const dir = join(vibeRoot, name);
-    let summary;
-    try {
-      summary = JSON.parse(
-        readFileSync(join(dir, "listing-summary.json"), "utf8"),
-      );
-    } catch {
+    const summaryPath = join(dir, "listing-summary.json");
+    const summary = readJson(summaryPath, true);
+    if (summary === undefined) {
       continue;
+    }
+    if (!summary || typeof summary !== "object" || Array.isArray(summary)) {
+      throw new Error(`Invalid provider summary in ${summaryPath}`);
     }
     const session = summary.entry?.session;
     if (!session) {
@@ -142,17 +179,15 @@ function readProviderSessions(delegationIds) {
       continue;
     }
     const usage = session.tokenUsage ?? {};
-    const meta = (() => {
-      try {
-        return JSON.parse(readFileSync(join(dir, "meta.json"), "utf8"));
-      } catch {
-        return {};
-      }
-    })();
     const input = usage.inputTokens ?? 0;
     const cached = usage.cachedInputTokens ?? 0;
     if (!input) {
       continue;
+    }
+    const metaPath = join(dir, "meta.json");
+    const meta = readJson(metaPath);
+    if (!meta || typeof meta !== "object" || Array.isArray(meta)) {
+      throw new Error(`Invalid provider metadata in ${metaPath}`);
     }
     sessions.push({
       id: session.id ?? name,
@@ -205,16 +240,26 @@ function printTotals(label, t, contextTokens) {
   );
 }
 
-const { sessions: delegation, transcripts } = await readDelegationSessions();
-if (transcripts === 0) {
-  // Without Pi's transcripts every delegation session is misread as a provider
-  // session, so report nothing rather than a wrong split.
-  console.error(
-    `No Pi transcripts under ${piDir}. Set PI_CODING_AGENT_SESSION_DIR to the directory Pi writes sessions in.`,
-  );
+let delegation;
+let transcripts;
+let providers;
+try {
+  const result = await readDelegationSessions();
+  delegation = result.sessions;
+  transcripts = result.transcripts;
+  if (transcripts === 0) {
+    // Without Pi's transcripts every delegation session is misread as a provider
+    // session, so report nothing rather than a wrong split.
+    console.error(
+      `No Pi transcripts under ${piDir}. Set PI_CODING_AGENT_SESSION_DIR to the directory Pi writes sessions in.`,
+    );
+    process.exit(1);
+  }
+  providers = readProviderSessions(new Set(delegation.keys()));
+} catch (error) {
+  console.error(`cache:report: ${errorMessage(error)}`);
   process.exit(1);
 }
-const providers = readProviderSessions(new Set(delegation.keys()));
 const delegRows = [...delegation.entries()].map(([id, value]) => ({
   id,
   ...value,

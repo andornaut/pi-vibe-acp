@@ -46,10 +46,19 @@ occasional cache-expiry misses after model-call gaps of about 4-5 minutes.
 The report reads both Pi transcript layouts (transcripts directly in the session
 directory and one level down under an encoded project path) and exits with an
 error when it finds none, because every delegation session would otherwise be
-counted as a provider session. It ships with the package (`scripts/` is in
-`files`), so `npm run cache:report` works from an installed copy too; both
-directories can be pointed elsewhere with `VIBE_HOME` and
-`PI_CODING_AGENT_SESSION_DIR`.
+counted as a provider session. An identified input that is unreadable or
+malformed also causes a nonzero exit before any totals or JSON are printed,
+with the path on stderr. This covers relevant Vibe transcript lines, present
+provider summaries, and metadata required by included provider sessions.
+Missing metadata for an included provider session is an error. Directories
+without summaries, unrelated non-Vibe transcript lines, and failed Vibe tool
+results without usage remain ignored. Transcripts over 256 MiB are skipped
+with a warning and excluded from
+`piTranscripts`.
+
+It ships with the package (`scripts/` is in `files`), so
+`npm run cache:report` works from an installed copy too; both directories can
+be pointed elsewhere with `VIBE_HOME` and `PI_CODING_AGENT_SESSION_DIR`.
 
 ## What can and cannot be changed from Pi
 

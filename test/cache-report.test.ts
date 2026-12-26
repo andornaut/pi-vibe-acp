@@ -150,6 +150,28 @@ function run(
   });
 }
 
+function seedValidInputs(fixture: Roots): void {
+  seedVibeSession(fixture.vibeRoot, "sess-provider", {
+    preview: SYSTEM_PREVIEW,
+    input: 100,
+    cached: 90,
+    context: 50,
+  });
+  seedTranscript(join(fixture.piDir, "top.jsonl"), [
+    { sessionId: "sess-delegated", input: 50, cached: 40 },
+  ]);
+}
+
+async function assertInputFailure(fixture: Roots, path: string): Promise<void> {
+  const result = await run(fixture);
+  assert.equal(result.code, 1);
+  assert.equal(result.stdout, "");
+  assert.ok(
+    result.stderr.includes(path),
+    `stderr did not identify ${path}: ${result.stderr}`,
+  );
+}
+
 test("the report splits provider from delegation sessions and reads both transcript layouts", async () => {
   const fixture = roots();
   try {
@@ -265,6 +287,130 @@ test("the report exits when there is no Vibe log to measure", async () => {
     assert.match(result.stderr, /No Vibe session log/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("fails before printing totals for malformed relevant transcript JSON", async () => {
+  const fixture = roots();
+  try {
+    seedValidInputs(fixture);
+    const path = join(fixture.piDir, "top.jsonl");
+    writeFileSync(path, '{"toolName": "vibe", broken}\n');
+    await assertInputFailure(fixture, path);
+  } finally {
+    rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
+test("ignores failed Vibe tool results without usage", async () => {
+  const fixture = roots();
+  try {
+    seedValidInputs(fixture);
+    const path = join(fixture.piDir, "top.jsonl");
+    const failed = {
+      message: {
+        role: "toolResult",
+        toolName: "vibe",
+        isError: true,
+        details: {},
+      },
+    };
+    writeFileSync(path, `${JSON.stringify(failed)}\n`, { flag: "a" });
+    const result = await run(fixture);
+    assert.equal(result.code, 0, result.stderr);
+    const report = JSON.parse(result.stdout) as Report;
+    assert.equal(report.delegation.sessions, 1);
+  } finally {
+    rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
+test("ignores malformed non-Vibe lines and directories without summaries", async () => {
+  const fixture = roots();
+  try {
+    seedValidInputs(fixture);
+    writeFileSync(
+      join(fixture.piDir, "irrelevant.jsonl"),
+      '{"toolName":"other",broken}\n',
+    );
+    mkdirSync(join(fixture.vibeRoot, "not-a-session"));
+    const result = await run(fixture);
+    assert.equal(result.code, 0, result.stderr);
+    const report = JSON.parse(result.stdout) as Report;
+    assert.equal(report.sources.piTranscripts, 2);
+    assert.equal(report.provider.sessions, 1);
+  } finally {
+    rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
+test("fails before printing totals for an invalid provider summary", async () => {
+  const fixture = roots();
+  try {
+    seedValidInputs(fixture);
+    const path = join(
+      fixture.vibeRoot,
+      "sess-provider",
+      "listing-summary.json",
+    );
+    writeFileSync(path, "{broken\n");
+    await assertInputFailure(fixture, path);
+  } finally {
+    rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
+test("fails before printing totals for an unreadable provider summary", async () => {
+  const fixture = roots();
+  try {
+    seedValidInputs(fixture);
+    const path = join(
+      fixture.vibeRoot,
+      "sess-provider",
+      "listing-summary.json",
+    );
+    rmSync(path);
+    mkdirSync(path);
+    await assertInputFailure(fixture, path);
+  } finally {
+    rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
+test("fails before printing totals for invalid provider metadata", async () => {
+  const fixture = roots();
+  try {
+    seedValidInputs(fixture);
+    const path = join(fixture.vibeRoot, "sess-provider", "meta.json");
+    writeFileSync(path, "{broken\n");
+    await assertInputFailure(fixture, path);
+  } finally {
+    rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
+test("fails before printing totals for unreadable provider metadata", async () => {
+  const fixture = roots();
+  try {
+    seedValidInputs(fixture);
+    const path = join(fixture.vibeRoot, "sess-provider", "meta.json");
+    rmSync(path);
+    mkdirSync(path);
+    await assertInputFailure(fixture, path);
+  } finally {
+    rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
+test("fails before printing totals when included provider metadata is missing", async () => {
+  const fixture = roots();
+  try {
+    seedValidInputs(fixture);
+    const path = join(fixture.vibeRoot, "sess-provider", "meta.json");
+    rmSync(path);
+    await assertInputFailure(fixture, path);
+  } finally {
+    rmSync(fixture.dir, { recursive: true, force: true });
   }
 });
 
