@@ -1,4 +1,10 @@
-import type { ImageContent, Message, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
+import type {
+  ImageContent,
+  Message,
+  TextContent,
+  ToolResultMessage,
+} from "@earendil-works/pi-ai";
+
 import type { AcpImageContent } from "./protocol.js";
 
 /** Image forms Vibe's ACP boundary accepts. Other blocks keep their established text rendering. */
@@ -31,9 +37,15 @@ function decodedBytes(data: string): number {
  * before it starts. The caller counts those omissions for disclosure.
  */
 export function toAcpImage(block: ImageContent): AcpImageContent | undefined {
-  if (!ACP_IMAGE_MIME_TYPES.has(block.mimeType)) return undefined;
-  if (!canonicalBase64(block.data)) return undefined;
-  if (decodedBytes(block.data) > MAX_ACP_IMAGE_BYTES) return undefined;
+  if (!ACP_IMAGE_MIME_TYPES.has(block.mimeType)) {
+    return undefined;
+  }
+  if (!canonicalBase64(block.data)) {
+    return undefined;
+  }
+  if (decodedBytes(block.data) > MAX_ACP_IMAGE_BYTES) {
+    return undefined;
+  }
   return { type: "image", data: block.data, mimeType: block.mimeType };
 }
 
@@ -42,10 +54,16 @@ function appendImages(
   images: AcpImageContent[],
 ): void {
   for (const block of content) {
-    if (images.length >= MAX_ACP_IMAGES_PER_PROMPT) return;
-    if (block.type !== "image") continue;
+    if (images.length >= MAX_ACP_IMAGES_PER_PROMPT) {
+      return;
+    }
+    if (block.type !== "image") {
+      continue;
+    }
     const image = toAcpImage(block);
-    if (image) images.push(image);
+    if (image) {
+      images.push(image);
+    }
   }
 }
 
@@ -65,17 +83,27 @@ export function acpImagesFromContent(
  * prompts pass only their unseen slice. Vibe accepts at most eight per prompt,
  * so any remainder stays represented by the unchanged text placeholders.
  */
-export function acpImagesFromMessages(messages: readonly Message[]): AcpImageContent[] {
+export function acpImagesFromMessages(
+  messages: readonly Message[],
+): AcpImageContent[] {
   const images: AcpImageContent[] = [];
   for (const message of messages) {
-    if (images.length >= MAX_ACP_IMAGES_PER_PROMPT) break;
-    if (message.role !== "user" && message.role !== "toolResult") continue;
-    if (typeof message.content === "string") continue;
+    if (images.length >= MAX_ACP_IMAGES_PER_PROMPT) {
+      break;
+    }
+    if (message.role !== "user" && message.role !== "toolResult") {
+      continue;
+    }
+    if (typeof message.content === "string") {
+      continue;
+    }
     appendImages(message.content, images);
   }
   return images;
 }
 
-export function acpImagesFromToolResult(result: ToolResultMessage): AcpImageContent[] {
+export function acpImagesFromToolResult(
+  result: ToolResultMessage,
+): AcpImageContent[] {
   return acpImagesFromContent(result.content);
 }

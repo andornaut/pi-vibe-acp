@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+
 import type { Message, SystemMessage } from "@earendil-works/pi-ai";
+
 import { buildVibeSystemPrompt } from "../extensions/lib/system-prompt.js";
 
 function system(
@@ -8,7 +10,12 @@ function system(
   sections?: Record<string, string | null>,
   timestamp = 1,
 ): SystemMessage {
-  return { role: "system", content, timestamp, ...(sections ? { sections } : {}) };
+  return {
+    role: "system",
+    content,
+    timestamp,
+    ...(sections ? { sections } : {}),
+  };
 }
 
 function user(content: string): Message {
@@ -19,10 +26,12 @@ test("drops Pi's tool and MCP sections while keeping project instructions", () =
   const prompt = buildVibeSystemPrompt([
     system("You are a coding assistant running inside pi.", {
       preamble: "<preamble>Pi preamble</preamble>",
-      tools: "<tools>\n- bash: Execute bash commands\n- agy_execute: delegate\n</tools>",
+      tools:
+        "<tools>\n- bash: Execute bash commands\n- agy_execute: delegate\n</tools>",
       rules: '<rules>\n- Always pass a "reasoning" phrase to bash\n</rules>',
       project_context: "<project_context>\nUse just ci\n</project_context>",
-      mcp_servers: "<mcp_servers>\n- mcp__belgian_law (codemode)\n</mcp_servers>",
+      mcp_servers:
+        "<mcp_servers>\n- mcp__belgian_law (codemode)\n</mcp_servers>",
       cwd: "<cwd>/repo</cwd>",
     }),
     user("hello"),
@@ -31,9 +40,15 @@ test("drops Pi's tool and MCP sections while keeping project instructions", () =
   assert.ok(prompt.includes("Pi preamble"), "keeps the preamble");
   assert.ok(prompt.includes("Use just ci"), "keeps AGENTS.md content");
   assert.ok(prompt.includes("<cwd>/repo</cwd>"), "keeps the working directory");
-  assert.ok(!prompt.includes("- bash: Execute bash commands"), "drops Pi's tool list");
+  assert.ok(
+    !prompt.includes("- bash: Execute bash commands"),
+    "drops Pi's tool list",
+  );
   assert.ok(!prompt.includes("mcp__belgian_law"), "drops Pi's MCP inventory");
-  assert.ok(!prompt.includes("reasoning\" phrase to bash"), "drops Pi's tool rules");
+  assert.ok(
+    !prompt.includes('reasoning" phrase to bash'),
+    "drops Pi's tool rules",
+  );
   assert.ok(prompt.includes("<pi_acp_runtime>"), "states the actual runtime");
   assert.ok(prompt.includes("no tools for you"), "says Pi supplies no tools");
 });
@@ -55,10 +70,20 @@ test("forwards only the sections a model in Vibe's harness can act on", () => {
     user("go"),
   ]);
 
-  for (const kept of ["pi preamble", "demo skill", "/repo", "Use just ci", "<pi_acp_runtime>"]) {
+  for (const kept of [
+    "pi preamble",
+    "demo skill",
+    "/repo",
+    "Use just ci",
+    "<pi_acp_runtime>",
+  ]) {
     assert.ok(prompt.includes(kept), `keeps ${kept}`);
   }
-  for (const dropped of ["- bash: run commands", "pass a reasoning phrase", "/path/to/pi/docs"]) {
+  for (const dropped of [
+    "- bash: run commands",
+    "pass a reasoning phrase",
+    "/path/to/pi/docs",
+  ]) {
     assert.ok(!prompt.includes(dropped), `drops ${dropped}`);
   }
 });
@@ -70,7 +95,10 @@ test("replays later system messages: sections patch by name and null removes one
       project_context: "<project_context>old</project_context>",
       docs: "<docs>Pi docs</docs>",
     }),
-    system("", { project_context: "<project_context>new</project_context>", docs: null }),
+    system("", {
+      project_context: "<project_context>new</project_context>",
+      docs: null,
+    }),
     user("go on"),
   ]);
 
@@ -91,7 +119,10 @@ test("keeps appended system content in order before the sections", () => {
     prompt.indexOf("first instruction") < prompt.indexOf("second instruction"),
     "appends later content",
   );
-  assert.ok(prompt.indexOf("second instruction") < prompt.indexOf("<skills>"), "content precedes sections");
+  assert.ok(
+    prompt.indexOf("second instruction") < prompt.indexOf("<skills>"),
+    "content precedes sections",
+  );
 });
 
 test("returns only the runtime note when the transcript has no system message", () => {
@@ -105,7 +136,9 @@ test("never leaks tool declarations carried outside the prompt text", () => {
     role: "system",
     content: "",
     sections: { cwd: "<cwd>/repo</cwd>" },
-    toolsAdded: [{ name: "bash", description: "Pi bash", parameters: { type: "object" } }],
+    toolsAdded: [
+      { name: "bash", description: "Pi bash", parameters: { type: "object" } },
+    ],
     timestamp: 1,
   };
   const prompt = buildVibeSystemPrompt([message, user("hi")]);
@@ -117,7 +150,10 @@ test("names the delegated tools instead of claiming Vibe has none", () => {
   const prompt = buildVibeSystemPrompt([system("Stay brief."), user("go")], {
     delegated: ["write", "bash"],
   });
-  assert.match(prompt, /Pi executes these actions for you, with its own approvals: write, bash\./);
+  assert.match(
+    prompt,
+    /Pi executes these actions for you, with its own approvals: write, bash\./,
+  );
   assert.match(prompt, /Each one returns Pi's real result/);
   // The no-tools claim would be false once the handoff is advertised.
   assert.doesNotMatch(prompt, /it has no tools for you/);
@@ -153,16 +189,29 @@ test("keeps Pi's tooling sections and names the bridge prefix when tools are bri
 
 test("omits the codemode batching hint when codemode is not bridged", () => {
   const prompt = buildVibeSystemPrompt(
-    [system("pi preamble", { project_context: "<project_context>\nUse just ci\n</project_context>" }), user("go")],
+    [
+      system("pi preamble", {
+        project_context: "<project_context>\nUse just ci\n</project_context>",
+      }),
+      user("go"),
+    ],
     { bridged: ["bash", "read"] },
   );
-  assert.match(prompt, /Bridged Pi tools in this session \(names on the "pi" server\): bash, read\./);
+  assert.match(
+    prompt,
+    /Bridged Pi tools in this session \(names on the "pi" server\): bash, read\./,
+  );
   assert.doesNotMatch(prompt, /`codemode` tool to batch/);
 });
 
 test("bridge-only tells Vibe its native tools are disabled", () => {
   const prompt = buildVibeSystemPrompt(
-    [system("pi preamble", { project_context: "<project_context>\nUse just ci\n</project_context>" }), user("go")],
+    [
+      system("pi preamble", {
+        project_context: "<project_context>\nUse just ci\n</project_context>",
+      }),
+      user("go"),
+    ],
     { bridged: ["codemode", "bash"], bridgeOnly: true },
   );
   assert.match(prompt, /built-in tools are disabled/);

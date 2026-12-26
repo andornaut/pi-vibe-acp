@@ -1,10 +1,13 @@
-import { FrameTooLargeError, readFrames, startAgentProcess, type AgentProcess } from "@juanbenjumea/pi-agent-runtime";
+import {
+  type AgentProcess,
+  FrameTooLargeError,
+  readFrames,
+  startAgentProcess,
+} from "@juanbenjumea/pi-agent-runtime";
+
 import { debugLog } from "./debug.js";
 import { readEnvVar } from "./env.js";
 import {
-  AGENT_METHODS,
-  CLIENT_METHODS,
-  PROTOCOL_VERSION,
   type AcpAccount,
   type AcpAuthenticateResult,
   type AcpAuthStatus,
@@ -21,7 +24,10 @@ import {
   type AcpSessionLoadResult,
   type AcpSessionNewResult,
   type AcpSessionUpdate,
+  AGENT_METHODS,
+  CLIENT_METHODS,
   type JsonRpcId,
+  PROTOCOL_VERSION,
 } from "./protocol.js";
 
 /** A JSON-RPC error returned by the agent, or a transport failure. */
@@ -49,10 +55,16 @@ export class AcpTimeoutError extends AcpError {
   readonly method: string;
   readonly kind: "response" | "hard-cap";
 
-  constructor(method: string, timeoutMs: number, kind: "response" | "hard-cap" = "response") {
-    super(kind === "hard-cap"
-      ? `${method} reached its hard time limit of ${formatTimeout(timeoutMs)}`
-      : `${method} did not answer within ${formatTimeout(timeoutMs)}`);
+  constructor(
+    method: string,
+    timeoutMs: number,
+    kind: "response" | "hard-cap" = "response",
+  ) {
+    super(
+      kind === "hard-cap"
+        ? `${method} reached its hard time limit of ${formatTimeout(timeoutMs)}`
+        : `${method} did not answer within ${formatTimeout(timeoutMs)}`,
+    );
     this.name = "AcpTimeoutError";
     this.method = method;
     this.kind = kind;
@@ -60,7 +72,9 @@ export class AcpTimeoutError extends AcpError {
 }
 
 function formatTimeout(timeoutMs: number): string {
-  if (timeoutMs < 1_000) return `${timeoutMs}ms`;
+  if (timeoutMs < 1_000) {
+    return `${timeoutMs}ms`;
+  }
   return `${Math.round(timeoutMs / 1_000)}s`;
 }
 
@@ -103,11 +117,15 @@ const TERMINATE_GRACE_MS = 2_500;
  * Invalid values fall back to the default.
  */
 /** Resolve the initialize deadline; `0` disables the deadline. */
-export function resolveInitTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+export function resolveInitTimeoutMs(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
   const raw = readEnvVar(env, INIT_TIMEOUT_ENV)?.trim();
   if (raw) {
     const parsed = Number(raw);
-    if (Number.isFinite(parsed) && parsed >= 0) return Math.round(parsed);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Math.round(parsed);
+    }
   }
   return DEFAULT_INIT_TIMEOUT_MS;
 }
@@ -116,11 +134,15 @@ export function resolvePromptMaxTimeoutMs(
   timeoutMs: number | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): number {
-  if (timeoutMs === 0) return 0;
+  if (timeoutMs === 0) {
+    return 0;
+  }
   const raw = readEnvVar(env, PROMPT_MAX_TIMEOUT_ENV)?.trim();
   if (raw) {
     const parsed = Number(raw);
-    if (Number.isFinite(parsed) && parsed >= 0) return Math.round(parsed);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Math.round(parsed);
+    }
   }
   return Math.max(DEFAULT_PROMPT_MAX_TIMEOUT_MS, timeoutMs ?? 0);
 }
@@ -223,9 +245,15 @@ interface RequestOptions {
  */
 export class AcpClient {
   private readonly options: Required<
-    Pick<AcpClientOptions, "command" | "args" | "cwd" | "requestTimeoutMs" | "abortGraceMs">
+    Pick<
+      AcpClientOptions,
+      "command" | "args" | "cwd" | "requestTimeoutMs" | "abortGraceMs"
+    >
   > &
-    Omit<AcpClientOptions, "command" | "args" | "cwd" | "requestTimeoutMs" | "abortGraceMs">;
+    Omit<
+      AcpClientOptions,
+      "command" | "args" | "cwd" | "requestTimeoutMs" | "abortGraceMs"
+    >;
 
   private readonly child: AgentProcess;
   private readonly pending = new Map<JsonRpcId, PendingRequest>();
@@ -259,14 +287,20 @@ export class AcpClient {
     });
 
     void this.readStdout();
-    void this.child.closed.then(({ code, signal, error }) => {
+    void this.child.closed.then(({ code, error, signal }) => {
       if (error) {
-        this.settleAll(new AcpError(`could not start "${this.options.command}": ${error.message}`));
+        this.settleAll(
+          new AcpError(
+            `could not start "${this.options.command}": ${error.message}`,
+          ),
+        );
       } else {
-        this.settleAll(new AcpConnectionLostError(
-          `agent exited before answering (code ${code ?? "null"}, signal ${signal ?? "none"})` +
-            this.describeStderr(),
-        ));
+        this.settleAll(
+          new AcpConnectionLostError(
+            `agent exited before answering (code ${code ?? "null"}, ` +
+              `signal ${signal ?? "none"})${this.describeStderr()}`,
+          ),
+        );
       }
     });
   }
@@ -302,13 +336,23 @@ export class AcpClient {
    */
   private describeCapabilities(): Record<string, unknown> {
     const capabilities = this.options.capabilities;
-    if (!capabilities) return {};
+    if (!capabilities) {
+      return {};
+    }
     const fs: Record<string, boolean> = {};
-    if (capabilities.fs?.readTextFile) fs.readTextFile = true;
-    if (capabilities.fs?.writeTextFile) fs.writeTextFile = true;
+    if (capabilities.fs?.readTextFile) {
+      fs.readTextFile = true;
+    }
+    if (capabilities.fs?.writeTextFile) {
+      fs.writeTextFile = true;
+    }
     const described: Record<string, unknown> = {};
-    if (Object.keys(fs).length > 0) described.fs = fs;
-    if (capabilities.terminal) described.terminal = true;
+    if (Object.keys(fs).length > 0) {
+      described.fs = fs;
+    }
+    if (capabilities.terminal) {
+      described.terminal = true;
+    }
     if (capabilities._meta && Object.keys(capabilities._meta).length > 0) {
       described._meta = { ...capabilities._meta };
     }
@@ -321,7 +365,9 @@ export class AcpClient {
     options: { signal?: AbortSignal; timeoutMs?: number } = {},
   ): Promise<AcpAuthenticateResult> {
     const params: Record<string, unknown> = { methodId };
-    if (meta && Object.keys(meta).length > 0) params._meta = meta;
+    if (meta && Object.keys(meta).length > 0) {
+      params._meta = meta;
+    }
     const result = await this.request<AcpAuthenticateResult | null | undefined>(
       AGENT_METHODS.authenticate,
       params,
@@ -335,22 +381,37 @@ export class AcpClient {
     options: { signal?: AbortSignal; timeoutMs?: number } = {},
   ): Promise<AcpAuthStatus | undefined> {
     try {
-      const raw = await this.request<Record<string, unknown> | null | undefined>(
-        AGENT_METHODS.authStatus,
-        {},
-        options,
-      );
-      if (!raw || typeof raw !== "object" || typeof raw.authenticated !== "boolean") return undefined;
+      const raw = await this.request<
+        Record<string, unknown> | null | undefined
+      >(AGENT_METHODS.authStatus, {}, options);
+      if (
+        !raw ||
+        typeof raw !== "object" ||
+        typeof raw.authenticated !== "boolean"
+      ) {
+        return undefined;
+      }
       return {
         authenticated: raw.authenticated,
-        authState: typeof raw.authState === "string" ? raw.authState : undefined,
-        signOutAvailable: typeof raw.signOutAvailable === "boolean" ? raw.signOutAvailable : undefined,
-        customDomain: typeof raw.customDomain === "string" ? raw.customDomain : null,
-        customDomainLocked: typeof raw.customDomainLocked === "boolean" ? raw.customDomainLocked : undefined,
-        configError: typeof raw.configError === "string" ? raw.configError : null,
+        authState:
+          typeof raw.authState === "string" ? raw.authState : undefined,
+        signOutAvailable:
+          typeof raw.signOutAvailable === "boolean"
+            ? raw.signOutAvailable
+            : undefined,
+        customDomain:
+          typeof raw.customDomain === "string" ? raw.customDomain : null,
+        customDomainLocked:
+          typeof raw.customDomainLocked === "boolean"
+            ? raw.customDomainLocked
+            : undefined,
+        configError:
+          typeof raw.configError === "string" ? raw.configError : null,
       };
     } catch (error) {
-      if (isMethodNotFound(error)) return undefined;
+      if (isMethodNotFound(error)) {
+        return undefined;
+      }
       throw error;
     }
   }
@@ -361,14 +422,14 @@ export class AcpClient {
     options: { signal?: AbortSignal; timeoutMs?: number } = {},
   ): Promise<AcpIdentity | undefined> {
     try {
-      const raw = await this.request<Record<string, unknown> | null | undefined>(
-        AGENT_METHODS.identityRead,
-        { sessionId },
-        options,
-      );
+      const raw = await this.request<
+        Record<string, unknown> | null | undefined
+      >(AGENT_METHODS.identityRead, { sessionId }, options);
       return parseIdentity(raw);
     } catch (error) {
-      if (isMethodNotFound(error)) return undefined;
+      if (isMethodNotFound(error)) {
+        return undefined;
+      }
       throw error;
     }
   }
@@ -379,21 +440,25 @@ export class AcpClient {
     options: { signal?: AbortSignal; timeoutMs?: number } = {},
   ): Promise<AcpAccount | undefined> {
     try {
-      const raw = await this.request<Record<string, unknown> | null | undefined>(
-        AGENT_METHODS.accountRead,
-        { sessionId },
-        options,
-      );
+      const raw = await this.request<
+        Record<string, unknown> | null | undefined
+      >(AGENT_METHODS.accountRead, { sessionId }, options);
       return parseAccount(raw);
     } catch (error) {
-      if (isMethodNotFound(error)) return undefined;
+      if (isMethodNotFound(error)) {
+        return undefined;
+      }
       throw error;
     }
   }
 
   async newSession(
     cwd: string,
-    options: { signal?: AbortSignal; timeoutMs?: number; mcpServers?: AcpMcpServer[] } = {},
+    options: {
+      signal?: AbortSignal;
+      timeoutMs?: number;
+      mcpServers?: AcpMcpServer[];
+    } = {},
   ): Promise<AcpSessionNewResult> {
     return this.request<AcpSessionNewResult>(
       AGENT_METHODS.newSession,
@@ -406,7 +471,11 @@ export class AcpClient {
   async loadSession(
     cwd: string,
     sessionId: string,
-    options: { signal?: AbortSignal; timeoutMs?: number; mcpServers?: AcpMcpServer[] } = {},
+    options: {
+      signal?: AbortSignal;
+      timeoutMs?: number;
+      mcpServers?: AcpMcpServer[];
+    } = {},
   ): Promise<AcpSessionLoadResult> {
     return this.request<AcpSessionLoadResult>(
       AGENT_METHODS.loadSession,
@@ -426,7 +495,12 @@ export class AcpClient {
       // `type` describes the value's shape, not the option kind: ACP defines
       // "boolean" and "id" (id is the default for string values), and agents must
       // reject anything else with -32602.
-      { sessionId, configId, value, type: typeof value === "boolean" ? "boolean" : "id" },
+      {
+        sessionId,
+        configId,
+        value,
+        type: typeof value === "boolean" ? "boolean" : "id",
+      },
       options,
     );
     return result?.configOptions;
@@ -438,7 +512,11 @@ export class AcpClient {
     modeId: string,
     options: { signal?: AbortSignal; timeoutMs?: number } = {},
   ): Promise<void> {
-    await this.request<unknown>(AGENT_METHODS.setSessionMode, { sessionId, modeId }, options);
+    await this.request<unknown>(
+      AGENT_METHODS.setSessionMode,
+      { sessionId, modeId },
+      options,
+    );
   }
 
   /**
@@ -449,7 +527,11 @@ export class AcpClient {
   async prompt(
     sessionId: string,
     content: string | readonly AcpContentBlock[],
-    options: { signal?: AbortSignal; timeoutMs?: number; maxTimeoutMs?: number } = {},
+    options: {
+      signal?: AbortSignal;
+      timeoutMs?: number;
+      maxTimeoutMs?: number;
+    } = {},
   ): Promise<AcpPromptResult> {
     const maxTimeoutMs =
       options.maxTimeoutMs !== undefined
@@ -459,7 +541,10 @@ export class AcpClient {
       AGENT_METHODS.prompt,
       {
         sessionId,
-        prompt: typeof content === "string" ? [{ type: "text", text: content }] : content,
+        prompt:
+          typeof content === "string"
+            ? [{ type: "text", text: content }]
+            : content,
       },
       {
         signal: options.signal,
@@ -476,7 +561,11 @@ export class AcpClient {
   async closeSession(sessionId: string): Promise<void> {
     // Best effort and short: teardown must not wait on an agent that is already
     // wedged, since dispose() can kill it.
-    await this.request<unknown>(AGENT_METHODS.closeSession, { sessionId }, { timeoutMs: 5_000 });
+    await this.request<unknown>(
+      AGENT_METHODS.closeSession,
+      { sessionId },
+      { timeoutMs: 5_000 },
+    );
   }
 
   /**
@@ -494,13 +583,19 @@ export class AcpClient {
    */
   pausePromptInactivity(sessionId: string): () => void {
     for (const [id, pending] of this.pending) {
-      if (pending.activitySessionId !== sessionId) continue;
+      if (pending.activitySessionId !== sessionId) {
+        continue;
+      }
       const arm = pending.armActivityTimer;
-      if (!arm) continue;
+      if (!arm) {
+        continue;
+      }
 
       pending.activityPauses = (pending.activityPauses ?? 0) + 1;
       if (pending.activityPauses === 1) {
-        if (pending.timer) clearTimeout(pending.timer);
+        if (pending.timer) {
+          clearTimeout(pending.timer);
+        }
         pending.timer = undefined;
         // Activity must not re-arm it behind the caller's back either.
         pending.resetTimer = undefined;
@@ -508,12 +603,18 @@ export class AcpClient {
 
       let released = false;
       return () => {
-        if (released) return;
+        if (released) {
+          return;
+        }
         released = true;
         pending.activityPauses = Math.max(0, (pending.activityPauses ?? 0) - 1);
-        if (pending.activityPauses > 0) return;
+        if (pending.activityPauses > 0) {
+          return;
+        }
         // The prompt settled, or cancellation owns the timers now.
-        if (this.pending.get(id) !== pending || pending.abortGraceTimer) return;
+        if (this.pending.get(id) !== pending || pending.abortGraceTimer) {
+          return;
+        }
         pending.resetTimer = arm;
         arm();
       };
@@ -526,9 +627,15 @@ export class AcpClient {
     return this.child.stderrTail();
   }
 
-  async request<T>(method: string, params: unknown, options: RequestOptions = {}): Promise<T> {
+  async request<T>(
+    method: string,
+    params: unknown,
+    options: RequestOptions = {},
+  ): Promise<T> {
     if (this.settled) {
-      throw new AcpConnectionLostError(`cannot send ${method}: connection is closed`);
+      throw new AcpConnectionLostError(
+        `cannot send ${method}: connection is closed`,
+      );
     }
     if (options.signal?.aborted) {
       throw new AcpAbortError(method);
@@ -547,7 +654,9 @@ export class AcpClient {
       };
 
       const settle = (fn: () => void) => {
-        if (isSettled) return;
+        if (isSettled) {
+          return;
+        }
         isSettled = true;
         this.clearPending(id, pending);
         fn();
@@ -556,12 +665,18 @@ export class AcpClient {
       const onWriteFailure = (error: Error) => {
         // A very fast response may settle before the write callback. Do not
         // replace it, or interfere with a later request, with a stale error.
-        if (this.pending.get(id) === pending) settle(() => reject(error));
+        if (this.pending.get(id) === pending) {
+          settle(() => reject(error));
+        }
       };
 
       const armTimer = () => {
-        if (pending.timer) clearTimeout(pending.timer);
-        if (isSettled || timeoutMs <= 0 || pending.abortGraceTimer) return;
+        if (pending.timer) {
+          clearTimeout(pending.timer);
+        }
+        if (isSettled || timeoutMs <= 0 || pending.abortGraceTimer) {
+          return;
+        }
         pending.timer = setTimeout(() => {
           debugLog("acp.timeout", { method, timeoutMs });
           settle(() => reject(new AcpTimeoutError(method, timeoutMs)));
@@ -581,7 +696,9 @@ export class AcpClient {
       if (options.resetOnActivity && maxTimeoutMs > 0) {
         pending.maxTimer = setTimeout(() => {
           debugLog("acp.timeout.max", { method, timeoutMs: maxTimeoutMs });
-          settle(() => reject(new AcpTimeoutError(method, maxTimeoutMs, "hard-cap")));
+          settle(() =>
+            reject(new AcpTimeoutError(method, maxTimeoutMs, "hard-cap")),
+          );
         }, maxTimeoutMs);
         pending.maxTimer.unref?.();
       }
@@ -596,8 +713,12 @@ export class AcpClient {
           }
           // After cancellation starts, only the grace window should time out
           // this request; the original deadline can no longer win the race.
-          if (pending.timer) clearTimeout(pending.timer);
-          if (pending.maxTimer) clearTimeout(pending.maxTimer);
+          if (pending.timer) {
+            clearTimeout(pending.timer);
+          }
+          if (pending.maxTimer) {
+            clearTimeout(pending.maxTimer);
+          }
           pending.timer = undefined;
           pending.maxTimer = undefined;
           pending.resetTimer = undefined;
@@ -612,11 +733,14 @@ export class AcpClient {
           pending.abortGraceTimer.unref?.();
         };
         options.signal.addEventListener("abort", onAbort, { once: true });
-        pending.cleanup = () => options.signal?.removeEventListener("abort", onAbort);
+        pending.cleanup = () =>
+          options.signal?.removeEventListener("abort", onAbort);
       }
 
       this.pending.set(id, pending);
-      void this.send({ jsonrpc: "2.0", id, method, params }).catch(onWriteFailure);
+      void this.send({ jsonrpc: "2.0", id, method, params }).catch(
+        onWriteFailure,
+      );
     });
   }
 
@@ -627,24 +751,42 @@ export class AcpClient {
   private stopConnection(graceful: boolean): Promise<void> {
     this.disposed = true;
     if (this.closing) {
-      if (!graceful) void this.child.stop({ graceful: false, killWaitMs: TERMINATE_GRACE_MS }).catch(() => {});
+      if (!graceful) {
+        void this.child
+          .stop({ graceful: false, killWaitMs: TERMINATE_GRACE_MS })
+          .catch(() => {});
+      }
       return this.closing;
     }
-    return this.closing = this.child.stop({ graceful, graceMs: TERMINATE_GRACE_MS, killWaitMs: TERMINATE_GRACE_MS })
-      .then(() => undefined, () => { debugLog("acp.stop.failed", {}); })
-      .finally(() => this.settleAll(new AcpError("connection disposed")));
+    return (this.closing = this.child
+      .stop({
+        graceful,
+        graceMs: TERMINATE_GRACE_MS,
+        killWaitMs: TERMINATE_GRACE_MS,
+      })
+      .then(
+        () => undefined,
+        () => {
+          debugLog("acp.stop.failed", {});
+        },
+      )
+      .finally(() => this.settleAll(new AcpError("connection disposed"))));
   }
 
   private async send(message: Record<string, unknown>): Promise<void> {
     if (this.settled || this.disposed) {
-      throw new AcpConnectionLostError(`cannot send ${String(message.method ?? "response")}: connection is closed`);
+      throw new AcpConnectionLostError(
+        `cannot send ${String(message.method ?? "response")}: connection is closed`,
+      );
     }
     try {
       await this.child.write(message);
     } catch (error) {
       // `closed` supplies better diagnostics for spontaneous exits. Tear
       // down centrally if the pipe is already gone, rather than retrying it.
-      if (!this.child.writable && !this.settled) await this.stopConnection(false);
+      if (!this.child.writable && !this.settled) {
+        await this.stopConnection(false);
+      }
       throw new AcpError(`write to agent failed: ${(error as Error).message}`);
     }
   }
@@ -659,23 +801,33 @@ export class AcpClient {
    */
   private async readStdout(): Promise<void> {
     try {
-      for await (const line of readFrames(this.child.stdout, { maxFrameBytes: MAX_FRAME_BYTES })) {
-        if (this.settled || this.disposed) return;
+      for await (const line of readFrames(this.child.stdout, {
+        maxFrameBytes: MAX_FRAME_BYTES,
+      })) {
+        if (this.settled || this.disposed) {
+          return;
+        }
         this.onLine(line);
       }
     } catch (error) {
-      if (this.settled || this.disposed) return;
-      this.settleAll(new AcpError(
-        error instanceof FrameTooLargeError
-          ? "agent sent an oversized frame; dropping the connection"
-          : `could not read the agent's output: ${(error as Error).message}`,
-      ));
+      if (this.settled || this.disposed) {
+        return;
+      }
+      this.settleAll(
+        new AcpError(
+          error instanceof FrameTooLargeError
+            ? "agent sent an oversized frame; dropping the connection"
+            : `could not read the agent's output: ${(error as Error).message}`,
+        ),
+      );
       void this.stopConnection(false);
     }
   }
 
   private onLine(line: string): void {
-    if (!line.trim()) return;
+    if (!line.trim()) {
+      return;
+    }
     let message: Record<string, unknown>;
     try {
       message = JSON.parse(line) as Record<string, unknown>;
@@ -684,13 +836,21 @@ export class AcpClient {
       // rather than failing a turn over them.
       return;
     }
-    if (!message || typeof message !== "object") return;
+    if (!message || typeof message !== "object") {
+      return;
+    }
 
-    const hasId = "id" in message && message.id !== null && message.id !== undefined;
-    const method = typeof message.method === "string" ? message.method : undefined;
+    const hasId =
+      "id" in message && message.id !== null && message.id !== undefined;
+    const method =
+      typeof message.method === "string" ? message.method : undefined;
 
     if (method && hasId) {
-      void this.onIncomingRequest(message.id as JsonRpcId, method, message.params);
+      void this.onIncomingRequest(
+        message.id as JsonRpcId,
+        method,
+        message.params,
+      );
       return;
     }
     if (method) {
@@ -704,13 +864,20 @@ export class AcpClient {
 
   private onResponse(id: JsonRpcId, message: Record<string, unknown>): void {
     const pending = this.pending.get(id);
-    if (!pending) return;
+    if (!pending) {
+      return;
+    }
     this.clearPending(id, pending);
 
-    const error = message.error as { code?: number; message?: string; data?: unknown } | undefined;
+    const error = message.error as
+      { code?: number; message?: string; data?: unknown } | undefined;
     if (error) {
       pending.reject(
-        new AcpError(error.message ?? `${pending.method} failed`, error.code, error.data),
+        new AcpError(
+          error.message ?? `${pending.method} failed`,
+          error.code,
+          error.data,
+        ),
       );
       return;
     }
@@ -718,9 +885,14 @@ export class AcpClient {
   }
 
   private onNotification(method: string, params: unknown): void {
-    if (method !== CLIENT_METHODS.sessionUpdate) return;
-    const payload = params as { sessionId?: string; update?: AcpSessionUpdate } | undefined;
-    if (!payload?.sessionId || !payload.update) return;
+    if (method !== CLIENT_METHODS.sessionUpdate) {
+      return;
+    }
+    const payload = params as
+      { sessionId?: string; update?: AcpSessionUpdate } | undefined;
+    if (!payload?.sessionId || !payload.update) {
+      return;
+    }
     this.touchActivity(payload.sessionId);
     this.options.onSessionUpdate?.(payload.sessionId, payload.update);
   }
@@ -731,11 +903,14 @@ export class AcpClient {
     params: unknown,
   ): Promise<void> {
     if (method === CLIENT_METHODS.requestPermission) {
-      this.touchActivity((params as AcpPermissionRequest | undefined)?.sessionId);
+      this.touchActivity(
+        (params as AcpPermissionRequest | undefined)?.sessionId,
+      );
       let outcome: AcpPermissionOutcome = { outcome: "cancelled" };
       try {
         const request = params as AcpPermissionRequest;
-        outcome = (await this.options.onPermissionRequest?.(request)) ?? outcome;
+        outcome =
+          (await this.options.onPermissionRequest?.(request)) ?? outcome;
       } catch {
         // A failing policy must deny, never hang the agent.
         outcome = { outcome: "cancelled" };
@@ -745,7 +920,9 @@ export class AcpClient {
     }
 
     if (isClientToolMethod(method)) {
-      this.touchActivity((params as { sessionId?: string } | undefined)?.sessionId);
+      this.touchActivity(
+        (params as { sessionId?: string } | undefined)?.sessionId,
+      );
       await this.onClientToolRequest(id, method, params);
       return;
     }
@@ -763,7 +940,11 @@ export class AcpClient {
   ): Promise<void> {
     const handler = this.options.onClientTool;
     if (!handler) {
-      this.respondError(id, -32601, `${method} is not supported by this client`);
+      this.respondError(
+        id,
+        -32601,
+        `${method} is not supported by this client`,
+      );
       return;
     }
 
@@ -774,11 +955,15 @@ export class AcpClient {
       id,
       method,
       settle: (result) => {
-        if (!this.takeDeferred(id)) return;
+        if (!this.takeDeferred(id)) {
+          return;
+        }
         this.respond(id, result);
       },
       fail: (message, code = -32603) => {
-        if (!this.takeDeferred(id)) return;
+        if (!this.takeDeferred(id)) {
+          return;
+        }
         this.respondError(id, code, message);
       },
     };
@@ -793,13 +978,19 @@ export class AcpClient {
     }
 
     // Ownership taken for later: the handler answers through `deferred`.
-    if (outcome === "deferred") return;
+    if (outcome === "deferred") {
+      return;
+    }
     if (!this.takeDeferred(id)) {
       // Already settled through `deferred`, so a return value is redundant.
       return;
     }
     if (!outcome) {
-      this.respondError(id, -32601, `${method} is not supported by this client`);
+      this.respondError(
+        id,
+        -32601,
+        `${method} is not supported by this client`,
+      );
       return;
     }
     if ("error" in outcome) {
@@ -816,7 +1007,9 @@ export class AcpClient {
 
   private sendResponse(message: Record<string, unknown>): void {
     void this.send(message).catch((error: Error) => {
-      if (this.settled || this.disposed) return;
+      if (this.settled || this.disposed) {
+        return;
+      }
       // With an unanswered client callback, the running prompt cannot recover.
       this.settleAll(error);
       void this.stopConnection(false);
@@ -832,17 +1025,27 @@ export class AcpClient {
   }
 
   private touchActivity(sessionId?: string): void {
-    if (!sessionId) return;
+    if (!sessionId) {
+      return;
+    }
     for (const pending of this.pending.values()) {
-      if (pending.activitySessionId === sessionId) pending.resetTimer?.();
+      if (pending.activitySessionId === sessionId) {
+        pending.resetTimer?.();
+      }
     }
   }
 
   private clearPending(id: JsonRpcId, pending: PendingRequest): void {
     this.pending.delete(id);
-    if (pending.timer) clearTimeout(pending.timer);
-    if (pending.maxTimer) clearTimeout(pending.maxTimer);
-    if (pending.abortGraceTimer) clearTimeout(pending.abortGraceTimer);
+    if (pending.timer) {
+      clearTimeout(pending.timer);
+    }
+    if (pending.maxTimer) {
+      clearTimeout(pending.maxTimer);
+    }
+    if (pending.abortGraceTimer) {
+      clearTimeout(pending.abortGraceTimer);
+    }
     pending.cleanup?.();
     pending.timer = undefined;
     pending.maxTimer = undefined;
@@ -879,7 +1082,9 @@ function isClientToolMethod(method: string): boolean {
 }
 
 function keepTail(text: string, limit: number): string {
-  if (text.length <= limit) return text;
+  if (text.length <= limit) {
+    return text;
+  }
   return text.slice(text.length - limit);
 }
 
@@ -892,19 +1097,27 @@ function asString(value: unknown): string | undefined {
 }
 
 function parseEntity(raw: unknown): { id: string; name: string } | null {
-  if (!raw || typeof raw !== "object") return null;
+  if (!raw || typeof raw !== "object") {
+    return null;
+  }
   const obj = raw as Record<string, unknown>;
   const id = asString(obj.id);
   const name = asString(obj.name);
-  if (!id || !name) return null;
+  if (!id || !name) {
+    return null;
+  }
   return { id, name };
 }
 
 function parseIdentity(raw: unknown): AcpIdentity | undefined {
-  if (!raw || typeof raw !== "object") return undefined;
+  if (!raw || typeof raw !== "object") {
+    return undefined;
+  }
   const obj = raw as Record<string, unknown>;
   const id = asString(obj.id);
-  if (!id) return undefined;
+  if (!id) {
+    return undefined;
+  }
   return {
     id,
     email: asString(obj.email) ?? null,
@@ -916,37 +1129,64 @@ function parseIdentity(raw: unknown): AcpIdentity | undefined {
 }
 
 function parseAccount(raw: unknown): AcpAccount | undefined {
-  if (!raw || typeof raw !== "object") return undefined;
+  if (!raw || typeof raw !== "object") {
+    return undefined;
+  }
   const obj = raw as Record<string, unknown>;
   const status = asString(obj.status);
-  if (!status) return undefined;
+  if (!status) {
+    return undefined;
+  }
 
-  const rawPlan = obj.plan && typeof obj.plan === "object" ? (obj.plan as Record<string, unknown>) : undefined;
+  const rawPlan =
+    obj.plan && typeof obj.plan === "object"
+      ? (obj.plan as Record<string, unknown>)
+      : undefined;
   const planKind = rawPlan ? asString(rawPlan.kind) : undefined;
   const planName = rawPlan ? asString(rawPlan.name) : undefined;
-  const plan = planKind && planName
-    ? { kind: planKind, name: planName, title: asString(rawPlan?.title) ?? null }
-    : null;
+  const plan =
+    planKind && planName
+      ? {
+          kind: planKind,
+          name: planName,
+          title: asString(rawPlan?.title) ?? null,
+        }
+      : null;
 
   const rawKeyValue = obj.api_key ?? obj.apiKey;
-  const rawKey = rawKeyValue && typeof rawKeyValue === "object"
-    ? (rawKeyValue as Record<string, unknown>)
-    : undefined;
+  const rawKey =
+    rawKeyValue && typeof rawKeyValue === "object"
+      ? (rawKeyValue as Record<string, unknown>)
+      : undefined;
   const keyPreview = rawKey ? asString(rawKey.preview) : undefined;
   const keyScope = rawKey ? asString(rawKey.scope) : undefined;
-  const apiKey = keyPreview && keyScope
-    ? { preview: keyPreview, scope: keyScope, accessScope: asString(rawKey?.access_scope ?? rawKey?.accessScope) ?? null }
-    : null;
+  const apiKey =
+    keyPreview && keyScope
+      ? {
+          preview: keyPreview,
+          scope: keyScope,
+          accessScope:
+            asString(rawKey?.access_scope ?? rawKey?.accessScope) ?? null,
+        }
+      : null;
 
-  const rawBudget = obj.budget && typeof obj.budget === "object" ? (obj.budget as Record<string, unknown>) : undefined;
-  const usagePct = rawBudget ? (rawBudget.usage_percentage ?? rawBudget.usagePercentage) : undefined;
-  const budget = typeof usagePct === "number" && Number.isFinite(usagePct)
-    ? {
-        usagePercentage: usagePct,
-        resetAt: asString(rawBudget?.reset_at ?? rawBudget?.resetAt) ?? null,
-        paygEnabled: Boolean(rawBudget?.payg_enabled ?? rawBudget?.paygEnabled),
-      }
-    : null;
+  const rawBudget =
+    obj.budget && typeof obj.budget === "object"
+      ? (obj.budget as Record<string, unknown>)
+      : undefined;
+  const usagePct = rawBudget
+    ? (rawBudget.usage_percentage ?? rawBudget.usagePercentage)
+    : undefined;
+  const budget =
+    typeof usagePct === "number" && Number.isFinite(usagePct)
+      ? {
+          usagePercentage: usagePct,
+          resetAt: asString(rawBudget?.reset_at ?? rawBudget?.resetAt) ?? null,
+          paygEnabled: Boolean(
+            rawBudget?.payg_enabled ?? rawBudget?.paygEnabled,
+          ),
+        }
+      : null;
 
   return { status, plan, apiKey, budget };
 }

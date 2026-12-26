@@ -4,10 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const FAKE_AGENT = fileURLToPath(new URL("./fake-agent.mjs", import.meta.url));
+export const FAKE_AGENT = fileURLToPath(
+  new URL("./fake-agent.mjs", import.meta.url),
+);
 // A file:// URL, not a bare path: generated child modules import this, and on
 // Windows an absolute path like D:\... is rejected by the ESM loader as a scheme.
-const LOCK_MODULE = new URL("../extensions/lib/session-lock.ts", import.meta.url).href;
+const LOCK_MODULE = new URL(
+  "../extensions/lib/session-lock.ts",
+  import.meta.url,
+).href;
 
 export type FakeBehavior =
   | "normal"
@@ -67,7 +72,11 @@ export interface FakeReport {
     protocolVersion?: number;
   } | null;
   newSession: { cwd?: string; mcpServers?: unknown[] } | null;
-  loadSession: { cwd?: string; sessionId?: string; mcpServers?: unknown[] } | null;
+  loadSession: {
+    cwd?: string;
+    sessionId?: string;
+    mcpServers?: unknown[];
+  } | null;
   /** Prompt texts this agent received, in order. */
   prompts: string[];
   /** Raw ACP prompt blocks, including inline images. */
@@ -82,7 +91,10 @@ export interface FakeReport {
   newSessionIds: string[];
   /** Session ids the client closed, in order. */
   closedSessionIds: string[];
-  unexpectedClientMethods: Array<{ method: string; error?: { code?: number } | null }>;
+  unexpectedClientMethods: Array<{
+    method: string;
+    error?: { code?: number } | null;
+  }>;
   /** Client tools this client advertised at initialize. */
   clientCapabilities: Record<string, unknown> | null;
   /** Remote names the fake agent saw from the MCP bridge's tools/list. */
@@ -117,7 +129,10 @@ export async function waitFor(
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (check()) return;
+    if (check()) {
+      return;
+    }
+    // eslint-disable-next-line no-await-in-loop -- Polling waits between checks.
     await delay(20);
   }
   throw new Error(`timed out waiting for ${label}`);
@@ -148,8 +163,14 @@ export async function claimOutside(
   child.stdout.on("data", (chunk) => {
     output += chunk.toString("utf8");
   });
-  await new Promise<void>((resolve) => child.on("exit", () => resolve()));
-  return JSON.parse(output.trim() || "{}") as { ok: boolean; reason?: string; owner?: { pid: number } };
+  await new Promise<void>((resolve) => {
+    child.on("exit", () => resolve());
+  });
+  return JSON.parse(output.trim() || "{}") as {
+    ok: boolean;
+    reason?: string;
+    owner?: { pid: number };
+  };
 }
 
 /**
@@ -159,7 +180,9 @@ export async function claimOutside(
  * pid and its start time, so an in-process fake could never look like another
  * owner.
  */
-export async function holdClaimOutside(sessionId: string): Promise<{ pid: number; stop: () => Promise<void> }> {
+export async function holdClaimOutside(
+  sessionId: string,
+): Promise<{ pid: number; stop: () => Promise<void> }> {
   const source = [
     `import { claimSessionLock } from ${JSON.stringify(LOCK_MODULE)};`,
     `const claim = claimSessionLock(${JSON.stringify(sessionId)});`,
@@ -174,13 +197,20 @@ export async function holdClaimOutside(sessionId: string): Promise<{ pid: number
   child.stdout.on("data", (chunk) => {
     output += chunk.toString("utf8");
   });
-  await waitFor(() => output.includes("\n"), `the helper process to report its claim (${output})`);
+  await waitFor(
+    () => output.includes("\n"),
+    `the helper process to report its claim (${output})`,
+  );
   const claim = JSON.parse(output.trim()) as { ok?: boolean; reason?: string };
   if (claim.ok !== true) {
     child.kill("SIGKILL");
-    throw new Error(`the helper process could not claim ${sessionId}: ${output.trim()}`);
+    throw new Error(
+      `the helper process could not claim ${sessionId}: ${output.trim()}`,
+    );
   }
-  const exited = new Promise<void>((resolve) => child.on("exit", () => resolve()));
+  const exited = new Promise<void>((resolve) => {
+    child.on("exit", () => resolve());
+  });
   return {
     pid: child.pid ?? 0,
     stop: async () => {
@@ -219,9 +249,18 @@ export async function raceClaimOutside(sessionId: string): Promise<{
   child.stdout.on("data", (chunk) => {
     output += chunk.toString("utf8");
   });
-  await waitFor(() => output.includes("\n"), `the racing process to report its claim (${output})`);
-  const claim = JSON.parse(output.trim()) as { ok: boolean; reason?: string; owner?: { pid: number } };
-  const exited = new Promise<void>((resolve) => child.on("exit", () => resolve()));
+  await waitFor(
+    () => output.includes("\n"),
+    `the racing process to report its claim (${output})`,
+  );
+  const claim = JSON.parse(output.trim()) as {
+    ok: boolean;
+    reason?: string;
+    owner?: { pid: number };
+  };
+  const exited = new Promise<void>((resolve) => {
+    child.on("exit", () => resolve());
+  });
   return {
     pid: child.pid ?? 0,
     claim,
@@ -235,7 +274,9 @@ export async function raceClaimOutside(sessionId: string): Promise<{
 }
 
 /** Leave a claim behind from a process that has already exited. */
-export async function leaveStaleClaimOutside(sessionId: string): Promise<number> {
+export async function leaveStaleClaimOutside(
+  sessionId: string,
+): Promise<number> {
   const source = [
     `import { claimSessionLock } from ${JSON.stringify(LOCK_MODULE)};`,
     `process.stdout.write(JSON.stringify(claimSessionLock(${JSON.stringify(sessionId)})) + "\\n");`,
@@ -248,8 +289,14 @@ export async function leaveStaleClaimOutside(sessionId: string): Promise<number>
   child.stdout.on("data", (chunk) => {
     output += chunk.toString("utf8");
   });
-  await new Promise<void>((resolve) => child.on("exit", () => resolve()));
+  await new Promise<void>((resolve) => {
+    child.on("exit", () => resolve());
+  });
   const claim = JSON.parse(output.trim() || "{}") as { ok?: boolean };
-  if (claim.ok !== true) throw new Error(`the helper process could not claim ${sessionId}: ${output.trim()}`);
+  if (claim.ok !== true) {
+    throw new Error(
+      `the helper process could not claim ${sessionId}: ${output.trim()}`,
+    );
+  }
   return child.pid ?? 0;
 }

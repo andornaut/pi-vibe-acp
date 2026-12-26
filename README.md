@@ -523,7 +523,7 @@ Requires Node.js `22.18.0` or later, GNU Make, Bash, Git, GNU coreutils/findutil
 ```bash
 make check  # Static checks, all tests, markdownlint, ShellCheck and package dry run
 make lint   # Static checks, markdownlint and ShellCheck
-make test   # Offline tests, against tests/fake-agent.mjs
+make test   # Offline tests, against test/fake-agent.mjs
 make build  # Package dry run
 ```
 

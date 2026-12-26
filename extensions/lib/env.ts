@@ -13,13 +13,17 @@ export function readEnvVar(
   name: string,
   platform: NodeJS.Platform = process.platform,
 ): string | undefined {
-  if (platform !== "win32") return env[name];
+  if (platform !== "win32") {
+    return env[name];
+  }
   const wanted = name.toUpperCase();
   // Match spawn: Windows keys are case insensitive, but plain JS objects are
   // not. When both casing variants are present, spawn keeps the first sorted key.
   let first: string | undefined;
   for (const key in env) {
-    if (key.toUpperCase() === wanted && (first === undefined || key < first)) first = key;
+    if (key.toUpperCase() === wanted && (first === undefined || key < first)) {
+      first = key;
+    }
   }
   return first === undefined ? undefined : env[first];
 }

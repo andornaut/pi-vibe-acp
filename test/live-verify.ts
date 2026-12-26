@@ -41,15 +41,23 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+
 import type {
   AssistantMessage,
   AssistantMessageEvent,
   Message,
   TranscriptContext,
 } from "@earendil-works/pi-ai";
+
 import { createVibeProvider } from "../extensions/lib/provider.js";
-import { discoverVibeModels, type VibeModel } from "../extensions/lib/provider-models.js";
-import { describeSessionDecision, VibeSessionPool } from "../extensions/lib/provider-session.js";
+import {
+  discoverVibeModels,
+  type VibeModel,
+} from "../extensions/lib/provider-models.js";
+import {
+  describeSessionDecision,
+  VibeSessionPool,
+} from "../extensions/lib/provider-session.js";
 import { piRetriesFailure } from "../extensions/lib/retry.js";
 
 /** A single live turn finishes well inside this; a hung agent does not. */
@@ -77,7 +85,9 @@ function transcript(messages: Message[]): TranscriptContext {
 
 function textOf(message: AssistantMessage): string {
   return message.content
-    .filter((block): block is { type: "text"; text: string } => block.type === "text")
+    .filter(
+      (block): block is { type: "text"; text: string } => block.type === "text",
+    )
     .map((block) => block.text)
     .join("");
 }
@@ -86,19 +96,30 @@ async function collect(
   stream: AsyncIterable<AssistantMessageEvent>,
 ): Promise<AssistantMessageEvent[]> {
   const events: AssistantMessageEvent[] = [];
-  for await (const event of stream) events.push(event);
+  for await (const event of stream) {
+    events.push(event);
+  }
   return events;
 }
 
 async function sleep(ms: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, ms));
+  await new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 /** Poll a condition, so a slow agent is waited for instead of raced. */
-async function waitFor(check: number, predicate: () => boolean, label: string): Promise<void> {
+async function waitFor(
+  check: number,
+  predicate: () => boolean,
+  label: string,
+): Promise<void> {
   const deadline = Date.now() + EVENT_TIMEOUT_MS;
   while (!predicate()) {
-    if (Date.now() > deadline) fail(check, `timed out after ${EVENT_TIMEOUT_MS}ms waiting for ${label}`);
+    if (Date.now() > deadline) {
+      fail(check, `timed out after ${EVENT_TIMEOUT_MS}ms waiting for ${label}`);
+    }
+    // eslint-disable-next-line no-await-in-loop -- Polling waits between checks.
     await sleep(100);
   }
 }
@@ -118,7 +139,9 @@ function sha256(path: string): string {
 }
 
 function activeModel(path = CONFIG_PATH): string | undefined {
-  return readFileSync(path, "utf8").match(/^active_model\s*=\s*"([^"]+)"/m)?.[1];
+  return readFileSync(path, "utf8").match(
+    /^active_model\s*=\s*"([^"]+)"/m,
+  )?.[1];
 }
 
 interface ProxyRecord {
@@ -204,7 +227,9 @@ function makeProxy(dir: string, tag: string): AgentProxy {
   writeFileSync(bin, proxySource(log, AGENT_BIN, tag));
   chmodSync(bin, 0o755);
   const records = (): ProxyRecord[] => {
-    if (!existsSync(log)) return [];
+    if (!existsSync(log)) {
+      return [];
+    }
     return readFileSync(log, "utf8")
       .split("\n")
       .filter((line) => line.trim() !== "")
@@ -213,8 +238,14 @@ function makeProxy(dir: string, tag: string): AgentProxy {
   return {
     tag,
     bin,
-    prompts: () => records().filter((entry) => entry.kind === "prompt").at(-1)?.prompts ?? 0,
-    loads: () => records().filter((entry) => entry.kind === "load").at(-1)?.loads ?? 0,
+    prompts: () =>
+      records()
+        .filter((entry) => entry.kind === "prompt")
+        .at(-1)?.prompts ?? 0,
+    loads: () =>
+      records()
+        .filter((entry) => entry.kind === "load")
+        .at(-1)?.loads ?? 0,
     spawns: () => records().filter((entry) => entry.kind === "spawn").length,
     agentPid: () => records().find((entry) => entry.kind === "child")?.childPid,
     exit: () => records().find((entry) => entry.kind === "exit"),
@@ -233,17 +264,26 @@ function makeProvider(pool: VibeSessionPool, cwd: string) {
     getSettings: () => ({ permission: "deny" }),
     ui: { hasUI: () => false, setStatus: () => undefined },
   });
-  const useEnv = async (env: Record<string, string | undefined>): Promise<void> => {
+  const useEnv = async (
+    env: Record<string, string | undefined>,
+  ): Promise<void> => {
     provider.setEnv(env);
   };
   return { provider, useEnv };
 }
 
-function lastMessage(events: AssistantMessageEvent[], check: number): AssistantMessage {
+function lastMessage(
+  events: AssistantMessageEvent[],
+  check: number,
+): AssistantMessage {
   const last = events.at(-1);
   if (last?.type !== "done") {
-    const error = last as Extract<AssistantMessageEvent, { type: "error" }> | undefined;
-    fail(check, `turn ended with ${last?.type ?? "no event"}: ${error?.error?.errorMessage ?? "no error message"}`);
+    const error = last as
+      Extract<AssistantMessageEvent, { type: "error" }> | undefined;
+    fail(
+      check,
+      `turn ended with ${last?.type ?? "no event"}: ${error?.error?.errorMessage ?? "no error message"}`,
+    );
   }
   return last.message;
 }
@@ -269,7 +309,10 @@ async function checkLaunchProfileRebuild(model: VibeModel): Promise<void> {
   const proxyB = makeProxy(dir, "b");
   const pool = new VibeSessionPool({ idleReapMs: 0 });
   const { provider, useEnv } = makeProvider(pool, dir);
-  const turn = async (messages: Message[], bin: string): Promise<AssistantMessage> => {
+  const turn = async (
+    messages: Message[],
+    bin: string,
+  ): Promise<AssistantMessage> => {
     await useEnv({ VIBE_ACP_BIN: bin });
     const events = await collect(
       provider.streamSimple!(model, transcript(messages), {
@@ -284,40 +327,90 @@ async function checkLaunchProfileRebuild(model: VibeModel): Promise<void> {
     const reply1 = await turn(first, proxyA.bin);
     const status1 = pool.getStatus(dir);
     const decision1 = pool.getLastDecision(dir);
-    if (!status1) fail(1, "turn 1 left no warm session, so there is nothing to replace");
-    console.log(`turn 1 via profile ${proxyA.tag}: ${JSON.stringify(textOf(reply1).trim())}`);
-    console.log(`  session ${status1.sessionId} | ${decision1?.reason}: ${decision1?.detail}`);
-    console.log(`  proxy ${proxyA.tag}: spawns ${proxyA.spawns()}, prompts ${proxyA.prompts()}`);
-    if (proxyA.spawns() === 0) fail(1, "profile A never ran, so turn 1 did not use VIBE_ACP_BIN");
+    if (!status1) {
+      fail(1, "turn 1 left no warm session, so there is nothing to replace");
+    }
+    console.log(
+      `turn 1 via profile ${proxyA.tag}: ${JSON.stringify(textOf(reply1).trim())}`,
+    );
+    console.log(
+      `  session ${status1.sessionId} | ${decision1?.reason}: ${decision1?.detail}`,
+    );
+    console.log(
+      `  proxy ${proxyA.tag}: spawns ${proxyA.spawns()}, prompts ${proxyA.prompts()}`,
+    );
+    if (proxyA.spawns() === 0) {
+      fail(1, "profile A never ran, so turn 1 did not use VIBE_ACP_BIN");
+    }
 
-    const second: Message[] = [...first, reply1, userMessage("Reply with exactly: OK2")];
+    const second: Message[] = [
+      ...first,
+      reply1,
+      userMessage("Reply with exactly: OK2"),
+    ];
     const reply2 = await turn(second, proxyB.bin);
     const status2 = pool.getStatus(dir);
     const decision2 = pool.getLastDecision(dir);
-    if (!status2) fail(1, "turn 2 left no warm session");
-    const rendered = decision2 ? describeSessionDecision(decision2) : "(no decision)";
-    console.log(`turn 2 via profile ${proxyB.tag}: ${JSON.stringify(textOf(reply2).trim())}`);
-    console.log(`  session ${status2.sessionId} | ${decision2?.reason}: ${decision2?.detail}`);
+    if (!status2) {
+      fail(1, "turn 2 left no warm session");
+    }
+    const rendered = decision2
+      ? describeSessionDecision(decision2)
+      : "(no decision)";
+    console.log(
+      `turn 2 via profile ${proxyB.tag}: ${JSON.stringify(textOf(reply2).trim())}`,
+    );
+    console.log(
+      `  session ${status2.sessionId} | ${decision2?.reason}: ${decision2?.detail}`,
+    );
     console.log(`  /vibe: ${rendered}`);
-    console.log(`  proxy ${proxyB.tag}: spawns ${proxyB.spawns()}, prompts ${proxyB.prompts()}`);
+    console.log(
+      `  proxy ${proxyB.tag}: spawns ${proxyB.spawns()}, prompts ${proxyB.prompts()}`,
+    );
 
     // The turn's own evidence first: if the profile was ignored, this is where it
     // shows, not in a deadline on the old process.
-    if (status2.sessionId === status1.sessionId) fail(1, "turn 2 kept the same ACP session after the profile changed");
-    if (decision2?.reason !== "launch-config-changed") {
-      fail(1, `decision was ${decision2?.reason}, expected launch-config-changed`);
+    if (status2.sessionId === status1.sessionId) {
+      fail(1, "turn 2 kept the same ACP session after the profile changed");
     }
-    if (proxyB.spawns() === 0) fail(1, "profile B never ran, so the new binary did not serve turn 2");
-    if (proxyB.prompts() < 1) fail(1, "profile B received no session/prompt, so turn 2 used the old launch");
-    if (!/rebuil[dt]/i.test(rendered)) fail(1, `/vibe does not report a rebuild: ${rendered}`);
-    if (!/launch profile/i.test(rendered)) fail(1, `/vibe does not name the launch profile: ${rendered}`);
+    if (decision2?.reason !== "launch-config-changed") {
+      fail(
+        1,
+        `decision was ${decision2?.reason}, expected launch-config-changed`,
+      );
+    }
+    if (proxyB.spawns() === 0) {
+      fail(1, "profile B never ran, so the new binary did not serve turn 2");
+    }
+    if (proxyB.prompts() < 1) {
+      fail(
+        1,
+        "profile B received no session/prompt, so turn 2 used the old launch",
+      );
+    }
+    if (!/rebuil[dt]/i.test(rendered)) {
+      fail(1, `/vibe does not report a rebuild: ${rendered}`);
+    }
+    if (!/launch profile/i.test(rendered)) {
+      fail(1, `/vibe does not name the launch profile: ${rendered}`);
+    }
 
     // Then the replacement actually happened: the old worker closed and its agent
     // process is gone, rather than being leaked while the new one opened.
-    await waitFor(1, () => proxyA.exit() !== undefined, "the profile-A worker to exit");
+    await waitFor(
+      1,
+      () => proxyA.exit() !== undefined,
+      "the profile-A worker to exit",
+    );
     const agentA = proxyA.agentPid();
-    await waitFor(1, () => agentA === undefined || !isAlive(agentA), "the profile-A agent process to die");
-    console.log(`  profile A exited (${JSON.stringify(proxyA.exit())}), agent pid ${agentA} gone`);
+    await waitFor(
+      1,
+      () => agentA === undefined || !isAlive(agentA),
+      "the profile-A agent process to die",
+    );
+    console.log(
+      `  profile A exited (${JSON.stringify(proxyA.exit())}), agent pid ${agentA} gone`,
+    );
     console.log("check 1 ok");
   } finally {
     await pool.reset();
@@ -341,47 +434,93 @@ async function checkReplayIsLeftToPi(model: VibeModel): Promise<void> {
 
   // Control: the classifier can say no, so a "yes" below is about this turn.
   if (piRetriesFailure("this model does not support the requested mode")) {
-    fail(2, "piRetriesFailure accepted a final error, so the classifier check proves nothing");
+    fail(
+      2,
+      "piRetriesFailure accepted a final error, so the classifier check proves nothing",
+    );
   }
 
   const events: AssistantMessageEvent[] = [];
   let deltas = 0;
   try {
     const running = (async () => {
-      for await (const event of provider.streamSimple!(model, transcript([
-        userMessage("Write a twelve sentence paragraph about the sea, in plain prose. No lists."),
-      ]), { signal: AbortSignal.timeout(TURN_TIMEOUT_MS) })) {
+      for await (const event of provider.streamSimple!(
+        model,
+        transcript([
+          userMessage(
+            "Write a twelve sentence paragraph about the sea, in plain prose. No lists.",
+          ),
+        ]),
+        { signal: AbortSignal.timeout(TURN_TIMEOUT_MS) },
+      )) {
         events.push(event);
-        if (event.type === "text_delta") deltas += 1;
+        if (event.type === "text_delta") {
+          deltas += 1;
+        }
       }
     })();
 
-    await waitFor(2, () => proxy.prompts() >= 1, "session/prompt to be dispatched");
-    console.log(`  session/prompt dispatched (prompt frames: ${proxy.prompts()})`);
+    await waitFor(
+      2,
+      () => proxy.prompts() >= 1,
+      "session/prompt to be dispatched",
+    );
+    console.log(
+      `  session/prompt dispatched (prompt frames: ${proxy.prompts()})`,
+    );
     await waitFor(2, () => deltas > 0, "the agent to start replying");
     console.log(`  agent started replying (text deltas: ${deltas})`);
 
     const agentPid = proxy.agentPid();
-    if (agentPid === undefined) fail(2, "the proxy never reported an agent pid");
+    if (agentPid === undefined) {
+      fail(2, "the proxy never reported an agent pid");
+    }
     process.kill(agentPid, "SIGKILL");
     console.log(`  killed agent pid ${agentPid} after dispatch`);
     await running;
 
     const last = events.at(-1);
-    const message = last?.type === "error" ? last.error : last?.type === "done" ? last.message : undefined;
+    const message =
+      last?.type === "error"
+        ? last.error
+        : last?.type === "done"
+          ? last.message
+          : undefined;
     const errorMessage = message?.errorMessage ?? "";
     const decision = pool.getLastDecision(dir);
     const status = pool.getStatus(dir);
-    console.log(`  last event: ${last?.type}, stopReason: ${message?.stopReason}`);
+    console.log(
+      `  last event: ${last?.type}, stopReason: ${message?.stopReason}`,
+    );
     console.log(`  errorMessage: ${JSON.stringify(errorMessage)}`);
-    console.log(`  decision: ${decision?.reason}, dropped: ${decision?.dropped ?? "no"}`);
-    console.log(`  warm session: ${status ? `kept ${status.sessionId}` : "dropped"}`);
+    console.log(
+      `  decision: ${decision?.reason}, dropped: ${decision?.dropped ?? "no"}`,
+    );
+    console.log(
+      `  warm session: ${status ? `kept ${status.sessionId}` : "dropped"}`,
+    );
 
-    if (last?.type !== "error") fail(2, `a killed agent produced ${last?.type} instead of an error`);
-    if (errorMessage === "") fail(2, "the failed turn carried no errorMessage, so Pi has nothing to classify");
-    if (!piRetriesFailure(errorMessage)) fail(2, `Pi would not replay a killed turn: ${errorMessage}`);
-    if (status) fail(2, `the failed session stayed warm (${status.sessionId}) instead of being dropped`);
-    if (decision?.dropped !== "error") fail(2, `decision dropped=${decision?.dropped}, expected error`);
+    if (last?.type !== "error") {
+      fail(2, `a killed agent produced ${last?.type} instead of an error`);
+    }
+    if (errorMessage === "") {
+      fail(
+        2,
+        "the failed turn carried no errorMessage, so Pi has nothing to classify",
+      );
+    }
+    if (!piRetriesFailure(errorMessage)) {
+      fail(2, `Pi would not replay a killed turn: ${errorMessage}`);
+    }
+    if (status) {
+      fail(
+        2,
+        `the failed session stayed warm (${status.sessionId}) instead of being dropped`,
+      );
+    }
+    if (decision?.dropped !== "error") {
+      fail(2, `decision dropped=${decision?.dropped}, expected error`);
+    }
 
     const spawnsBefore = proxy.spawns();
     const promptsBefore = proxy.prompts();
@@ -389,9 +528,21 @@ async function checkReplayIsLeftToPi(model: VibeModel): Promise<void> {
     await sleep(REPLAY_WATCH_MS);
     const spawnsAfter = proxy.spawns();
     const promptsAfter = proxy.prompts();
-    console.log(`  spawns ${spawnsBefore} -> ${spawnsAfter}, prompt frames ${promptsBefore} -> ${promptsAfter}`);
-    if (promptsAfter !== promptsBefore) fail(2, `a second session/prompt was sent (${promptsBefore} -> ${promptsAfter})`);
-    if (spawnsAfter !== spawnsBefore) fail(2, `a new agent was spawned after the failure (${spawnsBefore} -> ${spawnsAfter})`);
+    console.log(
+      `  spawns ${spawnsBefore} -> ${spawnsAfter}, prompt frames ${promptsBefore} -> ${promptsAfter}`,
+    );
+    if (promptsAfter !== promptsBefore) {
+      fail(
+        2,
+        `a second session/prompt was sent (${promptsBefore} -> ${promptsAfter})`,
+      );
+    }
+    if (spawnsAfter !== spawnsBefore) {
+      fail(
+        2,
+        `a new agent was spawned after the failure (${spawnsBefore} -> ${spawnsAfter})`,
+      );
+    }
     console.log("check 2 ok");
   } finally {
     await pool.reset();
@@ -405,11 +556,22 @@ async function checkReplayIsLeftToPi(model: VibeModel): Promise<void> {
  * staged copy. The turn deliberately selects a model other than the configured
  * one; if the user's `config.toml` changes, staging failed.
  */
-async function checkStagedHomeLeavesConfigUntouched(model: VibeModel): Promise<void> {
-  console.log("== check 3: a model turn leaves the user's config.toml untouched ==");
+async function checkStagedHomeLeavesConfigUntouched(
+  model: VibeModel,
+): Promise<void> {
+  console.log(
+    "== check 3: a model turn leaves the user's config.toml untouched ==",
+  );
   const original = activeModel();
-  if (original === undefined) fail(3, `${CONFIG_PATH} has no active_model to compare against`);
-  if (model.id === original) fail(3, `model ${model.id} is already in the config, so the staged write would be vacuous`);
+  if (original === undefined) {
+    fail(3, `${CONFIG_PATH} has no active_model to compare against`);
+  }
+  if (model.id === original) {
+    fail(
+      3,
+      `model ${model.id} is already in the config, so the staged write would be vacuous`,
+    );
+  }
 
   const dir = await scratch("pi-vibe-live-reap-");
   const pool = new VibeSessionPool({ idleReapMs: IDLE_MS });
@@ -418,24 +580,42 @@ async function checkStagedHomeLeavesConfigUntouched(model: VibeModel): Promise<v
 
   try {
     const events = await collect(
-      provider.streamSimple!(model, transcript([userMessage("Reply with exactly: OK3")]), {
-        signal: AbortSignal.timeout(TURN_TIMEOUT_MS),
-      }),
+      provider.streamSimple!(
+        model,
+        transcript([userMessage("Reply with exactly: OK3")]),
+        {
+          signal: AbortSignal.timeout(TURN_TIMEOUT_MS),
+        },
+      ),
     );
     lastMessage(events, 3);
     const written = activeModel();
-    console.log(`  turn selected ${model.id}; user config active_model is still ${written}`);
+    console.log(
+      `  turn selected ${model.id}; user config active_model is still ${written}`,
+    );
     if (written !== original) {
-      fail(3, `the turn wrote the user's config.toml (${original} -> ${written}) instead of its staged home`);
+      fail(
+        3,
+        `the turn wrote the user's config.toml (${original} -> ${written}) instead of its staged home`,
+      );
     }
 
-    await waitFor(3, () => pool.getStatus(dir) === undefined, `the ${IDLE_MS}ms idle reaper to close the worker`);
+    await waitFor(
+      3,
+      () => pool.getStatus(dir) === undefined,
+      `the ${IDLE_MS}ms idle reaper to close the worker`,
+    );
     const decision = pool.getLastDecision(dir);
     console.log(`  reaped: ${decision?.reason}: ${decision?.detail}`);
-    if (decision?.reason !== "idle-expiry") fail(3, `decision was ${decision?.reason}, expected idle-expiry`);
+    if (decision?.reason !== "idle-expiry") {
+      fail(3, `decision was ${decision?.reason}, expected idle-expiry`);
+    }
 
     if (activeModel() !== original) {
-      fail(3, `closing the worker changed the user's config.toml (${original} -> ${activeModel()})`);
+      fail(
+        3,
+        `closing the worker changed the user's config.toml (${original} -> ${activeModel()})`,
+      );
     }
     console.log("check 3 ok");
   } finally {
@@ -451,11 +631,23 @@ async function checkStagedHomeLeavesConfigUntouched(model: VibeModel): Promise<v
  * The return turn runs a third model, so the restore has to carry usage and
  * history across the close without writing the user's config either way.
  */
-async function checkSessionLoadRestore(model: VibeModel, returnModel: VibeModel): Promise<void> {
-  console.log("== check 4: a model switch stays warm, then session/load restores after reap ==");
+async function checkSessionLoadRestore(
+  model: VibeModel,
+  returnModel: VibeModel,
+): Promise<void> {
+  console.log(
+    "== check 4: a model switch stays warm, then session/load restores after reap ==",
+  );
   const original = activeModel();
-  if (original === undefined) fail(4, `${CONFIG_PATH} has no active_model to compare against`);
-  if (model.id === original) fail(4, `model ${model.id} is already in the config, so the switch writes nothing`);
+  if (original === undefined) {
+    fail(4, `${CONFIG_PATH} has no active_model to compare against`);
+  }
+  if (model.id === original) {
+    fail(
+      4,
+      `model ${model.id} is already in the config, so the switch writes nothing`,
+    );
+  }
 
   const dir = await scratch("pi-vibe-live-load-");
   const proxy = makeProxy(dir, "load");
@@ -473,23 +665,46 @@ async function checkSessionLoadRestore(model: VibeModel, returnModel: VibeModel)
       ),
       4,
     );
-    if (activeModel() !== original) fail(4, "turn 1 wrote the user's config.toml instead of its staged home");
+    if (activeModel() !== original) {
+      fail(4, "turn 1 wrote the user's config.toml instead of its staged home");
+    }
     const base = pool.getStatus(dir)?.cumulativeUsage;
-    if (!base) fail(4, "turn 1 left no cumulative usage to compare against");
+    if (!base) {
+      fail(4, "turn 1 left no cumulative usage to compare against");
+    }
 
     await pool.suspendOnModelSwitch(dir);
     const retained = pool.getStatus(dir);
-    if (!retained) fail(4, "switching away closed an idle worker instead of retaining it in its staged home");
+    if (!retained) {
+      fail(
+        4,
+        "switching away closed an idle worker instead of retaining it in its staged home",
+      );
+    }
     if (activeModel() !== original) {
-      fail(4, `switching away changed the user's config (${original} -> ${activeModel()})`);
+      fail(
+        4,
+        `switching away changed the user's config (${original} -> ${activeModel()})`,
+      );
     }
 
-    await waitFor(4, () => pool.getStatus(dir) === undefined, `the ${IDLE_MS}ms idle reaper to close the worker`);
+    await waitFor(
+      4,
+      () => pool.getStatus(dir) === undefined,
+      `the ${IDLE_MS}ms idle reaper to close the worker`,
+    );
     if (pool.getLastDecision(dir)?.reason !== "idle-expiry") {
-      fail(4, `reaped decision was ${pool.getLastDecision(dir)?.reason}, expected idle-expiry`);
+      fail(
+        4,
+        `reaped decision was ${pool.getLastDecision(dir)?.reason}, expected idle-expiry`,
+      );
     }
 
-    const second: Message[] = [...first, reply1, userMessage("Reply with exactly: OK4B")];
+    const second: Message[] = [
+      ...first,
+      reply1,
+      userMessage("Reply with exactly: OK4B"),
+    ];
     const reply2 = lastMessage(
       await collect(
         provider.streamSimple!(returnModel, transcript(second), {
@@ -506,21 +721,34 @@ async function checkSessionLoadRestore(model: VibeModel, returnModel: VibeModel)
     const totalCached = usage?.cachedReadTokens ?? 0;
     const turnInput = totalInput - (base?.inputTokens ?? 0);
     const turnCached = totalCached - (base?.cachedReadTokens ?? 0);
-    const share = turnInput > 0 ? ((turnCached / turnInput) * 100).toFixed(1) : "?";
+    const share =
+      turnInput > 0 ? ((turnCached / turnInput) * 100).toFixed(1) : "?";
     console.log("turn 2:", JSON.stringify(textOf(reply2).trim()));
-    console.log(`  session ${status?.sessionId ?? "(none)"} | ${decision?.reason}: ${decision?.detail}`);
+    console.log(
+      `  session ${status?.sessionId ?? "(none)"} | ${decision?.reason}: ${decision?.detail}`,
+    );
     console.log(`  proxy session/load frames: ${loads}`);
     console.log(
-      `  turn 2 alone: ${turnInput} in, ${turnCached} cached (${share}%); cumulative ${totalInput} in, ${totalCached} cached`,
+      `  turn 2 alone: ${turnInput} in, ${turnCached} cached (${share}%); cumulative ${totalInput} ` +
+        `in, ${totalCached} cached`,
     );
 
-    if (decision?.reason !== "restored") fail(4, `decision was ${decision?.reason}, expected restored`);
-    if (decision.reused !== true) fail(4, "the restored turn was not marked reused");
-    if (loads < 1) fail(4, "the client never sent session/load");
+    if (decision?.reason !== "restored") {
+      fail(4, `decision was ${decision?.reason}, expected restored`);
+    }
+    if (decision.reused !== true) {
+      fail(4, "the restored turn was not marked reused");
+    }
+    if (loads < 1) {
+      fail(4, "the client never sent session/load");
+    }
     // The counter `/vibe` shows must keep counting across the restore: if it
     // restarted, the session's cumulative usage would drop back to turn 2 alone.
     if (!(turnInput > 0)) {
-      fail(4, `the restored session reset its usage (cumulative ${totalInput} vs baseline ${base?.inputTokens})`);
+      fail(
+        4,
+        `the restored session reset its usage (cumulative ${totalInput} vs baseline ${base?.inputTokens})`,
+      );
     }
     console.log("check 4 ok");
   } finally {
@@ -528,24 +756,41 @@ async function checkSessionLoadRestore(model: VibeModel, returnModel: VibeModel)
   }
 }
 
-function pickModel(models: VibeModel[], wanted: string | undefined, fallback: VibeModel | undefined): VibeModel {
+function pickModel(
+  models: VibeModel[],
+  wanted: string | undefined,
+  fallback: VibeModel | undefined,
+): VibeModel {
   if (wanted) {
     const found = models.find((candidate) => candidate.id === wanted);
-    if (!found) fail(0, `model ${wanted} is not advertised by ${AGENT_BIN}`);
+    if (!found) {
+      fail(0, `model ${wanted} is not advertised by ${AGENT_BIN}`);
+    }
     return found!;
   }
-  if (!fallback) fail(0, "the agent advertised no models");
+  if (!fallback) {
+    fail(0, "the agent advertised no models");
+  }
   return fallback!;
 }
 
-const configBefore = existsSync(CONFIG_PATH) ? readFileSync(CONFIG_PATH) : undefined;
+const configBefore = existsSync(CONFIG_PATH)
+  ? readFileSync(CONFIG_PATH)
+  : undefined;
 const configShaBefore = configBefore ? sha256(CONFIG_PATH) : undefined;
-console.log(`config: ${CONFIG_PATH} sha256 ${configShaBefore?.slice(0, 12) ?? "(absent)"}, active_model ${activeModel() ?? "(none)"}`);
+console.log(
+  `config: ${CONFIG_PATH} sha256 ${configShaBefore?.slice(0, 12) ?? "(absent)"}, active_model ` +
+    `${activeModel() ?? "(none)"}`,
+);
 
 const discoveryDir = await scratch("pi-vibe-live-discover-");
 const models = await discoverVibeModels({ cwd: discoveryDir });
-if (models.length === 0) fail(0, "the agent advertised no models");
-console.log(`models: ${models.length} (${models.map((model) => model.id).join(", ")})`);
+if (models.length === 0) {
+  fail(0, "the agent advertised no models");
+}
+console.log(
+  `models: ${models.length} (${models.map((model) => model.id).join(", ")})`,
+);
 
 const baseModel = pickModel(
   models,
@@ -567,12 +812,20 @@ try {
   // A third model, so returning is not a no-op the agent could satisfy without
   // writing the config file back.
   const returnModel =
-    models.find((candidate) => candidate.id !== baseModel.id && candidate.id !== altModel.id) ?? baseModel;
+    models.find(
+      (candidate) =>
+        candidate.id !== baseModel.id && candidate.id !== altModel.id,
+    ) ?? baseModel;
   await checkSessionLoadRestore(altModel, returnModel);
 } finally {
-  for (const dir of scratchDirs) await rm(dir, { recursive: true, force: true });
+  for (const dir of scratchDirs) {
+    // eslint-disable-next-line no-await-in-loop -- The steps run one at a time.
+    await rm(dir, { recursive: true, force: true });
+  }
 
-  const configShaAfter = existsSync(CONFIG_PATH) ? sha256(CONFIG_PATH) : undefined;
+  const configShaAfter = existsSync(CONFIG_PATH)
+    ? sha256(CONFIG_PATH)
+    : undefined;
   if (configShaAfter !== configShaBefore) {
     // The user's Vibe config is not test output, so restore it before failing.
     let restored: string;
@@ -585,13 +838,18 @@ try {
     }
     fail(
       0,
-      `config.toml was left changed (${configShaBefore?.slice(0, 12) ?? "absent"} -> ${configShaAfter?.slice(0, 12) ?? "absent"}); ` +
+      `config.toml was left changed (${configShaBefore?.slice(0, 12) ?? "absent"} -> ` +
+        `${configShaAfter?.slice(0, 12) ?? "absent"}); ` +
         `${restored}, so check the staged-home path`,
     );
   }
   if (configShaAfter) {
-    console.log(`config restored: sha256 ${configShaAfter.slice(0, 12)} matches the snapshot`);
+    console.log(
+      `config restored: sha256 ${configShaAfter.slice(0, 12)} matches the snapshot`,
+    );
   }
 }
 
-console.log(`live verify ok: profile rebuild, no replay after dispatch, staged config, session load restore (${AGENT_BIN})`);
+console.log(
+  `live verify ok: profile rebuild, no replay after dispatch, staged config, session load restore (${AGENT_BIN})`,
+);

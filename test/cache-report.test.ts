@@ -12,8 +12,11 @@ import { fileURLToPath } from "node:url";
  * trusted: both Pi transcript layouts, the dedupe, and the exclusion rules.
  */
 
-const SCRIPT = fileURLToPath(new URL("../scripts/cache-report.mjs", import.meta.url));
-const SYSTEM_PREVIEW = "<system_instructions>\n<pi_acp_runtime>You are running as the model behind Pi.\n";
+const SCRIPT = fileURLToPath(
+  new URL("../scripts/cache-report.mjs", import.meta.url),
+);
+const SYSTEM_PREVIEW =
+  "<system_instructions>\n<pi_acp_runtime>You are running as the model behind Pi.\n";
 
 interface Totals {
   sessions: number;
@@ -25,7 +28,12 @@ interface Totals {
 }
 
 interface Report {
-  sources: { vibeRoot: string; piDir: string; piTranscripts: number; providerContextTokens: number };
+  sources: {
+    vibeRoot: string;
+    piDir: string;
+    piTranscripts: number;
+    providerContextTokens: number;
+  };
   provider: Totals;
   delegation: Totals;
   all: Totals;
@@ -90,7 +98,12 @@ function seedVibeSession(
 /** One `vibe` tool result line as Pi writes it into a transcript. */
 function seedTranscript(
   path: string,
-  results: Array<{ sessionId: string; input: number; cached: number; output?: number }>,
+  results: Array<{
+    sessionId: string;
+    input: number;
+    cached: number;
+    output?: number;
+  }>,
 ): void {
   const lines = results.map((result, index) =>
     JSON.stringify({
@@ -118,7 +131,11 @@ function run(
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [SCRIPT, ...args], {
-      env: { ...process.env, VIBE_HOME: join(fixture.dir, "vibe"), PI_CODING_AGENT_SESSION_DIR: fixture.piDir },
+      env: {
+        ...process.env,
+        VIBE_HOME: join(fixture.dir, "vibe"),
+        PI_CODING_AGENT_SESSION_DIR: fixture.piDir,
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
@@ -152,8 +169,16 @@ test("the report splits provider from delegation sessions and reads both transcr
       output: 5,
       context: 100,
     });
-    seedVibeSession(fixture.vibeRoot, "sess-cli", { preview: "explain this code", input: 400, cached: 0 });
-    seedVibeSession(fixture.vibeRoot, "sess-zero", { preview: SYSTEM_PREVIEW, input: 0, cached: 0 });
+    seedVibeSession(fixture.vibeRoot, "sess-cli", {
+      preview: "explain this code",
+      input: 400,
+      cached: 0,
+    });
+    seedVibeSession(fixture.vibeRoot, "sess-zero", {
+      preview: SYSTEM_PREVIEW,
+      input: 0,
+      cached: 0,
+    });
 
     // Delegation results live either at the top level or grouped by encoded
     // project path; missing the nested layout used to count every delegation as a
@@ -164,7 +189,9 @@ test("the report splits provider from delegation sessions and reads both transcr
     ]);
     const nested = join(fixture.piDir, "-home-someone-project");
     mkdirSync(nested, { recursive: true });
-    seedTranscript(join(nested, "nested.jsonl"), [{ sessionId: "sess-nested", input: 50, cached: 25 }]);
+    seedTranscript(join(nested, "nested.jsonl"), [
+      { sessionId: "sess-nested", input: 50, cached: 25 },
+    ]);
     // A merged or copied transcript can list a result below the cumulative one
     // already seen. The cumulative total is the largest, not the last read.
     seedTranscript(join(fixture.piDir, "merged.jsonl"), [
@@ -176,8 +203,16 @@ test("the report splits provider from delegation sessions and reads both transcr
     assert.equal(result.code, 0, result.stderr);
     const report = JSON.parse(result.stdout) as Report;
 
-    assert.equal(report.sources.piTranscripts, 3, "a transcript layout was not read");
-    assert.equal(report.provider.sessions, 1, "the provider bucket holds the wrong sessions");
+    assert.equal(
+      report.sources.piTranscripts,
+      3,
+      "a transcript layout was not read",
+    );
+    assert.equal(
+      report.provider.sessions,
+      1,
+      "the provider bucket holds the wrong sessions",
+    );
     assert.equal(report.provider.input, 1000);
     assert.equal(report.provider.hitRate, 0.9);
     assert.equal(report.sources.providerContextTokens, 500);
@@ -199,9 +234,17 @@ test("the report refuses to print a zero row when Pi's transcripts are missing",
   // Without them every delegation session is misread as a provider session.
   const fixture = roots();
   try {
-    seedVibeSession(fixture.vibeRoot, "sess-provider", { preview: SYSTEM_PREVIEW, input: 10, cached: 9 });
+    seedVibeSession(fixture.vibeRoot, "sess-provider", {
+      preview: SYSTEM_PREVIEW,
+      input: 10,
+      cached: 9,
+    });
     const result = await run(fixture);
-    assert.equal(result.code, 1, "an empty Pi session directory was reported as a result");
+    assert.equal(
+      result.code,
+      1,
+      "an empty Pi session directory was reported as a result",
+    );
     assert.match(result.stderr, /PI_CODING_AGENT_SESSION_DIR/);
     assert.equal(result.stdout, "");
   } finally {
@@ -214,7 +257,9 @@ test("the report exits when there is no Vibe log to measure", async () => {
   try {
     const piDir = join(dir, "pi");
     mkdirSync(piDir, { recursive: true });
-    seedTranscript(join(piDir, "top.jsonl"), [{ sessionId: "x", input: 1, cached: 0 }]);
+    seedTranscript(join(piDir, "top.jsonl"), [
+      { sessionId: "x", input: 1, cached: 0 },
+    ]);
     const result = await run({ dir, vibeRoot: join(dir, "absent"), piDir });
     assert.equal(result.code, 1);
     assert.match(result.stderr, /No Vibe session log/);
@@ -232,11 +277,16 @@ test("--top 0 prints the totals without either session list", async () => {
       cached: 1_000,
       context: 100,
     });
-    seedTranscript(join(fixture.piDir, "top.jsonl"), [{ sessionId: "sess-delegated", input: 50, cached: 0 }]);
+    seedTranscript(join(fixture.piDir, "top.jsonl"), [
+      { sessionId: "sess-delegated", input: 50, cached: 0 },
+    ]);
     const result = await run(fixture, ["--top", "0"]);
     assert.equal(result.code, 0, result.stderr);
     assert.match(result.stdout, /^provider\s+sessions=/m);
-    assert.doesNotMatch(result.stdout, /uncached tokens beyond one final context/);
+    assert.doesNotMatch(
+      result.stdout,
+      /uncached tokens beyond one final context/,
+    );
     assert.doesNotMatch(result.stdout, /Lowest-hit sessions/);
   } finally {
     rmSync(fixture.dir, { recursive: true, force: true });

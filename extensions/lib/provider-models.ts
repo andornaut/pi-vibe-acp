@@ -1,23 +1,33 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute, join, win32 } from "node:path";
+
 import type {
   Model,
-  ModelThinkingLevel,
   ModelsRefreshOptions,
   ModelsRefreshResult,
+  ModelThinkingLevel,
   ThinkingLevelMap,
 } from "@earendil-works/pi-ai";
+
 import { AcpClient, resolveCommand } from "./acp-client.js";
 import { readEnvVar } from "./env.js";
-import { readModelCatalogVision, readModelCatalogWindows, type ModelVisionLookup } from "./model-catalog.js";
 import {
-  supportsImagePrompt,
-  supportsSessionClose,
+  type ModelVisionLookup,
+  readModelCatalogVision,
+  readModelCatalogWindows,
+} from "./model-catalog.js";
+import {
   type AcpConfigOption,
   type AcpConfigSelectOption,
+  supportsImagePrompt,
+  supportsSessionClose,
 } from "./protocol.js";
 import { explainTurnError, VibeAcpError } from "./turn-error.js";
-import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
+import {
+  buildStagedVibeEnv,
+  type StagedVibeHome,
+  stageVibeHome,
+} from "./vibe-home.js";
 
 export const VIBE_PROVIDER_ID = "vibe";
 export const VIBE_API_ID = "vibe-acp";
@@ -75,10 +85,14 @@ export function discoveredModelDisplayName(name: string, id: string): string {
  * keys as supported unless explicitly mapped to `null`, so unsupported levels are marked
  * `null` to keep the picker honest.
  */
-export function buildThinkingLevelMap(levels: readonly string[]): ThinkingLevelMap | undefined {
+export function buildThinkingLevelMap(
+  levels: readonly string[],
+): ThinkingLevelMap | undefined {
   const supported = new Set(levels);
   const hasReasoning = levels.some((level) => level !== "off");
-  if (!hasReasoning) return undefined;
+  if (!hasReasoning) {
+    return undefined;
+  }
 
   const map: ThinkingLevelMap = {};
   for (const level of ALL_PI_THINKING_LEVELS) {
@@ -143,11 +157,20 @@ export interface VibeModelRegistryView {
  * cache; Pi's model picker reads its registry, so an explicit login or
  * `/vibe status refresh` must go through the registry to add or remove models.
  */
-export async function refreshVibeModelsInRegistry(registry: VibeModelRegistryView): Promise<number> {
-  const result = await registry.refresh({ providers: [VIBE_PROVIDER_ID], force: true });
+export async function refreshVibeModelsInRegistry(
+  registry: VibeModelRegistryView,
+): Promise<number> {
+  const result = await registry.refresh({
+    providers: [VIBE_PROVIDER_ID],
+    force: true,
+  });
   const error = result.errors.get(VIBE_PROVIDER_ID);
-  if (error) throw error;
-  return registry.getAll().filter((model) => model.provider === VIBE_PROVIDER_ID).length;
+  if (error) {
+    throw error;
+  }
+  return registry
+    .getAll()
+    .filter((model) => model.provider === VIBE_PROVIDER_ID).length;
 }
 
 function discoveryCacheKey(options: DiscoverVibeModelsOptions): string {
@@ -169,7 +192,9 @@ function cloneModels(models: readonly VibeModel[]): VibeModel[] {
   return models.map((model) => ({
     ...model,
     input: [...model.input],
-    ...(model.thinkingLevelMap ? { thinkingLevelMap: { ...model.thinkingLevelMap } } : {}),
+    ...(model.thinkingLevelMap
+      ? { thinkingLevelMap: { ...model.thinkingLevelMap } }
+      : {}),
   }));
 }
 
@@ -218,20 +243,29 @@ export async function discoverVibeModels(
       env: stagedEnv,
       onSessionUpdate(id, update) {
         const size = update.size;
-        if (update.sessionUpdate === "usage_update" && typeof size === "number" && Number.isSafeInteger(size) && size > 0) {
+        if (
+          update.sessionUpdate === "usage_update" &&
+          typeof size === "number" &&
+          Number.isSafeInteger(size) &&
+          size > 0
+        ) {
           windowsBySession.set(id, size);
           const waiters = windowWaiters.get(id);
           if (waiters) {
             windowWaiters.delete(id);
-            for (const wake of waiters) wake(size);
+            for (const wake of waiters) {
+              wake(size);
+            }
           }
         }
       },
     });
     const init = await client.initialize(
       {
-        name: options.clientName ??
-          (options.env && readEnvVar(options.env, "PI_VIBE_ACP_CLIENT_NAME")) ?? "pi",
+        name:
+          options.clientName ??
+          (options.env && readEnvVar(options.env, "PI_VIBE_ACP_CLIENT_NAME")) ??
+          "pi",
         title: "Pi",
         version: options.clientVersion ?? "unknown",
       },
@@ -241,7 +275,9 @@ export async function discoverVibeModels(
     authMethodCount = init.authMethods?.length ?? 0;
     const runtimeImageInput = supportsImagePrompt(init);
 
-    const session = await client.newSession(options.cwd, { signal: options.signal });
+    const session = await client.newSession(options.cwd, {
+      signal: options.signal,
+    });
     sessionId = session.sessionId;
 
     const initialOptions = session.configOptions ?? [];
@@ -250,25 +286,39 @@ export async function discoverVibeModels(
       throw new VibeAcpError("vibe-acp did not advertise model choices");
     }
     const choices = modelOption.options;
-    if (choices.length === 0) return [];
+    if (choices.length === 0) {
+      return [];
+    }
     // session/new can create or refresh the catalog before returning the choices.
-    const catalogVision = stagedHome ? readModelCatalogVision(stagedHome.path) : undefined;
+    const catalogVision = stagedHome
+      ? readModelCatalogVision(stagedHome.path)
+      : undefined;
     const catalogWindows = readModelCatalogWindows(stagedHome.path);
 
     initialModelId = readSelectedModel(initialOptions);
     const initialThinkingLevels = readThinkingLevels(initialOptions);
-    const initialWindow = initialModelId ? await readWindow(sessionId) : undefined;
+    const initialWindow = initialModelId
+      ? await readWindow(sessionId)
+      : undefined;
     const windowsByModel = new Map<string, number>();
-    if (initialModelId && initialWindow) windowsByModel.set(initialModelId, initialWindow);
+    if (initialModelId && initialWindow) {
+      windowsByModel.set(initialModelId, initialWindow);
+    }
 
     const discovered: VibeModel[] = [];
     for (const choice of choices) {
       let thinkingLevels = initialThinkingLevels;
       let appliedModel = initialModelId;
       if (choice.value !== initialModelId) {
-        const updated = await client.setConfigOption(sessionId, "model", choice.value, {
-          signal: options.signal,
-        });
+        // eslint-disable-next-line no-await-in-loop -- One session switches between models in turn.
+        const updated = await client.setConfigOption(
+          sessionId,
+          "model",
+          choice.value,
+          {
+            signal: options.signal,
+          },
+        );
         thinkingLevels = readThinkingLevels(updated ?? []);
         appliedModel = readSelectedModel(updated ?? []);
       }
@@ -285,14 +335,18 @@ export async function discoverVibeModels(
       if (initialWindow && appliedModel && contextWindow === undefined) {
         let probeId: string | undefined;
         try {
+          // eslint-disable-next-line no-await-in-loop -- One session switches between models in turn.
           const probe = await client.newSession(options.cwd, {
             signal: options.signal,
             timeoutMs: WINDOW_PROBE_TIMEOUT_MS,
           });
           probeId = probe.sessionId;
           if (readSelectedModel(probe.configOptions ?? []) === appliedModel) {
+            // eslint-disable-next-line no-await-in-loop -- One session switches between models in turn.
             contextWindow = await readWindow(probeId);
-            if (contextWindow !== undefined) windowsByModel.set(appliedModel, contextWindow);
+            if (contextWindow !== undefined) {
+              windowsByModel.set(appliedModel, contextWindow);
+            }
           }
         } catch {
           options.signal?.throwIfAborted();
@@ -301,7 +355,9 @@ export async function discoverVibeModels(
           // Closing a probe session is independent of the next model switch;
           // overlap it instead of paying a round-trip per model in sequence.
           if (probeId && closeSupported) {
-            closeTasks.push(client.closeSession(probeId).catch(() => undefined));
+            closeTasks.push(
+              client.closeSession(probeId).catch(() => undefined),
+            );
           }
         }
       }
@@ -313,13 +369,19 @@ export async function discoverVibeModels(
           description: choice.description ?? undefined,
           thinkingLevels,
           contextWindow,
-          imageInput: runtimeImageInput && modelVision(choice, catalogVision) === true,
+          imageInput:
+            runtimeImageInput && modelVision(choice, catalogVision) === true,
         }),
       );
     }
 
     if (discovered.length > 0) {
-      discoveryCache = { key: cacheKey, at: Date.now(), models: cloneModels(discovered) };
+      // eslint-disable-next-line require-atomic-updates -- The last discovery wins.
+      discoveryCache = {
+        key: cacheKey,
+        at: Date.now(),
+        models: cloneModels(discovered),
+      };
     }
     return discovered;
   } catch (error) {
@@ -341,27 +403,44 @@ function waitForWindow(
   signal: AbortSignal | undefined,
 ): Promise<number | undefined> {
   const existing = windowsBySession.get(sessionId);
-  if (existing !== undefined) return Promise.resolve(existing);
-  if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException("This operation was aborted", "AbortError"));
+  if (existing !== undefined) {
+    return Promise.resolve(existing);
+  }
+  if (signal?.aborted) {
+    return Promise.reject(
+      signal.reason ??
+        new DOMException("This operation was aborted", "AbortError"),
+    );
+  }
   return new Promise<number | undefined>((resolve, reject) => {
     let settled = false;
+    // eslint-disable-next-line prefer-const -- cleanup() can run before the timer exists.
     let timer: NodeJS.Timeout | undefined;
     const cleanup = () => {
-      if (timer) clearTimeout(timer);
+      if (timer) {
+        clearTimeout(timer);
+      }
       windowWaiters.get(sessionId)?.delete(wake);
       signal?.removeEventListener("abort", onAbort);
     };
     const wake = (size: number) => {
-      if (settled) return;
+      if (settled) {
+        return;
+      }
       settled = true;
       cleanup();
       resolve(size);
     };
     const onAbort = () => {
-      if (settled) return;
+      if (settled) {
+        return;
+      }
       settled = true;
       cleanup();
-      reject(signal?.reason ?? new DOMException("This operation was aborted", "AbortError"));
+      reject(
+        signal?.reason ??
+          new DOMException("This operation was aborted", "AbortError"),
+      );
     };
     let waiters = windowWaiters.get(sessionId);
     if (!waiters) {
@@ -371,7 +450,9 @@ function waitForWindow(
     waiters.add(wake);
     signal?.addEventListener("abort", onAbort, { once: true });
     timer = setTimeout(() => {
-      if (settled) return;
+      if (settled) {
+        return;
+      }
       settled = true;
       cleanup();
       resolve(undefined);
@@ -386,14 +467,28 @@ function modelVision(
 ): boolean | undefined {
   const claims: boolean[] = [];
   for (const meta of [choice.fieldMeta, choice._meta]) {
-    if (!meta) continue;
-    for (const key of ["supports_images", "supportsImages", "vision"] as const) {
-      if (typeof meta[key] === "boolean") claims.push(meta[key]);
+    if (!meta) {
+      continue;
+    }
+    for (const key of [
+      "supports_images",
+      "supportsImages",
+      "vision",
+    ] as const) {
+      if (typeof meta[key] === "boolean") {
+        claims.push(meta[key]);
+      }
     }
     const capabilities = meta.capabilities;
-    if (capabilities && typeof capabilities === "object" && !Array.isArray(capabilities)) {
+    if (
+      capabilities &&
+      typeof capabilities === "object" &&
+      !Array.isArray(capabilities)
+    ) {
       const vision = (capabilities as Record<string, unknown>).vision;
-      if (typeof vision === "boolean") claims.push(vision);
+      if (typeof vision === "boolean") {
+        claims.push(vision);
+      }
     }
   }
   if (catalog) {
@@ -401,21 +496,33 @@ function modelVision(
     // the value. Keep both claims: a conflict is not permission to promise pixels.
     if (choice.description) {
       const exact = catalog(choice.description);
-      if (exact !== undefined) claims.push(exact);
+      if (exact !== undefined) {
+        claims.push(exact);
+      }
     }
     const alias = catalog(choice.value);
-    if (alias !== undefined) claims.push(alias);
+    if (alias !== undefined) {
+      claims.push(alias);
+    }
   }
-  if (claims.length === 0) return undefined;
-  return claims.every((claim) => claim === true) ? true : false;
+  if (claims.length === 0) {
+    return undefined;
+  }
+  return Boolean(claims.every((claim) => claim === true));
 }
 
-function readSelectedModel(configOptions: readonly AcpConfigOption[]): string | undefined {
-  const selected = configOptions.find((option) => option.id === "model")?.currentValue;
+function readSelectedModel(
+  configOptions: readonly AcpConfigOption[],
+): string | undefined {
+  const selected = configOptions.find(
+    (option) => option.id === "model",
+  )?.currentValue;
   return typeof selected === "string" ? selected : undefined;
 }
 
-function readThinkingLevels(configOptions: readonly AcpConfigOption[]): string[] {
+function readThinkingLevels(
+  configOptions: readonly AcpConfigOption[],
+): string[] {
   const thinking = configOptions.find((option) => option.id === "thinking");
   return (thinking?.options ?? []).map((choice) => choice.value);
 }
@@ -435,34 +542,52 @@ export function isVibeAcpAvailable(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  const bin = resolveCommand(command ?? readEnvVar(env, "VIBE_ACP_BIN", platform));
+  const bin = resolveCommand(
+    command ?? readEnvVar(env, "VIBE_ACP_BIN", platform),
+  );
   const isWindows = platform === "win32";
-  const explicit = isAbsolute(bin) || bin.includes("/") || bin.includes("\\") ||
+  const explicit =
+    isAbsolute(bin) ||
+    bin.includes("/") ||
+    bin.includes("\\") ||
     (isWindows && Boolean(win32.parse(bin).root));
   const extension = isWindows ? win32.extname(bin).toLowerCase() : "";
-  if (extension === ".cmd" || extension === ".bat") return false;
+  if (extension === ".cmd" || extension === ".bat") {
+    return false;
+  }
 
   const candidates = !isWindows
     ? [bin]
     : [...(explicit || extension ? [bin] : []), `${bin}.com`, `${bin}.exe`];
-  if (explicit) return candidates.some((file) => isExecutable(file, isWindows));
+  if (explicit) {
+    return candidates.some((file) => isExecutable(file, isWindows));
+  }
 
   const pathEnv = readEnvVar(env, "PATH", platform) ?? "";
   for (const entry of pathEnv.split(isWindows ? ";" : ":")) {
-    const dir = isWindows && entry.startsWith('"') && entry.endsWith('"')
-      ? entry.slice(1, -1)
-      : entry;
-    if (!dir) continue;
+    const dir =
+      isWindows && entry.startsWith('"') && entry.endsWith('"')
+        ? entry.slice(1, -1)
+        : entry;
+    if (!dir) {
+      continue;
+    }
     // Use the host join for the actual filesystem probe.
-    if (candidates.some((file) => isExecutable(join(dir, file), isWindows))) return true;
+    if (candidates.some((file) => isExecutable(join(dir, file), isWindows))) {
+      return true;
+    }
   }
   return false;
 }
 
 function isExecutable(filePath: string, isWindows: boolean): boolean {
   try {
-    if (!statSync(filePath).isFile()) return false;
-    if (!isWindows) accessSync(filePath, constants.X_OK);
+    if (!statSync(filePath).isFile()) {
+      return false;
+    }
+    if (!isWindows) {
+      accessSync(filePath, constants.X_OK);
+    }
     return true;
   } catch {
     return false;

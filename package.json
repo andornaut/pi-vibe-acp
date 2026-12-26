@@ -45,7 +45,7 @@
     "docs/metering.md",
     "extensions/",
     "scripts/cache-report.mjs",
-    "tests/fake-agent.mjs"
+    "test/fake-agent.mjs"
   ],
   "engines": {
     "node": ">=22.18.0"
@@ -71,13 +71,20 @@
     "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-coding-agent": "1.8.0",
     "@earendil-works/pi-tui": "1.8.0",
+    "@eslint/js": "10.0.1",
     "@types/node": "^22.20.4",
+    "eslint": "10.15.0",
+    "eslint-plugin-import-x": "4.20.4",
+    "eslint-plugin-simple-import-sort": "^14",
+    "eslint-plugin-sort-destructure-keys": "^3",
+    "globals": "17.14.0",
     "husky": "9.1.7",
     "lint-staged": "17.7.1",
     "prettier": "3.10.3",
     "typebox": "^1.4.7",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
-    "typescript-7": "npm:typescript@7.1.2"
+    "typescript-7": "npm:typescript@7.1.2",
+    "typescript-eslint": "8.73.0"
   },
   "overrides": {
     "cross-spawn": "7.1.2",
@@ -85,13 +92,13 @@
     "semver": "7.8.6"
   },
   "scripts": {
-    "format": "prettier --write .",
-    "lint": "prettier --check .",
+    "format": "prettier --write . && eslint --fix .",
+    "lint": "prettier --check . && eslint --max-warnings 0 .",
     "check": "node node_modules/typescript-7/bin/tsc -p . && npm run lint",
-    "test": "node --import ./tests/resolve-hook.mjs --test tests/*.test.ts",
-    "test:live": "node --import ./tests/resolve-hook.mjs tests/live-smoke.ts",
-    "test:live:provider": "node --import ./tests/resolve-hook.mjs tests/live-provider.ts",
-    "test:live:verify": "node --import ./tests/resolve-hook.mjs tests/live-verify.ts",
+    "test": "node --import ./test/resolve-hook.mjs --test test/*.test.ts",
+    "test:live": "node --import ./test/resolve-hook.mjs test/live-smoke.ts",
+    "test:live:provider": "node --import ./test/resolve-hook.mjs test/live-provider.ts",
+    "test:live:verify": "node --import ./test/resolve-hook.mjs test/live-verify.ts",
     "cache:report": "node scripts/cache-report.mjs",
     "prepublishOnly": "npm run check && npm test",
     "prepare": "node scripts/prepare.mjs"

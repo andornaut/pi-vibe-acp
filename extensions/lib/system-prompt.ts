@@ -1,4 +1,9 @@
-import { contentText, getSystemMessageText, type Message, type SystemMessage } from "@earendil-works/pi-ai";
+import {
+  contentText,
+  getSystemMessageText,
+  type Message,
+  type SystemMessage,
+} from "@earendil-works/pi-ai";
 
 /**
  * Pi prompt sections that describe a harness Vibe is not running in.
@@ -57,22 +62,37 @@ function bridgedRuntimeNote(
   const lines = [
     "<pi_acp_runtime>",
     "You are running as the model behind Pi's ACP provider, not inside Pi's own agent loop.",
-    'Pi\'s active tools are exposed to you over MCP from the server named "pi". Depending on the Vibe version they appear as `mcp_pi.<tool>` or `pi_<tool>` (for example `mcp_pi.codemode` or `pi_codemode`).',
+    'Pi\'s active tools are exposed to you over MCP from the server named "pi". Depending on the ' +
+      "Vibe version they appear as `mcp_pi.<tool>` or `pi_<tool>` (for example `mcp_pi.codemode` or " +
+      "`pi_codemode`).",
     `Bridged Pi tools in this session (names on the "pi" server): ${bridged.join(", ")}.`,
-    "Prefer these bridged Pi tools for all tool work: Pi executes them with its own permissions, diffs, and rendering, and returns its real result.",
+    "Prefer these bridged Pi tools for all tool work: Pi executes them with its own permissions, " +
+      "diffs, and rendering, and returns its real result.",
     ...(bridged.includes("codemode")
-      ? ["Use the pi server's `codemode` tool to batch multiple Pi tool calls in one script when several actions are needed."]
+      ? [
+          "Use the pi server's `codemode` tool to batch multiple Pi tool calls in one script when several " +
+            "actions are needed.",
+        ]
       : []),
     ...(bridgeOnly
       ? [
           "Vibe's own built-in tools are disabled in this session; every action must go through the bridged Pi tools.",
-          "Vibe may still list its own tools, such as `read_file`, `bash` or `file_system.*`. Never call them: each call is refused with \"Tool execution denied by approval policy\". That refusal only means the wrong tool was called. It says nothing about the action itself, so do the action with the bridged Pi tool, which applies the user's real permissions.",
-          `If the bridged tools are not listed directly, call them inside \`run_typescript\` as \`tools.mcp_pi.<tool>\` (for example \`tools.mcp_pi.${bridged[0]}\`); \`search_tool_functions\` shows their arguments.`,
+          "Vibe may still list its own tools, such as `read_file`, `bash` or `file_system.*`. Never call " +
+            'them: each call is refused with "Tool execution denied by approval policy". That refusal only ' +
+            "means the wrong tool was called. It says nothing about the action itself, so do the action " +
+            "with the bridged Pi tool, which applies the user's real permissions.",
+          `If the bridged tools are not listed directly, call them inside \`run_typescript\` as ` +
+            `\`tools.mcp_pi.<tool>\` (for example \`tools.mcp_pi.${bridged[0]}\`); ` +
+            `\`search_tool_functions\` shows their arguments.`,
         ]
-      : ["Use Vibe's own built-in tools only as a fallback when no bridged Pi tool covers the action."]),
+      : [
+          "Use Vibe's own built-in tools only as a fallback when no bridged Pi tool covers the action.",
+        ]),
   ];
   if (delegated && delegated.length > 0) {
-    lines.push(`Pi also executes these actions through ACP delegation: ${delegated.join(", ")}.`);
+    lines.push(
+      `Pi also executes these actions through ACP delegation: ${delegated.join(", ")}.`,
+    );
   }
   lines.push("Put what matters in your reply: Pi displays your text.");
   lines.push("</pi_acp_runtime>");
@@ -91,20 +111,33 @@ function bridgedRuntimeNote(
  */
 export function buildVibeSystemPrompt(
   messages: readonly Message[],
-  options: { delegated?: readonly string[]; bridged?: readonly string[]; bridgeOnly?: boolean } = {},
+  options: {
+    delegated?: readonly string[];
+    bridged?: readonly string[];
+    bridgeOnly?: boolean;
+  } = {},
 ): string {
-  const bridged = options.bridged && options.bridged.length > 0 ? options.bridged : undefined;
+  const bridged =
+    options.bridged && options.bridged.length > 0 ? options.bridged : undefined;
   const note = bridged
-    ? bridgedRuntimeNote(bridged, options.delegated, options.bridgeOnly ?? false)
+    ? bridgedRuntimeNote(
+        bridged,
+        options.delegated,
+        options.bridgeOnly ?? false,
+      )
     : options.delegated && options.delegated.length > 0
       ? delegatedRuntimeNote(options.delegated)
       : RUNTIME_NOTE;
   const replayed = replaySystemMessages(messages);
-  if (!replayed) return note;
+  if (!replayed) {
+    return note;
+  }
 
   const sections = Object.fromEntries(
     Object.entries(replayed.sections ?? {}).filter(
-      ([name, value]) => value !== null && (bridged !== undefined || !OMITTED_SECTIONS.has(name)),
+      ([name, value]) =>
+        value !== null &&
+        (bridged !== undefined || !OMITTED_SECTIONS.has(name)),
     ),
   ) as Record<string, string>;
 
@@ -122,10 +155,15 @@ export function strippedPromptSections(
   messages: readonly Message[],
   options: { bridged?: readonly string[] } = {},
 ): string[] {
-  const bridged = options.bridged && options.bridged.length > 0 ? options.bridged : undefined;
-  if (bridged !== undefined) return [];
+  const bridged =
+    options.bridged && options.bridged.length > 0 ? options.bridged : undefined;
+  if (bridged !== undefined) {
+    return [];
+  }
   const replayed = replaySystemMessages(messages);
-  if (!replayed?.sections) return [];
+  if (!replayed?.sections) {
+    return [];
+  }
   return Object.entries(replayed.sections)
     .filter(([name, value]) => value !== null && OMITTED_SECTIONS.has(name))
     .map(([name]) => name);
@@ -135,22 +173,30 @@ export function strippedPromptSections(
  * Replay every system message into one, as Pi does before a request: later `content`
  * is appended, `sections` are patched by name, and `null` removes one.
  */
-function replaySystemMessages(messages: readonly Message[]): SystemMessage | undefined {
+function replaySystemMessages(
+  messages: readonly Message[],
+): SystemMessage | undefined {
   const content: string[] = [];
   const sections = new Map<string, string | null>();
   let timestamp: number | undefined;
 
   for (const message of messages) {
-    if (message.role !== "system") continue;
+    if (message.role !== "system") {
+      continue;
+    }
     timestamp ??= message.timestamp;
     const text = contentText(message.content);
-    if (text.length > 0) content.push(text);
+    if (text.length > 0) {
+      content.push(text);
+    }
     for (const [name, value] of Object.entries(message.sections ?? {})) {
       sections.set(name, value);
     }
   }
 
-  if (timestamp === undefined) return undefined;
+  if (timestamp === undefined) {
+    return undefined;
+  }
   return {
     role: "system",
     content: content.join("\n\n"),

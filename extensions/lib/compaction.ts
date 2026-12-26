@@ -39,10 +39,16 @@ const COMPACTION_TITLE_RE =
  * matching Vibe's `threshold_bounds()` (`window - min(24_000, ceil(window / 4))`).
  * Returns `undefined` when `contextWindow` is missing or below Vibe's minimum.
  */
-export function maxVibeAutoCompactThreshold(contextWindow: number | undefined): number | undefined {
-  if (typeof contextWindow !== "number" || !Number.isFinite(contextWindow)) return undefined;
+export function maxVibeAutoCompactThreshold(
+  contextWindow: number | undefined,
+): number | undefined {
+  if (typeof contextWindow !== "number" || !Number.isFinite(contextWindow)) {
+    return undefined;
+  }
   const window = Math.trunc(contextWindow);
-  if (window < VIBE_MIN_CONTEXT_WINDOW) return undefined;
+  if (window < VIBE_MIN_CONTEXT_WINDOW) {
+    return undefined;
+  }
   const headroom = Math.min(VIBE_SUMMARY_HEADROOM_CAP, Math.ceil(window / 4));
   return window - headroom;
 }
@@ -66,12 +72,14 @@ export function patchConfigAutoCompactThreshold(
 ): string {
   const alias = modelAlias.trim();
   const safeThreshold = Math.trunc(threshold);
-  if (!alias || !Number.isFinite(safeThreshold) || safeThreshold <= 0) return toml;
+  if (!alias || !Number.isFinite(safeThreshold) || safeThreshold <= 0) {
+    return toml;
+  }
 
-  const prefix = toml.length === 0 ? "" : toml.endsWith("\n") ? `${toml}\n` : `${toml}\n\n`;
+  const prefix =
+    toml.length === 0 ? "" : toml.endsWith("\n") ? `${toml}\n` : `${toml}\n\n`;
   return (
-    prefix +
-    "[[models]]\n" +
+    `${prefix}[[models]]\n` +
     `alias = ${tomlQuote(alias)}\n` +
     `auto_compact_threshold = ${safeThreshold}\n`
   );
@@ -82,11 +90,18 @@ export function patchConfigAutoCompactThreshold(
  * conversation compaction.
  */
 export function isVibeCompactionUpdate(update: AcpSessionUpdate): boolean {
-  if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
+  if (
+    update.sessionUpdate !== "tool_call" &&
+    update.sessionUpdate !== "tool_call_update"
+  ) {
     return false;
   }
   const meta = update._meta ?? update.fieldMeta;
-  if (meta && typeof meta === "object" && meta.checkpoint_kind === "compaction") {
+  if (
+    meta &&
+    typeof meta === "object" &&
+    meta.checkpoint_kind === "compaction"
+  ) {
     return true;
   }
   const title = typeof update.title === "string" ? update.title.trim() : "";
@@ -99,5 +114,8 @@ export function isVibeCompactionError(error: unknown): boolean {
     return true;
   }
   const message = error instanceof Error ? error.message : String(error ?? "");
-  return /\bcompaction failed\b/i.test(message) || /\brun \/compact to summarize\b/i.test(message);
+  return (
+    /\bcompaction failed\b/i.test(message) ||
+    /\brun \/compact to summarize\b/i.test(message)
+  );
 }

@@ -10,10 +10,16 @@
  * Provider turns in Pi's own message usage are context occupancy, not model-call
  * spend, so they cannot be used for this measurement.
  */
-import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { createInterface } from "node:readline";
+import {
+  createReadStream,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
 const json = args.includes("--json");
@@ -40,10 +46,17 @@ async function readDelegationSessions() {
   const files = existsSync(piDir) ? transcriptFiles(piDir) : [];
   for (const file of files) {
     try {
-      if (statSync(file).size > 256 * 1024 * 1024) continue;
-      const lines = createInterface({ input: createReadStream(file, { encoding: "utf8" }) });
+      if (statSync(file).size > 256 * 1024 * 1024) {
+        continue;
+      }
+      const lines = createInterface({
+        input: createReadStream(file, { encoding: "utf8" }),
+      });
+      // eslint-disable-next-line no-await-in-loop -- Lines arrive as a stream.
       for await (const line of lines) {
-        if (!line.includes('"toolName":"vibe"')) continue;
+        if (!line.includes('"toolName":"vibe"')) {
+          continue;
+        }
         let entry;
         try {
           entry = JSON.parse(line);
@@ -51,10 +64,14 @@ async function readDelegationSessions() {
           continue;
         }
         const message = entry.message;
-        if (message?.role !== "toolResult" || message.toolName !== "vibe") continue;
+        if (message?.role !== "toolResult" || message.toolName !== "vibe") {
+          continue;
+        }
         const sessionId = message.details?.sessionId;
         const usage = message.details?.usage;
-        if (!sessionId || !usage) continue;
+        if (!sessionId || !usage) {
+          continue;
+        }
         const input = usage.inputTokens ?? 0;
         const cached = usage.cachedReadTokens ?? 0;
         const current = sessions.get(sessionId);
@@ -87,7 +104,9 @@ function transcriptFiles(root) {
     try {
       if (statSync(path).isDirectory()) {
         for (const nested of readdirSync(path)) {
-          if (nested.endsWith(".jsonl")) files.push(join(path, nested));
+          if (nested.endsWith(".jsonl")) {
+            files.push(join(path, nested));
+          }
         }
       } else if (name.endsWith(".jsonl")) {
         files.push(path);
@@ -105,15 +124,23 @@ function readProviderSessions(delegationIds) {
     const dir = join(vibeRoot, name);
     let summary;
     try {
-      summary = JSON.parse(readFileSync(join(dir, "listing-summary.json"), "utf8"));
+      summary = JSON.parse(
+        readFileSync(join(dir, "listing-summary.json"), "utf8"),
+      );
     } catch {
       continue;
     }
     const session = summary.entry?.session;
-    if (!session) continue;
+    if (!session) {
+      continue;
+    }
     const preview = session.preview ?? "";
-    if (!preview.startsWith("<system_instructions>")) continue;
-    if (delegationIds.has(session.id ?? name)) continue;
+    if (!preview.startsWith("<system_instructions>")) {
+      continue;
+    }
+    if (delegationIds.has(session.id ?? name)) {
+      continue;
+    }
     const usage = session.tokenUsage ?? {};
     const meta = (() => {
       try {
@@ -124,7 +151,9 @@ function readProviderSessions(delegationIds) {
     })();
     const input = usage.inputTokens ?? 0;
     const cached = usage.cachedInputTokens ?? 0;
-    if (!input) continue;
+    if (!input) {
+      continue;
+    }
     sessions.push({
       id: session.id ?? name,
       input,
@@ -155,7 +184,9 @@ function totals(rows) {
 function recent(rows, days) {
   const cutoff = Date.now() - days * 86_400_000;
   return rows.filter((row) => {
-    if (!row.at && !row.end) return false;
+    if (!row.at && !row.end) {
+      return false;
+    }
     const value = Date.parse(row.at || row.end);
     return Number.isFinite(value) && value >= cutoff;
   });
@@ -163,7 +194,9 @@ function recent(rows, days) {
 
 function printTotals(label, t, contextTokens) {
   const rate = `${(t.hitRate * 100).toFixed(3)}%`;
-  const ratio = contextTokens ? ` · ${(t.uncached / contextTokens).toFixed(2)}x final context` : "";
+  const ratio = contextTokens
+    ? ` · ${(t.uncached / contextTokens).toFixed(2)}x final context`
+    : "";
   console.log(
     `${label.padEnd(12)} sessions=${String(t.sessions).padStart(4)} ` +
       `input=${t.input.toLocaleString("en-US").padStart(13)} ` +
@@ -182,10 +215,15 @@ if (transcripts === 0) {
   process.exit(1);
 }
 const providers = readProviderSessions(new Set(delegation.keys()));
-const delegRows = [...delegation.entries()].map(([id, value]) => ({ id, ...value }));
+const delegRows = [...delegation.entries()].map(([id, value]) => ({
+  id,
+  ...value,
+}));
 
 let providerContext = 0;
-for (const row of providers) providerContext += row.context;
+for (const row of providers) {
+  providerContext += row.context;
+}
 
 const providerTotals = totals(providers);
 const delegTotals = totals(delegRows);
@@ -196,7 +234,12 @@ if (json) {
     JSON.stringify(
       {
         generatedAt: new Date().toISOString(),
-        sources: { vibeRoot, piDir, piTranscripts: transcripts, providerContextTokens: providerContext },
+        sources: {
+          vibeRoot,
+          piDir,
+          piTranscripts: transcripts,
+          providerContextTokens: providerContext,
+        },
         provider: providerTotals,
         delegation: delegTotals,
         all: allTotals,
@@ -208,7 +251,9 @@ if (json) {
   process.exit(0);
 }
 
-console.log(`Vibe prompt cache in Pi (${new Date().toISOString().slice(0, 10)})`);
+console.log(
+  `Vibe prompt cache in Pi (${new Date().toISOString().slice(0, 10)})`,
+);
 console.log(`  Vibe log:    ${vibeRoot}`);
 console.log(`  Pi sessions: ${piDir}`);
 printTotals("provider", providerTotals, providerContext);
@@ -225,14 +270,21 @@ for (const days of [1, 7, 30]) {
 
 if (topN > 0) {
   const excess = providers
-    .map((row) => ({ ...row, excess: Math.max(0, row.input - row.cached - row.context) }))
+    .map((row) => ({
+      ...row,
+      excess: Math.max(0, row.input - row.cached - row.context),
+    }))
     .filter((row) => row.excess > 0)
     .sort((a, b) => b.excess - a.excess)
     .slice(0, topN);
   if (excess.length) {
-    console.log(`\nProvider sessions with uncached tokens beyond one final context:`);
+    console.log(
+      `\nProvider sessions with uncached tokens beyond one final context:`,
+    );
     for (const row of excess) {
-      const hit = row.input ? ((row.cached / row.input) * 100).toFixed(1) : "0.0";
+      const hit = row.input
+        ? ((row.cached / row.input) * 100).toFixed(1)
+        : "0.0";
       console.log(
         `  ${row.id.slice(0, 8)} hit=${hit.padStart(5)}% ` +
           `excess=${row.excess.toLocaleString("en-US")} ` +

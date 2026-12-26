@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+
 import extension from "../extensions/index.js";
 import {
   formatDuration,
@@ -15,15 +17,23 @@ import {
 import { VibeAcpError } from "../extensions/lib/vibe.js";
 
 test("renders the Pi error flag and diagnostic when tool details are missing", () => {
-  type Renderer = NonNullable<Parameters<ExtensionAPI["registerTool"]>[0]["renderResult"]>;
+  type Renderer = NonNullable<
+    Parameters<ExtensionAPI["registerTool"]>[0]["renderResult"]
+  >;
   let render: Renderer | undefined;
   let registeredProviderId: string | undefined;
-  const host: Pick<ExtensionAPI, "on" | "registerProvider" | "registerTool" | "registerCommand"> = {
+  const host: Pick<
+    ExtensionAPI,
+    "on" | "registerProvider" | "registerTool" | "registerCommand"
+  > = {
     on: (() => () => undefined) as ExtensionAPI["on"],
     registerProvider: ((provider: { id?: string } | string) => {
-      registeredProviderId = typeof provider === "string" ? provider : provider.id;
+      registeredProviderId =
+        typeof provider === "string" ? provider : provider.id;
     }) as ExtensionAPI["registerProvider"],
-    registerTool: (definition) => { render = definition.renderResult as Renderer | undefined; },
+    registerTool: (definition) => {
+      render = definition.renderResult as Renderer | undefined;
+    },
     registerCommand: () => undefined,
   };
   extension(host as ExtensionAPI);
@@ -31,11 +41,16 @@ test("renders the Pi error flag and diagnostic when tool details are missing", (
   assert.ok(render);
   const theme = { fg: (_color: string, value: string) => value } as Theme;
   const output = render(
-    { content: [{ type: "text", text: "vibe-acp is not installed" }], details: undefined },
+    {
+      content: [{ type: "text", text: "vibe-acp is not installed" }],
+      details: undefined,
+    },
     { expanded: false, isPartial: false },
     theme,
     { isError: true } as Parameters<typeof render>[3],
-  ).render(80).map((line) => line.trimEnd());
+  )
+    .render(80)
+    .map((line) => line.trimEnd());
   assert.deepEqual(output, ["✗ failed", "vibe-acp is not installed"]);
 });
 
@@ -85,23 +100,41 @@ test("formatTokens keeps small counts exact and abbreviates large ones", () => {
 
 test("formatUsage skips empty usage and mentions cache reads", () => {
   assert.equal(formatUsage(undefined), undefined);
-  assert.equal(formatUsage({ inputTokens: 0, outputTokens: 0, totalTokens: 0 }), undefined);
+  assert.equal(
+    formatUsage({ inputTokens: 0, outputTokens: 0, totalTokens: 0 }),
+    undefined,
+  );
   assert.equal(
     formatUsage({ inputTokens: 1200, outputTokens: 34, totalTokens: 1234 }),
     "1.2k in / 34 out (1.2k tokens)",
   );
   assert.equal(
-    formatUsage({ inputTokens: 10, outputTokens: 2, totalTokens: 12, cachedReadTokens: 8 }),
+    formatUsage({
+      inputTokens: 10,
+      outputTokens: 2,
+      totalTokens: 12,
+      cachedReadTokens: 8,
+    }),
     "10 in / 2 out / 8 cached (80.0%) (12 tokens)",
   );
   assert.equal(
-    formatUsage({ inputTokens: 3, outputTokens: 1, totalTokens: 4, cachedReadTokens: 4 }),
+    formatUsage({
+      inputTokens: 3,
+      outputTokens: 1,
+      totalTokens: 4,
+      cachedReadTokens: 4,
+    }),
     "3 in / 1 out / 4 cached (100.0%) (4 tokens)",
     "clamps a cached count larger than the reported input to 100%",
   );
   // Rounding would claim a perfect hit; the rate is floored instead.
   assert.equal(
-    formatUsage({ inputTokens: 10_000, outputTokens: 1, totalTokens: 10_001, cachedReadTokens: 9_960 }),
+    formatUsage({
+      inputTokens: 10_000,
+      outputTokens: 1,
+      totalTokens: 10_001,
+      cachedReadTokens: 9_960,
+    }),
     "10k in / 1 out / 10k cached (99.6%) (10k tokens)",
   );
 });
@@ -135,7 +168,12 @@ test("statusSummary reports model, tools, tokens, and the stop reason", () => {
     "mistral-large-4-0 · 2 tools · 1.2k in / 34 out (1.2k tokens) · 8.2s",
   );
 
-  assert.equal(statusSummary({ ...details, stopReason: "max_tokens" }, false).includes("max_tokens"), true);
+  assert.equal(
+    statusSummary({ ...details, stopReason: "max_tokens" }, false).includes(
+      "max_tokens",
+    ),
+    true,
+  );
   assert.equal(statusSummary(undefined, true), "starting…");
   assert.equal(statusSummary(undefined, false), "done");
 });
@@ -155,7 +193,10 @@ test("a pending turn names its stage and how long the agent has been silent", ()
 
   // Silence is the symptom being reported: without it a stalled agent and a
   // thinking agent render identically.
-  assert.equal(statusSummary({ ...thinking, silentMs: 12_400 }, true), "thinking · silent 12.4s …");
+  assert.equal(
+    statusSummary({ ...thinking, silentMs: 12_400 }, true),
+    "thinking · silent 12.4s …",
+  );
   assert.equal(
     statusSummary({ ...thinking, stage: undefined, silentMs: 0 }, true),
     "starting vibe-acp …",
@@ -164,7 +205,10 @@ test("a pending turn names its stage and how long the agent has been silent", ()
 
 test("registers the lifecycle hooks that keep a warm agent from lingering", () => {
   const registered: string[] = [];
-  const host: Pick<ExtensionAPI, "on" | "registerProvider" | "registerTool" | "registerCommand"> = {
+  const host: Pick<
+    ExtensionAPI,
+    "on" | "registerProvider" | "registerTool" | "registerCommand"
+  > = {
     on: ((name: string) => {
       registered.push(name);
       return () => undefined;
@@ -185,9 +229,14 @@ test("registers the lifecycle hooks that keep a warm agent from lingering", () =
 
 test("stops Pi cache warming for Vibe models because ACP cannot replay a request", () => {
   let warming: ((event: unknown, ctx: unknown) => unknown) | undefined;
-  const host: Pick<ExtensionAPI, "on" | "registerProvider" | "registerTool" | "registerCommand"> = {
+  const host: Pick<
+    ExtensionAPI,
+    "on" | "registerProvider" | "registerTool" | "registerCommand"
+  > = {
     on: ((name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
-      if (name === "cache_warming_decision") warming = handler;
+      if (name === "cache_warming_decision") {
+        warming = handler;
+      }
       return () => undefined;
     }) as ExtensionAPI["on"],
     registerProvider: (() => undefined) as ExtensionAPI["registerProvider"],
@@ -196,8 +245,18 @@ test("stops Pi cache warming for Vibe models because ACP cannot replay a request
   };
   extension(host as ExtensionAPI);
   assert.ok(warming, "no cache_warming_decision handler registered");
-  const event = { warmCost: 0.01, missCost: 1, continuationProbability: 0.15, action: "warm" };
-  assert.deepEqual(warming!(event, { model: { provider: "vibe" } }), { action: "stop" });
-  assert.equal(warming!(event, { model: { provider: "anthropic" } }), undefined);
+  const event = {
+    warmCost: 0.01,
+    missCost: 1,
+    continuationProbability: 0.15,
+    action: "warm",
+  };
+  assert.deepEqual(warming!(event, { model: { provider: "vibe" } }), {
+    action: "stop",
+  });
+  assert.equal(
+    warming!(event, { model: { provider: "anthropic" } }),
+    undefined,
+  );
   assert.equal(warming!(event, {}), undefined);
 });

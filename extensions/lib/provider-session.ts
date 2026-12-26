@@ -1,25 +1,47 @@
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { AssistantMessage, JsonObject, Message, ToolResultMessage } from "@earendil-works/pi-ai";
-import { AcpAbortError, AcpClient, AcpTimeoutError, resolveCommand, resolvePromptMaxTimeoutMs } from "./acp-client.js";
+
+import type {
+  AssistantMessage,
+  JsonObject,
+  Message,
+  ToolResultMessage,
+} from "@earendil-works/pi-ai";
+
+import {
+  describeScope,
+  isSignedOut,
+  readSessionAttestation,
+  retainKnownScope,
+  scopesConflict,
+  signedOutMessage,
+  type VibeAttestation,
+} from "./account.js";
+import {
+  AcpAbortError,
+  AcpClient,
+  AcpTimeoutError,
+  resolveCommand,
+  resolvePromptMaxTimeoutMs,
+} from "./acp-client.js";
 import {
   isMcpParkedCall,
+  type McpParkedCall,
+  type ParkedCall,
   planClientRequest,
   settleClientResult,
   TerminalRegistry,
   toolResultText,
-  type McpParkedCall,
-  type ParkedCall,
 } from "./client-bridge.js";
-import { bridgeToolFromTitle, startPiMcpBridge, type AcpMcpServerDescriptor, type PiMcpBridgeHandle } from "./mcp-bridge.js";
-import { bridgeToolsFingerprint, type BridgeToolDef } from "./provider-tools.js";
 import {
   isVibeCompactionError,
   isVibeCompactionUpdate,
   maxVibeAutoCompactThreshold,
   VIBE_COMPACTION_OVERFLOW_MESSAGE,
 } from "./compaction.js";
+import { debugLog } from "./debug.js";
 import {
+  type Disclosure,
   emitPromptOmissions,
   promptOmissions,
   toolResultImagesOmittedDisclosure,
@@ -27,26 +49,25 @@ import {
   unqualifiedUsageVersionDisclosure,
   vibeCompactionDisclosure,
   vibeInvocationQuotedDisclosure,
-  type Disclosure,
 } from "./disclosures.js";
+import { readEnvVar } from "./env.js";
+import { acpImagesFromMessages, acpImagesFromToolResult } from "./images.js";
 import {
   quoteVibeInvocations,
   readAvailableCommandNames,
   type VibeCommandNames,
 } from "./invocations.js";
-import { isVerifiedUsageVersion } from "./usage-version.js";
-import { acpImagesFromMessages, acpImagesFromToolResult } from "./images.js";
-import { readEnvVar } from "./env.js";
-import { readModelCatalogWindows } from "./model-catalog.js";
-import { buildStagedVibeEnv, resolveVibeHome, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
 import {
-  CLIENT_METHODS,
-  readUsageMeta,
-  supportsImagePrompt,
-  supportsSessionClose,
+  type AcpMcpServerDescriptor,
+  bridgeToolFromTitle,
+  type PiMcpBridgeHandle,
+  startPiMcpBridge,
+} from "./mcp-bridge.js";
+import { readModelCatalogWindows } from "./model-catalog.js";
+import {
   type AcpClientCapabilities,
-  type AcpContentBlock,
   type AcpConfigOption,
+  type AcpContentBlock,
   type AcpImageContent,
   type AcpPermissionOutcome,
   type AcpPermissionRequest,
@@ -55,7 +76,23 @@ import {
   type AcpSessionMode,
   type AcpSessionUpdate,
   type AcpUsage,
+  CLIENT_METHODS,
+  readUsageMeta,
+  supportsImagePrompt,
+  supportsSessionClose,
 } from "./protocol.js";
+import { clearVibeModelsCache } from "./provider-models.js";
+import {
+  type BridgeToolDef,
+  bridgeToolsFingerprint,
+} from "./provider-tools.js";
+import { formatDuration } from "./render.js";
+import {
+  claimSessionLock,
+  isLockOwnerAlive,
+  releaseSessionLock,
+} from "./session-lock.js";
+import { isVerifiedUsageVersion } from "./usage-version.js";
 import {
   applyConfig,
   assertDirectory,
@@ -68,19 +105,12 @@ import {
   type VibeDoctorResult,
   type VibePermission,
 } from "./vibe.js";
-import { formatDuration } from "./render.js";
-import { debugLog } from "./debug.js";
 import {
-  describeScope,
-  isSignedOut,
-  readSessionAttestation,
-  retainKnownScope,
-  scopesConflict,
-  signedOutMessage,
-  type VibeAttestation,
-} from "./account.js";
-import { clearVibeModelsCache } from "./provider-models.js";
-import { claimSessionLock, isLockOwnerAlive, releaseSessionLock } from "./session-lock.js";
+  buildStagedVibeEnv,
+  resolveVibeHome,
+  type StagedVibeHome,
+  stageVibeHome,
+} from "./vibe-home.js";
 
 export interface ConversationSyncState {
   /** SHA-256 of the system instructions sent, so persistence holds no prompt text. */
@@ -102,14 +132,19 @@ export interface PersistedVibeSession {
 }
 
 export type PersistedVibeSessionRecord =
-  | PersistedVibeSession
-  | { version: 1; cleared: true };
+  PersistedVibeSession | { version: 1; cleared: true };
 
 /** Validate a custom entry from Pi before trusting it as a resume target. */
-export function parsePersistedVibeSession(data: unknown): PersistedVibeSession | undefined {
-  if (!data || typeof data !== "object") return undefined;
+export function parsePersistedVibeSession(
+  data: unknown,
+): PersistedVibeSession | undefined {
+  if (!data || typeof data !== "object") {
+    return undefined;
+  }
   const value = data as Record<string, unknown>;
-  if (value.version !== 1) return undefined;
+  if (value.version !== 1) {
+    return undefined;
+  }
   const sessionId = value.sessionId;
   const cwd = value.cwd;
   const bridgeKey = value.bridgeKey;
@@ -144,7 +179,9 @@ export function parsePersistedVibeSession(data: unknown): PersistedVibeSession |
     return undefined;
   }
   const scopeKey =
-    typeof value.scopeKey === "string" && value.scopeKey.length > 0 && value.scopeKey.length <= 1024
+    typeof value.scopeKey === "string" &&
+    value.scopeKey.length > 0 &&
+    value.scopeKey.length <= 1024
       ? value.scopeKey
       : undefined;
   return {
@@ -310,7 +347,9 @@ export interface SessionDecision {
 
 interface ActiveTurnCallbacks {
   onUpdate: (update: AcpSessionUpdate) => void;
-  onPermission: (request: AcpPermissionRequest) => Promise<AcpPermissionOutcome>;
+  onPermission: (
+    request: AcpPermissionRequest,
+  ) => Promise<AcpPermissionOutcome>;
 }
 
 interface WarmSession {
@@ -399,8 +438,7 @@ interface ResumableSession {
 class VibeAttestationError extends VibeAcpError {}
 
 type SettledPrompt =
-  | { ok: true; result: AcpPromptResult }
-  | { ok: false; error: unknown };
+  { ok: true; result: AcpPromptResult } | { ok: false; error: unknown };
 
 /** How long a turn waits for sibling parks before handing them to Pi together. */
 const PARK_COLLECT_MS = 120;
@@ -476,9 +514,15 @@ export class VibeSessionPool {
   /** Per-key turn chain: one ACP session cannot serve two prompts at once. */
   private readonly queues = new Map<string, Promise<unknown>>();
   /** Agents being opened ahead of a turn, so a request for the same key waits. */
-  private readonly prewarming = new Map<string, { abort: AbortController; task: Promise<void>; cwd: string }>();
+  private readonly prewarming = new Map<
+    string,
+    { abort: AbortController; task: Promise<void>; cwd: string }
+  >();
   /** Why the last turn for each key kept or rebuilt its session. */
-  private readonly decisions = new Map<string, { cwd: string; decision: SessionDecision }>();
+  private readonly decisions = new Map<
+    string,
+    { cwd: string; decision: SessionDecision }
+  >();
   /** Teardowns still finishing, keyed by workspace so reset can wait for them. */
   private readonly teardowns = new Map<string, Promise<void>>();
   /**
@@ -497,7 +541,10 @@ export class VibeSessionPool {
    * unexplained loss of continuity. A remote owner is kept separately because
    * its pid says nothing about whether it is still running here.
    */
-  private readonly foreign = new Map<string, { pid: number; remote: boolean }>();
+  private readonly foreign = new Map<
+    string,
+    { pid: number; remote: boolean }
+  >();
   /** A resume point dropped because the claim could not be taken for an environmental reason. */
   private readonly unclaimed = new Map<string, string>();
   /** How long a resident worker may sit idle before it is closed. 0 disables. */
@@ -505,29 +552,39 @@ export class VibeSessionPool {
   /** Durable hook for completed sync points; failures never break a turn. */
   private readonly onPersist?: (record: PersistedVibeSessionRecord) => void;
 
-  constructor(options: {
-    idleReapMs?: number;
-    onPersist?: (record: PersistedVibeSessionRecord) => void;
-  } = {}) {
+  constructor(
+    options: {
+      idleReapMs?: number;
+      onPersist?: (record: PersistedVibeSessionRecord) => void;
+    } = {},
+  ) {
     this.idleReapMs = options.idleReapMs ?? DEFAULT_IDLE_REAP_MS;
     this.onPersist = options.onPersist;
   }
 
   /** Change the idle limit, for resident workers too: their wait starts again with the new limit. */
   setIdleReapMs(idleReapMs: number): void {
-    if (idleReapMs === this.idleReapMs) return;
+    if (idleReapMs === this.idleReapMs) {
+      return;
+    }
     this.idleReapMs = idleReapMs;
-    for (const [key, session] of this.sessions) this.armIdleReap(key, session);
+    for (const [key, session] of this.sessions) {
+      this.armIdleReap(key, session);
+    }
   }
 
   getStatus(cwd: string, sessionId?: string): WarmSessionInfo | undefined {
     const session = this.sessions.get(sessionKey(cwd, sessionId));
-    if (!session) return undefined;
+    if (!session) {
+      return undefined;
+    }
     return {
       sessionId: session.sessionId,
       cwd: session.cwd,
       applied: { ...session.applied },
-      cumulativeUsage: session.cumulativeUsage ? { ...session.cumulativeUsage } : undefined,
+      cumulativeUsage: session.cumulativeUsage
+        ? { ...session.cumulativeUsage }
+        : undefined,
     };
   }
 
@@ -535,14 +592,18 @@ export class VibeSessionPool {
   getDoctor(cwd: string, sessionId?: string): VibeDoctorResult | undefined {
     const session = this.sessions.get(sessionKey(cwd, sessionId));
     const doctor = session?.doctor;
-    if (!doctor) return undefined;
+    if (!doctor) {
+      return undefined;
+    }
     return {
       agent: doctor.agent ? { ...doctor.agent } : undefined,
       protocolVersion: doctor.protocolVersion,
       authMethods: [...doctor.authMethods],
       configOptions: doctor.configOptions.map((option) => ({
         ...option,
-        ...(option.options ? { options: option.options.map((choice) => ({ ...choice })) } : {}),
+        ...(option.options
+          ? { options: option.options.map((choice) => ({ ...choice })) }
+          : {}),
       })),
       attestation: session.attestation,
     };
@@ -555,9 +616,17 @@ export class VibeSessionPool {
     signal?: AbortSignal,
   ): Promise<VibeAttestation | undefined> {
     const session = this.sessions.get(sessionKey(cwd, sessionId));
-    if (!session) return undefined;
-    if (session.pending || session.active) return session.attestation;
-    const fresh = await readSessionAttestation(session.client, session.sessionId, { signal });
+    if (!session) {
+      return undefined;
+    }
+    if (session.pending || session.active) {
+      return session.attestation;
+    }
+    const fresh = await readSessionAttestation(
+      session.client,
+      session.sessionId,
+      { signal },
+    );
     session.attestation = retainKnownScope(session.attestation, fresh);
     return session.attestation;
   }
@@ -573,17 +642,27 @@ export class VibeSessionPool {
   canRetainOnModelSwitch(cwd: string, sessionId?: string): boolean {
     const key = sessionKey(cwd, sessionId);
     const session = this.sessions.get(key);
-    if (!session || this.prewarming.has(key) || this.ownsWork(key, session)) return false;
+    if (!session || this.prewarming.has(key) || this.ownsWork(key, session)) {
+      return false;
+    }
     return true;
   }
 
   /** Adopt a persisted completed session when a Pi session starts or resumes. */
-  adoptPersisted(cwd: string, sessionId: string | undefined, persisted: PersistedVibeSession): void {
-    if (persisted.cwd !== cwd) return;
+  adoptPersisted(
+    cwd: string,
+    sessionId: string | undefined,
+    persisted: PersistedVibeSession,
+  ): void {
+    if (persisted.cwd !== cwd) {
+      return;
+    }
     const key = sessionKey(cwd, sessionId);
     // One Vibe conversation, one writer: a second key adopting the same session
     // would append a different Pi transcript to it. The other key keeps it.
-    if (this.holdsVibeSession(persisted.sessionId, key)) return;
+    if (this.holdsVibeSession(persisted.sessionId, key)) {
+      return;
+    }
     // Vibe cannot rewind. A record that is behind a sync point this process
     // already reached for the same conversation describes a branch whose turns
     // Vibe has already answered, so loading it would hand the model context the
@@ -625,7 +704,9 @@ export class VibeSessionPool {
    */
   forgetResumable(cwd: string, sessionId: string | undefined): void {
     const key = sessionKey(cwd, sessionId);
-    if (!this.resumable.delete(key)) return;
+    if (!this.resumable.delete(key)) {
+      return;
+    }
     this.foreign.delete(key);
     this.unclaimed.delete(key);
     this.releaseClaims();
@@ -638,12 +719,20 @@ export class VibeSessionPool {
    * session and appending its own transcript. A refused claim drops the snapshot
    * instead of keeping a resume point that would corrupt the conversation.
    */
-  private rememberResumable(key: string, snapshot: ResumableSession | undefined): void {
-    if (!snapshot) return;
+  private rememberResumable(
+    key: string,
+    snapshot: ResumableSession | undefined,
+  ): void {
+    if (!snapshot) {
+      return;
+    }
     const claim = claimSessionLock(snapshot.sessionId);
     if (!claim.ok) {
-      if (claim.reason === "held") this.foreign.set(key, claim.owner);
-      else this.unclaimed.set(key, "the lock directory could not be written");
+      if (claim.reason === "held") {
+        this.foreign.set(key, claim.owner);
+      } else {
+        this.unclaimed.set(key, "the lock directory could not be written");
+      }
       debugLog("session.snapshot-refused", {
         cwd: snapshot.cwd,
         sessionId: snapshot.sessionId,
@@ -689,12 +778,20 @@ export class VibeSessionPool {
    * so a released claim never lingers into the next Pi process.
    */
   private releaseClaims(): void {
-    if (this.claimed.size === 0) return;
+    if (this.claimed.size === 0) {
+      return;
+    }
     const held = new Set<string>();
-    for (const session of this.sessions.values()) held.add(session.sessionId);
-    for (const snapshot of this.resumable.values()) held.add(snapshot.sessionId);
+    for (const session of this.sessions.values()) {
+      held.add(session.sessionId);
+    }
+    for (const snapshot of this.resumable.values()) {
+      held.add(snapshot.sessionId);
+    }
     for (const id of [...this.claimed]) {
-      if (held.has(id)) continue;
+      if (held.has(id)) {
+        continue;
+      }
       this.claimed.delete(id);
       releaseSessionLock(id);
     }
@@ -703,24 +800,32 @@ export class VibeSessionPool {
   /** Whether another key in this pool already owns a Vibe session id. */
   private holdsVibeSession(vibeSessionId: string, exceptKey: string): boolean {
     for (const [key, session] of this.sessions) {
-      if (key !== exceptKey && session.sessionId === vibeSessionId) return true;
+      if (key !== exceptKey && session.sessionId === vibeSessionId) {
+        return true;
+      }
     }
     for (const [key, snapshot] of this.resumable) {
-      if (key !== exceptKey && snapshot.sessionId === vibeSessionId) return true;
+      if (key !== exceptKey && snapshot.sessionId === vibeSessionId) {
+        return true;
+      }
     }
     return false;
   }
 
   /** Snapshot a completed session for later `session/load`. */
   private resumableFrom(session: WarmSession): ResumableSession | undefined {
-    if (!session.sync) return undefined;
+    if (!session.sync) {
+      return undefined;
+    }
     return {
       sessionId: session.sessionId,
       cwd: session.cwd,
       sync: { ...session.sync },
       bridgeKey: session.bridgeKey,
       launchKey: session.launchKey,
-      ...(session.attestation?.scopeKey ? { scopeKey: session.attestation.scopeKey } : {}),
+      ...(session.attestation?.scopeKey
+        ? { scopeKey: session.attestation.scopeKey }
+        : {}),
     };
   }
 
@@ -738,9 +843,15 @@ export class VibeSessionPool {
   async suspendOnModelSwitch(cwd: string, sessionId?: string): Promise<void> {
     const key = sessionKey(cwd, sessionId);
     const session = this.sessions.get(key);
-    if (!session) return;
-    if (this.canRetainOnModelSwitch(cwd, sessionId)) return;
-    const snapshot = !this.ownsWork(key, session) ? this.resumableFrom(session) : undefined;
+    if (!session) {
+      return;
+    }
+    if (this.canRetainOnModelSwitch(cwd, sessionId)) {
+      return;
+    }
+    const snapshot = !this.ownsWork(key, session)
+      ? this.resumableFrom(session)
+      : undefined;
     await this.reset(cwd, sessionId);
     // Claimed after the reset, which releases the id along with the worker's
     // slot; a refused claim leaves the conversation closed and cold.
@@ -752,9 +863,14 @@ export class VibeSessionPool {
    * session. Kept per key rather than per live worker: the interesting case is
    * usually a rebuild, which leaves no warm session to ask.
    */
-  getLastDecision(cwd: string, sessionId?: string): SessionDecision | undefined {
+  getLastDecision(
+    cwd: string,
+    sessionId?: string,
+  ): SessionDecision | undefined {
     const stored = this.decisions.get(sessionKey(cwd, sessionId));
-    if (!stored) return undefined;
+    if (!stored) {
+      return undefined;
+    }
     return { ...stored.decision };
   }
 
@@ -763,9 +879,16 @@ export class VibeSessionPool {
    * run: `reset()` would abort them. A turn that parks on a host tool counts as ended.
    */
   async drain(): Promise<void> {
-    const idle = [...this.sessions.entries()].filter(([key]) => !this.queues.has(key));
-    await Promise.all(idle.map(([key, session]) => this.dropSession(key, session)));
-    while (this.queues.size > 0) await Promise.all(this.queues.values());
+    const idle = [...this.sessions.entries()].filter(
+      ([key]) => !this.queues.has(key),
+    );
+    await Promise.all(
+      idle.map(([key, session]) => this.dropSession(key, session)),
+    );
+    while (this.queues.size > 0) {
+      // eslint-disable-next-line no-await-in-loop -- Each pass waits for turns queued during the previous one.
+      await Promise.all(this.queues.values());
+    }
     await this.reset();
   }
 
@@ -782,18 +905,26 @@ export class VibeSessionPool {
       .filter(([candidateKey, session]) => inScope(candidateKey, session.cwd))
       .map(([, session]) => session);
     for (const [candidateKey, session] of [...this.sessions.entries()]) {
-      if (inScope(candidateKey, session.cwd)) this.sessions.delete(candidateKey);
+      if (inScope(candidateKey, session.cwd)) {
+        this.sessions.delete(candidateKey);
+      }
     }
     for (const [candidateKey, stored] of [...this.decisions.entries()]) {
-      if (inScope(candidateKey, stored.cwd)) this.decisions.delete(candidateKey);
+      if (inScope(candidateKey, stored.cwd)) {
+        this.decisions.delete(candidateKey);
+      }
     }
     for (const [candidateKey, resumable] of [...this.resumable.entries()]) {
-      if (inScope(candidateKey, resumable.cwd)) this.resumable.delete(candidateKey);
+      if (inScope(candidateKey, resumable.cwd)) {
+        this.resumable.delete(candidateKey);
+      }
     }
 
     // Abort the handshake instead of leaving a child alive until its deadline.
     // Keep it tracked until teardown so a later turn cannot race its cleanup.
-    for (const entry of warming) entry.abort.abort();
+    for (const entry of warming) {
+      entry.abort.abort();
+    }
     await Promise.all([
       ...warming.map((entry) => entry.task),
       ...sessions.map((session) => this.teardown(session.cwd, session)),
@@ -814,16 +945,21 @@ export class VibeSessionPool {
       .catch(() => undefined);
     this.teardowns.set(cwd, task);
     void task.then(() => {
-      if (this.teardowns.get(cwd) === task) this.teardowns.delete(cwd);
+      if (this.teardowns.get(cwd) === task) {
+        this.teardowns.delete(cwd);
+      }
     });
     return task;
   }
 
   /** Wait for teardowns still finishing in this workspace (or all workspaces). */
   private async awaitTeardowns(cwd?: string): Promise<void> {
-    const pending = cwd === undefined
-      ? [...this.teardowns.values()]
-      : [this.teardowns.get(cwd)].filter((task): task is Promise<void> => task !== undefined);
+    const pending =
+      cwd === undefined
+        ? [...this.teardowns.values()]
+        : [this.teardowns.get(cwd)].filter(
+            (task): task is Promise<void> => task !== undefined,
+          );
     await Promise.all(pending.map((task) => task.catch(() => undefined)));
   }
 
@@ -838,16 +974,24 @@ export class VibeSessionPool {
    */
   private armIdleReap(key: string, session: WarmSession): void {
     clearIdleReap(session);
-    if (this.idleReapMs <= 0) return;
+    if (this.idleReapMs <= 0) {
+      return;
+    }
     session.idleReap = setTimeout(() => {
       session.idleReap = undefined;
       // Reset, or replaced by another session for this key.
-      if (this.sessions.get(key) !== session) return;
+      if (this.sessions.get(key) !== session) {
+        return;
+      }
       if (this.ownsWork(key, session)) {
         this.armIdleReap(key, session);
         return;
       }
-      debugLog("session.idle-reap", { cwd: session.cwd, sessionId: session.sessionId, idleMs: this.idleReapMs });
+      debugLog("session.idle-reap", {
+        cwd: session.cwd,
+        sessionId: session.sessionId,
+        idleMs: this.idleReapMs,
+      });
       this.recordDecision(key, session.cwd, {
         reason: "idle-expiry",
         detail: "the previous worker reached its idle limit",
@@ -892,50 +1036,83 @@ export class VibeSessionPool {
     const launchKey = describeLaunch(options);
     const existing = this.sessions.get(key);
     if (existing?.launchKey === launchKey) {
-      debugLog("prewarm.skipped", { cwd, reason: "session-exists", model: options.model });
+      debugLog("prewarm.skipped", {
+        cwd,
+        reason: "session-exists",
+        model: options.model,
+      });
       return Promise.resolve();
     }
     // A queued or parked turn still owns this key. In particular, a parked
     // prompt is waiting on Pi even after its turn leaves the queue.
     if (this.queues.has(key) || existing?.pending) {
-      debugLog("prewarm.skipped", { cwd, reason: "turn-in-flight", model: options.model });
+      debugLog("prewarm.skipped", {
+        cwd,
+        reason: "turn-in-flight",
+        model: options.model,
+      });
       return Promise.resolve();
     }
     const inflight = this.prewarming.get(key);
-    if (inflight) return inflight.task;
+    if (inflight) {
+      return inflight.task;
+    }
 
     const abort = new AbortController();
-    const signal = options.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal;
-    if (signal.aborted) return Promise.resolve();
-    debugLog("prewarm.start", { cwd, model: options.model, thinking: options.thinking });
+    const signal = options.signal
+      ? AbortSignal.any([options.signal, abort.signal])
+      : abort.signal;
+    if (signal.aborted) {
+      return Promise.resolve();
+    }
+    debugLog("prewarm.start", {
+      cwd,
+      model: options.model,
+      thinking: options.thinking,
+    });
     const task = this.prewarmNow(options, signal)
       .catch(() => undefined)
       .finally(() => {
-        if (this.prewarming.get(key)?.task === task) this.prewarming.delete(key);
+        if (this.prewarming.get(key)?.task === task) {
+          this.prewarming.delete(key);
+        }
       });
     this.prewarming.set(key, { abort, task, cwd });
     return task;
   }
 
-  private async prewarmNow(options: VibeProviderTurnOptions, signal: AbortSignal): Promise<void> {
-    if (signal.aborted) return;
+  private async prewarmNow(
+    options: VibeProviderTurnOptions,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (signal.aborted) {
+      return;
+    }
     assertDirectory(options.cwd);
     const key = sessionKey(options.cwd, options.sessionId);
     // A worker closing in the background is still putting the persisted model
     // back; reading it now would snapshot the value it is replacing.
     await this.awaitTeardowns(options.cwd);
-    if (signal.aborted) return;
+    if (signal.aborted) {
+      return;
+    }
     // Nothing is using it and it was launched differently: it can never serve
     // this key's turns, so replace it instead of warming beside it.
     const stale = this.sessions.get(key);
-    if (stale) await this.dropSession(key, stale);
-    if (signal.aborted) return;
+    if (stale) {
+      await this.dropSession(key, stale);
+    }
+    if (signal.aborted) {
+      return;
+    }
 
     const startedAt = Date.now();
     const bridgeKey = describeBridge(options.capabilities, options.bridgeTools);
     const candidate = this.resumable.get(key);
     const matching =
-      candidate && candidate.bridgeKey === bridgeKey && candidate.launchKey === describeLaunch(options)
+      candidate &&
+      candidate.bridgeKey === bridgeKey &&
+      candidate.launchKey === describeLaunch(options)
         ? candidate
         : undefined;
     // A non-matching snapshot is left in place: the tool set can still be
@@ -944,11 +1121,20 @@ export class VibeSessionPool {
     let session: WarmSession;
     if (matching) {
       try {
-        session = await this.createSession({ ...options, signal }, bridgeKey, matching);
+        session = await this.createSession(
+          { ...options, signal },
+          bridgeKey,
+          matching,
+        );
         this.resumable.delete(key);
       } catch (error) {
-        if (signal.aborted || error instanceof AcpAbortError) throw error;
-        debugLog("prewarm.restore-failed", { cwd: options.cwd, sessionId: matching.sessionId });
+        if (signal.aborted || error instanceof AcpAbortError) {
+          throw error;
+        }
+        debugLog("prewarm.restore-failed", {
+          cwd: options.cwd,
+          sessionId: matching.sessionId,
+        });
         this.resumable.delete(key);
         // The snapshot is gone and the replacement has its own id.
         this.releaseClaims();
@@ -978,21 +1164,29 @@ export class VibeSessionPool {
     // snapshot that did not match this prewarm also frees its claim, which would
     // otherwise block another Pi from resuming a conversation this one will never
     // load.
-    if (this.resumable.delete(key)) this.releaseClaims();
+    if (this.resumable.delete(key)) {
+      this.releaseClaims();
+    }
     this.armIdleReap(key, session);
   }
 
-  async runTurn(options: VibeProviderTurnOptions): Promise<VibeProviderTurnResult> {
+  async runTurn(
+    options: VibeProviderTurnOptions,
+  ): Promise<VibeProviderTurnResult> {
     const { cwd, signal } = options;
-    if (signal?.aborted) throw new AcpAbortError("prompt");
+    if (signal?.aborted) {
+      throw new AcpAbortError("prompt");
+    }
     const key = sessionKey(cwd, options.sessionId);
 
     let stopListening: (() => void) | undefined;
-    const cancelledWhileQueued = signal && new Promise<never>((_, reject) => {
-      const onAbort = () => reject(new AcpAbortError("prompt"));
-      signal.addEventListener("abort", onAbort, { once: true });
-      stopListening = () => signal.removeEventListener("abort", onAbort);
-    });
+    const cancelledWhileQueued =
+      signal &&
+      new Promise<never>((_, reject) => {
+        const onAbort = () => reject(new AcpAbortError("prompt"));
+        signal.addEventListener("abort", onAbort, { once: true });
+        stopListening = () => signal.removeEventListener("abort", onAbort);
+      });
 
     // Only one turn can own the ACP session. Keep the internal chain intact
     // even if a queued caller cancels and stops waiting for its slot.
@@ -1008,19 +1202,29 @@ export class VibeSessionPool {
     const settled = turn.catch(() => undefined);
     this.queues.set(key, settled);
     void settled.then(() => {
-      if (this.queues.get(key) === settled) this.queues.delete(key);
+      if (this.queues.get(key) === settled) {
+        this.queues.delete(key);
+      }
     });
-    return cancelledWhileQueued ? Promise.race([turn, cancelledWhileQueued]) : turn;
+    return cancelledWhileQueued
+      ? Promise.race([turn, cancelledWhileQueued])
+      : turn;
   }
 
-  private async runTurnNow(options: VibeProviderTurnOptions): Promise<VibeProviderTurnResult> {
+  private async runTurnNow(
+    options: VibeProviderTurnOptions,
+  ): Promise<VibeProviderTurnResult> {
     assertDirectory(options.cwd);
-    if (options.signal?.aborted) throw new AcpAbortError("prompt");
+    if (options.signal?.aborted) {
+      throw new AcpAbortError("prompt");
+    }
     const key = sessionKey(options.cwd, options.sessionId);
     // Same reason as prewarm: a replacement worker must read the settings the
     // previous one has finished restoring, not the ones it is mid-way through.
     await this.awaitTeardowns(options.cwd);
-    if (options.signal?.aborted) throw new AcpAbortError("prompt");
+    if (options.signal?.aborted) {
+      throw new AcpAbortError("prompt");
+    }
 
     const systemPrompt = options.systemPrompt?.trim() ?? "";
     const systemPromptFingerprint = fingerprintText(systemPrompt);
@@ -1043,7 +1247,8 @@ export class VibeSessionPool {
     const promptDisclosureSlices: Array<readonly Message[]> = [];
     // Named once per turn and recorded in `finally`, so every exit path — reuse,
     // rebuild, park, cancel, timeout — explains itself the same way.
-    let selection: { reason: SessionDecisionReason; detail: string } | undefined;
+    let selection:
+      { reason: SessionDecisionReason; detail: string } | undefined;
     let dropNote: SessionDropReason | undefined;
 
     // Mid-turn resume: Pi ran the action Vibe is waiting on, so answer the parked
@@ -1067,15 +1272,18 @@ export class VibeSessionPool {
           detail: "Pi's tool results resumed the turn that was parked on them",
         };
       } else {
-        selection = deliveries.length > 0
-          ? {
-              reason: "capabilities-changed",
-              detail: "the parked turn was cancelled because Pi's client tools changed",
-            }
-          : {
-              reason: "abandoned-prompt",
-              detail: "the parked turn was cancelled: Pi moved on without reporting its action's result",
-            };
+        selection =
+          deliveries.length > 0
+            ? {
+                reason: "capabilities-changed",
+                detail:
+                  "the parked turn was cancelled because Pi's client tools changed",
+              }
+            : {
+                reason: "abandoned-prompt",
+                detail:
+                  "the parked turn was cancelled: Pi moved on without reporting its action's result",
+              };
         // Pi's transcript moved on without delivering (abort, retry, or a new
         // user turn). Cancel the suspended turn: leaving it running would wedge
         // the workspace behind a prompt nobody is left to answer.
@@ -1099,25 +1307,35 @@ export class VibeSessionPool {
           this.resumable.delete(key);
         } else {
           try {
-            debugLog("session.restore", { cwd: options.cwd, sessionId: candidate.sessionId });
+            debugLog("session.restore", {
+              cwd: options.cwd,
+              sessionId: candidate.sessionId,
+            });
+            // eslint-disable-next-line require-atomic-updates -- Turns of one session run in a queue.
             session = await this.createSession(options, bridgeKey, candidate);
             restoredSync = candidate.sync;
             this.resumable.delete(key);
             reusedSession = true;
             selection = {
               reason: "restored",
-              detail: "the persisted Vibe session was loaded after the previous worker closed",
+              detail:
+                "the persisted Vibe session was loaded after the previous worker closed",
             };
             this.ownSession(session);
             this.sessions.set(key, session);
             this.armIdleReap(key, session);
           } catch (error) {
-            if (error instanceof AcpAbortError) throw error;
+            if (error instanceof AcpAbortError) {
+              throw error;
+            }
             if (error instanceof VibeAttestationError) {
               this.resumable.delete(key);
               throw error;
             }
-            debugLog("session.restore-failed", { cwd: options.cwd, sessionId: candidate.sessionId });
+            debugLog("session.restore-failed", {
+              cwd: options.cwd,
+              sessionId: candidate.sessionId,
+            });
             this.resumable.delete(key);
             session = undefined;
           }
@@ -1131,19 +1349,30 @@ export class VibeSessionPool {
       // only be negotiated at `initialize`; a different launch means a different
       // program, which no amount of negotiation can turn into this one.
       const compatible =
-        current !== undefined && current.bridgeKey === bridgeKey && current.launchKey === launchKey;
+        current !== undefined &&
+        current.bridgeKey === bridgeKey &&
+        current.launchKey === launchKey;
       // Opened ahead of the first turn and never prompted: there is no
       // conversation to reconcile, so adopt the running agent and send a cold
       // prompt. Disposing it here would throw away the handshake we prewarmed.
-      const idle = compatible && current.pending === undefined && current.sync === undefined;
-      const canReuse = compatible && canContinueSession(current, options.messages);
+      const idle =
+        compatible &&
+        current.pending === undefined &&
+        current.sync === undefined;
+      const canReuse =
+        compatible && canContinueSession(current, options.messages);
       // Reusing with a new system prompt means re-stating it inside the same
       // conversation: the agent is already running, and its earlier prompt text
       // cannot be replaced retroactively.
-      const instructionsChanged = canReuse && current.sync?.systemPromptFingerprint !== systemPromptFingerprint;
+      const instructionsChanged =
+        canReuse &&
+        current.sync?.systemPromptFingerprint !== systemPromptFingerprint;
 
       if (idle && current) {
-        debugLog("session.adopt", { cwd: options.cwd, sessionId: current.sessionId });
+        debugLog("session.adopt", {
+          cwd: options.cwd,
+          sessionId: current.sessionId,
+        });
         session = current;
         promptText = renderColdPrompt(systemPrompt, options.messages);
         promptMessages = options.messages;
@@ -1153,10 +1382,15 @@ export class VibeSessionPool {
           detail: "adopted the prewarmed agent before its first prompt",
         };
       } else if (canReuse && current?.sync) {
-        debugLog("session.reuse", { cwd: options.cwd, sessionId: current.sessionId });
+        debugLog("session.reuse", {
+          cwd: options.cwd,
+          sessionId: current.sessionId,
+        });
         session = current;
         reusedSession = true;
-        const deltaMessages = options.messages.slice(current.sync.syncedInputCount + 1);
+        const deltaMessages = options.messages.slice(
+          current.sync.syncedInputCount + 1,
+        );
         promptText = instructionsChanged
           ? renderInstructionsUpdatePrompt(systemPrompt, deltaMessages)
           : renderDeltaPrompt(deltaMessages);
@@ -1165,19 +1399,23 @@ export class VibeSessionPool {
         selection ??= instructionsChanged
           ? {
               reason: "instructions-updated",
-              detail: "Pi's system prompt changed, so the new instructions were sent with the delta",
+              detail:
+                "Pi's system prompt changed, so the new instructions were sent with the delta",
             }
           : {
               reason: "reused",
-              detail: "the transcript continued the warm session, so only the delta was sent",
+              detail:
+                "the transcript continued the warm session, so only the delta was sent",
             };
       } else {
         // Diagnostics only: this names the rebuild the branch above decided on,
         // and never decides anything itself.
         selection ??= describeRebuild({
           current,
-          bridgeChanged: current !== undefined && current.bridgeKey !== bridgeKey,
-          launchChanged: current !== undefined && current.launchKey !== launchKey,
+          bridgeChanged:
+            current !== undefined && current.bridgeKey !== bridgeKey,
+          launchChanged:
+            current !== undefined && current.launchKey !== launchKey,
           divergence: current
             ? describeTranscriptChange(current, options.messages)
             : undefined,
@@ -1193,6 +1431,7 @@ export class VibeSessionPool {
           await this.dropSession(key, current);
         }
         try {
+          // eslint-disable-next-line require-atomic-updates -- Turns of one session run in a queue.
           session = await this.createSession(options, bridgeKey);
           createdInTurn = true;
         } catch (error) {
@@ -1215,10 +1454,13 @@ export class VibeSessionPool {
     }
 
     if (restoredSync) {
-      const deltaMessages = options.messages.slice(restoredSync.syncedInputCount + 1);
-      promptText = restoredSync.systemPromptFingerprint !== systemPromptFingerprint
-        ? renderInstructionsUpdatePrompt(systemPrompt, deltaMessages)
-        : renderDeltaPrompt(deltaMessages);
+      const deltaMessages = options.messages.slice(
+        restoredSync.syncedInputCount + 1,
+      );
+      promptText =
+        restoredSync.systemPromptFingerprint !== systemPromptFingerprint
+          ? renderInstructionsUpdatePrompt(systemPrompt, deltaMessages)
+          : renderDeltaPrompt(deltaMessages);
       promptMessages = deltaMessages;
       promptDisclosureSlices.push(promptMessages);
     }
@@ -1232,9 +1474,13 @@ export class VibeSessionPool {
     // worker. Mid-turn tool deliveries resume an already-running prompt and
     // newly created sessions were just attested in `createSession`.
     if (deliveries.length === 0 && !createdInTurn && !restoredSync) {
-      const fresh = await readSessionAttestation(session.client, session.sessionId, {
-        signal: options.signal,
-      });
+      const fresh = await readSessionAttestation(
+        session.client,
+        session.sessionId,
+        {
+          signal: options.signal,
+        },
+      );
       if (isSignedOut(fresh)) {
         await this.dropSession(key, session);
         clearVibeModelsCache();
@@ -1247,7 +1493,8 @@ export class VibeSessionPool {
         clearVibeModelsCache();
         this.clearPersisted();
         throw new VibeAttestationError(
-          `Mistral Vibe account changed (${previous} -> ${current}). The warm session was reset; retry to start a fresh session under the new account, or run /vibe status refresh.`,
+          `Mistral Vibe account changed (${previous} -> ${current}). The warm session was reset; retry to ` +
+            `start a fresh session under the new account, or run /vibe status refresh.`,
         );
       }
       session.attestation = retainKnownScope(session.attestation, fresh);
@@ -1277,7 +1524,11 @@ export class VibeSessionPool {
         if (kind === "usage_update") {
           // Occupancy is a gauge, not a counter: it can shrink after compaction.
           // Vibe reports zero when it has no measurement.
-          if (typeof update.used === "number" && Number.isSafeInteger(update.used) && update.used > 0) {
+          if (
+            typeof update.used === "number" &&
+            Number.isSafeInteger(update.used) &&
+            update.used > 0
+          ) {
             contextTokens = update.used;
           }
           const meta = readUsageMeta(update);
@@ -1295,30 +1546,42 @@ export class VibeSessionPool {
         session.lastStage = kind;
         if (kind === "agent_message_chunk") {
           const chunk = stripAnsi(update.content?.text ?? "");
-          if (!chunk) return;
+          if (!chunk) {
+            return;
+          }
           text += chunk;
           options.onTextDelta?.(chunk);
           return;
         }
         if (kind === "agent_thought_chunk") {
           const chunk = stripAnsi(update.content?.text ?? "");
-          if (!chunk) return;
+          if (!chunk) {
+            return;
+          }
           thinking += chunk;
           options.onThinkingDelta?.(chunk);
           return;
         }
         if (kind === "tool_call" || kind === "tool_call_update") {
           const title = stripAnsi(update.title ?? "").trim();
-          if (title && update.toolCallId) toolTitles.set(update.toolCallId, title);
-          if (title) options.onToolActivity?.(title);
-          return;
+          if (title && update.toolCallId) {
+            toolTitles.set(update.toolCallId, title);
+          }
+          if (title) {
+            options.onToolActivity?.(title);
+          }
         }
       },
       onPermission: async (request) => {
-        if (!request?.sessionId || request.sessionId !== session.sessionId || options.signal?.aborted) {
+        if (
+          !request?.sessionId ||
+          request.sessionId !== session.sessionId ||
+          options.signal?.aborted
+        ) {
           return { outcome: "cancelled" };
         }
-        const confirm = options.permission === "approve" ? undefined : options.confirm;
+        const confirm =
+          options.permission === "approve" ? undefined : options.confirm;
         // A dialog waits on a person, not on the agent. Judging that wait by the
         // prompt's activity clock would time out a turn whose approval is still
         // on screen; the prompt's hard ceiling still bounds it.
@@ -1369,8 +1632,12 @@ export class VibeSessionPool {
       }
       if (promptText !== undefined) {
         const wanted: { mode?: string; model?: string; thinking?: string } = {};
-        if (options.mode && options.mode !== session.applied.mode) wanted.mode = options.mode;
-        if (options.model && options.model !== session.applied.model) wanted.model = options.model;
+        if (options.mode && options.mode !== session.applied.mode) {
+          wanted.mode = options.mode;
+        }
+        if (options.model && options.model !== session.applied.model) {
+          wanted.model = options.model;
+        }
         if (options.thinking && options.thinking !== session.applied.thinking) {
           wanted.thinking = options.thinking;
         }
@@ -1381,7 +1648,9 @@ export class VibeSessionPool {
             {
               sessionId: session.sessionId,
               configOptions: session.configOptions,
-              modes: session.modes.length ? { availableModes: session.modes } : undefined,
+              modes: session.modes.length
+                ? { availableModes: session.modes }
+                : undefined,
             },
             wanted,
             { signal: options.signal },
@@ -1396,7 +1665,9 @@ export class VibeSessionPool {
       // not apply configuration at all. In both cases use the model actually
       // running in this ACP session, never merely the newly requested one.
       const appliedModel = session.applied.model ?? options.model;
-      imageInput = session.runtimeImageInput && (session.imageInputs.get(appliedModel) ?? false);
+      imageInput =
+        session.runtimeImageInput &&
+        (session.imageInputs.get(appliedModel) ?? false);
       if (promptText !== undefined && imageInput) {
         promptImages = acpImagesFromMessages(promptMessages);
       }
@@ -1415,13 +1686,18 @@ export class VibeSessionPool {
       const preparedDeliveries = deliveries.map(({ call, result }) => {
         const mcp = isMcpParkedCall(call);
         const images = mcp && imageInput ? acpImagesFromToolResult(result) : [];
-        const omitted = Math.max(0, promptOmissions([result]).images - images.length);
+        const omitted = Math.max(
+          0,
+          promptOmissions([result]).images - images.length,
+        );
         if (omitted > 0) {
-          options.onDisclosure?.(toolResultImagesOmittedDisclosure(omitted, mcp ? "mcp" : "client"));
+          options.onDisclosure?.(
+            toolResultImagesOmittedDisclosure(omitted, mcp ? "mcp" : "client"),
+          );
         }
         return { call, result, images };
       });
-      for (const { call, result, images } of preparedDeliveries) {
+      for (const { call, images, result } of preparedDeliveries) {
         session.parks.delete(call.id);
         if (isMcpParkedCall(call)) {
           session.bridge?.completePark(call.bridgeCallId, {
@@ -1442,7 +1718,9 @@ export class VibeSessionPool {
       // Usage-format semantics are verified per agent version; flag anything
       // else before the prompt is sent so strict mode can refuse without spend.
       if (!isVerifiedUsageVersion(session.doctor.agent?.version)) {
-        options.onDisclosure?.(unqualifiedUsageVersionDisclosure(session.doctor.agent?.version));
+        options.onDisclosure?.(
+          unqualifiedUsageVersionDisclosure(session.doctor.agent?.version),
+        );
       }
 
       if (promptText !== undefined) {
@@ -1463,15 +1741,22 @@ export class VibeSessionPool {
       if (boundary.kind === "done") {
         // The request is finished, so the next turn is a new prompt rather than
         // a resume of this one.
+        // eslint-disable-next-line require-atomic-updates -- Turns of one session run in a queue.
         session.pending = undefined;
       }
 
-      const boundaryUsage = boundary.kind === "done" ? boundary.usage : undefined;
+      const boundaryUsage =
+        boundary.kind === "done" ? boundary.usage : undefined;
       // A prompt result covers this turn while the counters seen during it are
       // session-cumulative; treating one as the other reports zero tokens spent.
-      const reconciled = reconcileTurnUsage(previousUsage, latestUsage, boundaryUsage);
+      const reconciled = reconcileTurnUsage(
+        previousUsage,
+        latestUsage,
+        boundaryUsage,
+      );
       latestUsage = reconciled.cumulative;
       usageDelta = reconciled.perTurn;
+      // eslint-disable-next-line require-atomic-updates -- Turns of one session run in a queue.
       session.cumulativeUsage = latestUsage;
 
       if (boundary.kind === "parked") {
@@ -1516,7 +1801,9 @@ export class VibeSessionPool {
         cumulativeUsage: latestUsage,
         applied: { ...session.applied },
         commitSync: (assistantMessage) => {
-          if (cancelled || this.sessions.get(key) !== session) return;
+          if (cancelled || this.sessions.get(key) !== session) {
+            return;
+          }
           session.sync = {
             systemPromptFingerprint,
             syncedInputCount: inputCount,
@@ -1532,7 +1819,9 @@ export class VibeSessionPool {
                 sync: { ...session.sync },
                 bridgeKey: session.bridgeKey,
                 launchKey: session.launchKey,
-                ...(session.attestation?.scopeKey ? { scopeKey: session.attestation.scopeKey } : {}),
+                ...(session.attestation?.scopeKey
+                  ? { scopeKey: session.attestation.scopeKey }
+                  : {}),
               });
             } catch {
               // Persistence is an optimization; a session file must never break a turn.
@@ -1541,8 +1830,11 @@ export class VibeSessionPool {
         },
       };
     } catch (error) {
-      if (session.parkedExpiry) await this.awaitTeardowns(options.cwd);
-      else await this.dropSession(key, session);
+      if (session.parkedExpiry) {
+        await this.awaitTeardowns(options.cwd);
+      } else {
+        await this.dropSession(key, session);
+      }
       if (compactionIntercepted || isVibeCompactionError(error)) {
         dropNote = "error";
         options.onDisclosure?.(vibeCompactionDisclosure());
@@ -1551,21 +1843,25 @@ export class VibeSessionPool {
       // A turn that failed or timed out took its session with it; naming which
       // one is what explains the rebuild the next turn has to pay for. The error
       // text itself is not kept: `/vibe` reports fixed reasons only.
-      dropNote = error instanceof AcpTimeoutError
-        ? "timeout"
-        : error instanceof AcpAbortError
-          ? "cancelled"
-          : "error";
+      dropNote =
+        error instanceof AcpTimeoutError
+          ? "timeout"
+          : error instanceof AcpAbortError
+            ? "cancelled"
+            : "error";
       throw explainTurnError(error, session.authMethodCount, {
         stage: session.lastStage,
         silentMs: Date.now() - session.lastUpdateAt,
       });
     } finally {
+      // eslint-disable-next-line require-atomic-updates -- Turns of one session run in a queue.
       session.active = undefined;
       // A resident worker always has a reaper; a session that is still parked
       // keeps one that finds work in flight and re-arms itself, and a session
       // dropped by the catch no longer belongs to the pool.
-      if (this.sessions.get(key) === session) this.armIdleReap(key, session);
+      if (this.sessions.get(key) === session) {
+        this.armIdleReap(key, session);
+      }
       // A parked expiry already recorded the close, including when it raced
       // this turn's batch collection.
       if (!session.parkedExpiry) {
@@ -1578,17 +1874,25 @@ export class VibeSessionPool {
         // A refused persisted session is the one cold start the user cannot infer
         // from anything else, so name the process that owns it.
         const foreign = this.foreign.get(key);
-        if (foreign !== undefined) this.foreign.delete(key);
+        if (foreign !== undefined) {
+          this.foreign.delete(key);
+        }
         const unclaimed = this.unclaimed.get(key);
-        if (unclaimed !== undefined) this.unclaimed.delete(key);
+        if (unclaimed !== undefined) {
+          this.unclaimed.delete(key);
+        }
         // The refusal may be turns old, so a local owner is named only while it is
         // still running: the note is the one thing here a user acts on. A remote
         // owner cannot be checked at all, and its pid means nothing on this
         // machine, so it is named without one.
         const detail =
-          foreign !== undefined && decided.reason === "cold-start" && foreign.remote
+          foreign !== undefined &&
+          decided.reason === "cold-start" &&
+          foreign.remote
             ? "the persisted Vibe session is owned by a Pi process on another machine"
-            : foreign !== undefined && decided.reason === "cold-start" && isLockOwnerAlive(foreign.pid)
+            : foreign !== undefined &&
+                decided.reason === "cold-start" &&
+                isLockOwnerAlive(foreign.pid)
               ? `the persisted Vibe session is owned by another live Pi process (pid ${foreign.pid})`
               : unclaimed !== undefined && decided.reason === "cold-start"
                 ? `the persisted Vibe session was not resumed: ${unclaimed}`
@@ -1606,7 +1910,11 @@ export class VibeSessionPool {
   }
 
   /** Keep one line per turn on how the warm session was kept or rebuilt. */
-  private recordDecision(key: string, cwd: string, decision: Omit<SessionDecision, "at">): void {
+  private recordDecision(
+    key: string,
+    cwd: string,
+    decision: Omit<SessionDecision, "at">,
+  ): void {
     const full: SessionDecision = { ...decision, at: Date.now() };
     this.decisions.set(key, { cwd, decision: full });
     debugLog("session.decision", {
@@ -1639,12 +1947,22 @@ export class VibeSessionPool {
     // with PI_VIBE_ACP_MAX_PROMPT_MS), so a long active task is not cut off while
     // an agent that only emits keepalives still is.
     const timeoutMs = options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
-    const maxTimeoutMs = resolvePromptMaxTimeoutMs(timeoutMs, effectiveEnv(options));
-    const content: AcpContentBlock[] = [{ type: "text", text: promptText }, ...images];
+    const maxTimeoutMs = resolvePromptMaxTimeoutMs(
+      timeoutMs,
+      effectiveEnv(options),
+    );
+    const content: AcpContentBlock[] = [
+      { type: "text", text: promptText },
+      ...images,
+    ];
     session.pending = {
       abort,
       settled: session.client
-        .prompt(session.sessionId, content, { signal: abort.signal, timeoutMs, maxTimeoutMs })
+        .prompt(session.sessionId, content, {
+          signal: abort.signal,
+          timeoutMs,
+          maxTimeoutMs,
+        })
         .then(
           (result) => ({ ok: true as const, result }),
           (error: unknown) => ({ ok: false as const, error }),
@@ -1665,7 +1983,9 @@ export class VibeSessionPool {
     wait: () => Promise<T>,
   ): Promise<T> {
     const reportEvery = options.idleReportMs ?? IDLE_REPORT_MS;
-    if (!options.onIdle || reportEvery <= 0) return wait();
+    if (!options.onIdle || reportEvery <= 0) {
+      return wait();
+    }
     let reportedAt = 0;
     let stopped = false;
     let timer: NodeJS.Timeout | undefined;
@@ -1674,7 +1994,9 @@ export class VibeSessionPool {
       timer.unref?.();
     };
     const check = () => {
-      if (stopped) return;
+      if (stopped) {
+        return;
+      }
       const now = Date.now();
       const silent = now - session.lastUpdateAt;
       if (silent >= reportEvery && now - reportedAt >= reportEvery) {
@@ -1693,7 +2015,9 @@ export class VibeSessionPool {
       return await wait();
     } finally {
       stopped = true;
-      if (timer) clearTimeout(timer);
+      if (timer) {
+        clearTimeout(timer);
+      }
     }
   }
 
@@ -1703,7 +2027,9 @@ export class VibeSessionPool {
     options: VibeProviderTurnOptions,
   ): Promise<TurnBoundary> {
     const pending = session.pending;
-    if (!pending) throw new Error("no prompt is in flight");
+    if (!pending) {
+      throw new Error("no prompt is in flight");
+    }
 
     // Requests that arrived while Pi was busy with the previous actions.
     if (session.parkQueue.length > 0) {
@@ -1718,7 +2044,10 @@ export class VibeSessionPool {
     options.signal?.addEventListener("abort", onAbort, { once: true });
     try {
       const raced = await Promise.race([
-        pending.settled.then((settled) => ({ kind: "settled" as const, settled })),
+        pending.settled.then((settled) => ({
+          kind: "settled" as const,
+          settled,
+        })),
         new Promise<{ kind: "parked" }>((resolve) => {
           waiter = () => resolve({ kind: "parked" });
           session.parkWaiters.push(waiter);
@@ -1730,11 +2059,15 @@ export class VibeSessionPool {
         // into a single set of Pi tool calls instead of several rounds. Keep
         // this wait alive even if the parked deadline closes the worker.
         await delay(PARK_COLLECT_MS);
-        if (session.parkedExpiry) throw session.parkedExpiry;
+        if (session.parkedExpiry) {
+          throw session.parkedExpiry;
+        }
         return { kind: "parked", parks: this.drainParks(session) };
       }
 
-      if (session.parkedExpiry) throw session.parkedExpiry;
+      if (session.parkedExpiry) {
+        throw session.parkedExpiry;
+      }
       const { settled } = raced;
       if (!settled.ok) {
         if (settled.error instanceof AcpAbortError) {
@@ -1753,7 +2086,9 @@ export class VibeSessionPool {
       options.signal?.removeEventListener("abort", onAbort);
       if (waiter) {
         const index = session.parkWaiters.indexOf(waiter);
-        if (index !== -1) session.parkWaiters.splice(index, 1);
+        if (index !== -1) {
+          session.parkWaiters.splice(index, 1);
+        }
       }
     }
   }
@@ -1761,7 +2096,9 @@ export class VibeSessionPool {
   /** Move queued client-tool requests into the set Pi is about to run. */
   private drainParks(session: WarmSession): ParkedCall[] {
     const parks = session.parkQueue.splice(0, session.parkQueue.length);
-    for (const park of parks) session.parks.set(park.id, park);
+    for (const park of parks) {
+      session.parks.set(park.id, park);
+    }
     return parks;
   }
 
@@ -1770,7 +2107,9 @@ export class VibeSessionPool {
     // The wait starts now, not when the batch is handed to Pi: from this
     // moment the agent is blocked on us, so its silence is not its own.
     this.holdForParkedCalls(session);
-    for (const wake of session.parkWaiters.splice(0)) wake();
+    for (const wake of session.parkWaiters.splice(0)) {
+      wake();
+    }
   }
 
   /**
@@ -1783,10 +2122,16 @@ export class VibeSessionPool {
    * this clock, not the agent's work. The prompt's hard ceiling stays armed.
    */
   private holdForParkedCalls(session: WarmSession): void {
-    if (session.parkedTimer) return;
+    if (session.parkedTimer) {
+      return;
+    }
     const limit = session.parkedCallMs ?? PARKED_CALL_TIMEOUT_MS;
-    session.resumePromptInactivity ??= session.client.pausePromptInactivity(session.sessionId);
-    if (limit <= 0) return;
+    session.resumePromptInactivity ??= session.client.pausePromptInactivity(
+      session.sessionId,
+    );
+    if (limit <= 0) {
+      return;
+    }
     session.parkedTimer = setTimeout(() => {
       session.parkedTimer = undefined;
       void this.expireParkedCalls(session, limit);
@@ -1803,7 +2148,9 @@ export class VibeSessionPool {
     }
     const resume = session.resumePromptInactivity;
     session.resumePromptInactivity = undefined;
-    if (!resume) return;
+    if (!resume) {
+      return;
+    }
     debugLog("park.release", { sessionId: session.sessionId });
     resume();
   }
@@ -1816,12 +2163,19 @@ export class VibeSessionPool {
    * resumed: its results are gone, so every later turn rebuilds from the
    * transcript anyway. Holding the agent would only pin a process nobody can use.
    */
-  private async expireParkedCalls(session: WarmSession, limitMs: number): Promise<void> {
-    if (this.sessions.get(session.key) !== session) return;
+  private async expireParkedCalls(
+    session: WarmSession,
+    limitMs: number,
+  ): Promise<void> {
+    if (this.sessions.get(session.key) !== session) {
+      return;
+    }
     const message = `Pi did not report a result for this action within ${formatLimit(limitMs)}`;
     session.parkedExpiry = new Error(message);
     const orphaned = takeParks(session);
-    for (const park of orphaned) failParkedCall(session, park, message);
+    for (const park of orphaned) {
+      failParkedCall(session, park, message);
+    }
     debugLog("park.expired", {
       cwd: session.cwd,
       sessionId: session.sessionId,
@@ -1845,17 +2199,23 @@ export class VibeSessionPool {
    * and that the requests it is waiting on are answered rather than dropped with
    * the process.
    */
-  private async abandonPending(key: string, session: WarmSession): Promise<void> {
+  private async abandonPending(
+    key: string,
+    session: WarmSession,
+  ): Promise<void> {
     const pending = session.pending;
     session.pending = undefined;
     session.bufferedUpdates.length = 0;
     pending?.abort.abort();
     for (const park of takeParks(session)) {
-      failParkedCall(session, park, "Pi did not report a result for this action");
+      failParkedCall(
+        session,
+        park,
+        "Pi did not report a result for this action",
+      );
     }
     await this.dropSession(key, session);
   }
-
 
   private async createSession(
     options: VibeProviderTurnOptions,
@@ -1874,7 +2234,8 @@ export class VibeSessionPool {
     let mcpBridge: PiMcpBridgeHandle | undefined;
     let mcpServers: AcpMcpServerDescriptor[] | undefined;
     const bridgeOnly = Boolean(
-      options.env && readEnvVar(options.env, "VIBE_DEFAULT_AGENT") === "pi-bridge",
+      options.env &&
+      readEnvVar(options.env, "VIBE_DEFAULT_AGENT") === "pi-bridge",
     );
     const stagedHome = stageVibeHome({
       env: options.env,
@@ -1882,7 +2243,8 @@ export class VibeSessionPool {
       model: options.model,
       // The host may hold a window from an older discovery, and a low one would make Vibe compact early.
       autoCompactThreshold: maxVibeAutoCompactThreshold(
-        readModelCatalogWindows(resolveVibeHome(options.env))(options.model) ?? options.contextWindow,
+        readModelCatalogWindows(resolveVibeHome(options.env))(options.model) ??
+          options.contextWindow,
       ),
     });
     const stagedEnv = buildStagedVibeEnv({
@@ -1905,13 +2267,16 @@ export class VibeSessionPool {
           const names = readAvailableCommandNames(update);
           if (names) {
             commandNamesBySession.set(sessionId, names);
-            if (sessionRef && sessionId === sessionRef.sessionId) sessionRef.commandNames = names;
+            if (sessionRef && sessionId === sessionRef.sessionId) {
+              sessionRef.commandNames = names;
+            }
           }
           return;
         }
         if (sessionRef && sessionId === sessionRef.sessionId) {
           if (
-            (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
+            (update.sessionUpdate === "tool_call" ||
+              update.sessionUpdate === "tool_call_update") &&
             update.toolCallId
           ) {
             const title = stripAnsi(update.title ?? "").trim();
@@ -1919,17 +2284,26 @@ export class VibeSessionPool {
               const titles = sessionRef.toolTitles;
               titles.delete(update.toolCallId);
               titles.set(update.toolCallId, title);
-              if (titles.size > 500) titles.delete(titles.keys().next().value!);
+              if (titles.size > 500) {
+                titles.delete(titles.keys().next().value!);
+              }
             }
           }
           if (sessionRef.active) {
             sessionRef.active.onUpdate(update);
-          } else if (sessionRef.pending && sessionRef.bufferedUpdates.length < 2_000) {
+          } else if (
+            sessionRef.pending &&
+            sessionRef.bufferedUpdates.length < 2_000
+          ) {
             sessionRef.bufferedUpdates.push(update);
           }
           return;
         }
-        if (loadingSessionId && sessionId === loadingSessionId && update.sessionUpdate === "usage_update") {
+        if (
+          loadingSessionId &&
+          sessionId === loadingSessionId &&
+          update.sessionUpdate === "usage_update"
+        ) {
           const meta = readUsageMeta(update);
           if (meta) {
             loadingUsage = mergeUsage(loadingUsage, {
@@ -1942,12 +2316,18 @@ export class VibeSessionPool {
         }
       },
       onPermissionRequest: async (request) => {
-        const bridgeOutcome = sessionRef ? approveBridgeTool(sessionRef, request) : undefined;
-        if (bridgeOutcome) return bridgeOutcome;
-        if (!sessionRef?.active) return { outcome: "cancelled" };
+        const bridgeOutcome = sessionRef
+          ? approveBridgeTool(sessionRef, request)
+          : undefined;
+        if (bridgeOutcome) {
+          return bridgeOutcome;
+        }
+        if (!sessionRef?.active) {
+          return { outcome: "cancelled" };
+        }
         return sessionRef.active.onPermission(request);
       },
-      onClientTool: ({ method, params, deferred }) => {
+      onClientTool: ({ deferred, method, params }) => {
         const session = sessionRef;
         const payload = (params ?? {}) as Record<string, unknown>;
         // Only serve the session we negotiated, and only the tools we advertised:
@@ -2000,13 +2380,17 @@ export class VibeSessionPool {
         mcpBridge = await startPiMcpBridge({
           tools: bridgeTools,
           onResultTruncated: options.onDisclosure
-            ? ({ tool, chars, limit }) =>
-                options.onDisclosure!(toolResultTruncatedDisclosure(tool, chars, limit))
+            ? ({ chars, limit, tool }) =>
+                options.onDisclosure!(
+                  toolResultTruncatedDisclosure(tool, chars, limit),
+                )
             : undefined,
         });
-        mcpBridge.setParkHandler(({ callId, toolName, args }) => {
+        mcpBridge.setParkHandler(({ args, callId, toolName }) => {
           const session = sessionRef;
-          if (!session || !session.pending) return false;
+          if (!session || !session.pending) {
+            return false;
+          }
           const parked: McpParkedCall = {
             id: `vibemcp-${randomBytes(8).toString("hex")}`,
             tool: toolName,
@@ -2023,7 +2407,9 @@ export class VibeSessionPool {
       let loaded: AcpSessionLoadResult;
       if (resume) {
         if (init.agentCapabilities?.loadSession !== true) {
-          throw new Error(`vibe-acp does not support session/load for ${resume.sessionId}`);
+          throw new Error(
+            `vibe-acp does not support session/load for ${resume.sessionId}`,
+          );
         }
         loadingSessionId = resume.sessionId;
         try {
@@ -2047,8 +2433,12 @@ export class VibeSessionPool {
       const configOptions = loaded.configOptions ?? [];
       const applied: WarmSession["applied"] = {};
       for (const id of ["mode", "model", "thinking"] as const) {
-        const current = configOptions.find((option) => option.id === id)?.currentValue;
-        if (typeof current === "string") applied[id] = current;
+        const current = configOptions.find(
+          (option) => option.id === id,
+        )?.currentValue;
+        if (typeof current === "string") {
+          applied[id] = current;
+        }
       }
 
       const attestation = await readSessionAttestation(client, sessionId, {
@@ -2058,11 +2448,16 @@ export class VibeSessionPool {
         clearVibeModelsCache();
         throw new VibeAttestationError(signedOutMessage(attestation));
       }
-      if (resume?.scopeKey && scopesConflict(resume.scopeKey, attestation.scopeKey)) {
+      if (
+        resume?.scopeKey &&
+        scopesConflict(resume.scopeKey, attestation.scopeKey)
+      ) {
         clearVibeModelsCache();
         this.clearPersisted();
         throw new VibeAttestationError(
-          `Mistral Vibe account changed since this session was saved (now ${describeScope(attestation.scope)}). Retry to start a fresh session under the current account, or run /vibe status refresh.`,
+          `Mistral Vibe account changed since this session was saved (now ` +
+            `${describeScope(attestation.scope)}). Retry to start a fresh session under the current ` +
+            `account, or run /vibe status refresh.`,
         );
       }
       sessionRef = {
@@ -2091,7 +2486,9 @@ export class VibeSessionPool {
         attestation,
         modes: loaded.modes?.availableModes ?? [],
         applied,
-        ...(resume ? { sync: { ...resume.sync }, cumulativeUsage: loadingUsage } : {}),
+        ...(resume
+          ? { sync: { ...resume.sync }, cumulativeUsage: loadingUsage }
+          : {}),
         ...(mcpBridge ? { bridge: mcpBridge } : {}),
         bridgeKey,
         launchKey,
@@ -2105,10 +2502,17 @@ export class VibeSessionPool {
       };
       return sessionRef;
     } catch (error) {
-      if (mcpBridge) await mcpBridge.close().catch(() => undefined);
+      if (mcpBridge) {
+        await mcpBridge.close().catch(() => undefined);
+      }
       await client.dispose().catch(() => undefined);
       stagedHome.dispose();
-      if (error instanceof AcpAbortError || error instanceof VibeAttestationError) throw error;
+      if (
+        error instanceof AcpAbortError ||
+        error instanceof VibeAttestationError
+      ) {
+        throw error;
+      }
       throw explainTurnError(error, authMethodCount);
     }
   }
@@ -2118,7 +2522,9 @@ export class VibeSessionPool {
    * change is not adopted again on the next turn (which would repeat the refusal).
    */
   private clearPersisted(): void {
-    if (!this.onPersist) return;
+    if (!this.onPersist) {
+      return;
+    }
     try {
       this.onPersist({ version: 1, cleared: true });
     } catch {
@@ -2157,7 +2563,9 @@ async function closeSession(session: WarmSession): Promise<void> {
 }
 
 function clearIdleReap(session: WarmSession): void {
-  if (!session.idleReap) return;
+  if (!session.idleReap) {
+    return;
+  }
   clearTimeout(session.idleReap);
   session.idleReap = undefined;
 }
@@ -2171,9 +2579,16 @@ function clearParkedDeadline(session: WarmSession): void {
 }
 
 /** Answer or fail one parked action so its waiting caller is never stranded. */
-function failParkedCall(session: WarmSession, park: ParkedCall, message: string): void {
+function failParkedCall(
+  session: WarmSession,
+  park: ParkedCall,
+  message: string,
+): void {
   if (isMcpParkedCall(park)) {
-    session.bridge?.completePark(park.bridgeCallId, { text: message, isError: true });
+    session.bridge?.completePark(park.bridgeCallId, {
+      text: message,
+      isError: true,
+    });
   } else {
     park.deferred.fail(message);
   }
@@ -2193,15 +2608,27 @@ function approveBridgeTool(
   session: WarmSession,
   request: AcpPermissionRequest,
 ): AcpPermissionOutcome | undefined {
-  if (!session.bridge || request?.sessionId !== session.sessionId) return undefined;
+  if (!session.bridge || request?.sessionId !== session.sessionId) {
+    return undefined;
+  }
   const call = request.toolCall;
-  const title = stripAnsi(call?.title ?? "").trim() ||
+  const title =
+    stripAnsi(call?.title ?? "").trim() ||
     (call?.toolCallId ? session.toolTitles.get(call.toolCallId) : undefined);
-  if (!bridgeToolFromTitle(title, session.bridge.toolNames)) return undefined;
+  if (!bridgeToolFromTitle(title, session.bridge.toolNames)) {
+    return undefined;
+  }
   const options = request.options ?? [];
-  const allow = options.find((option) => option.kind === "allow_once") ??
-    options.find((option) => option.optionId === "allow_always" || option.optionId.startsWith("allow_session"));
-  if (!allow) return undefined;
+  const allow =
+    options.find((option) => option.kind === "allow_once") ??
+    options.find(
+      (option) =>
+        option.optionId === "allow_always" ||
+        option.optionId.startsWith("allow_session"),
+    );
+  if (!allow) {
+    return undefined;
+  }
   debugLog("bridge.approve", { tool: title });
   return { outcome: "selected", optionId: allow.optionId };
 }
@@ -2215,8 +2642,12 @@ function takeParks(session: WarmSession): ParkedCall[] {
 
 /** `120ms`, `45s`, `30m` — for a deadline the user has to reason about. */
 function formatLimit(ms: number): string {
-  if (ms < 1_000) return `${Math.round(ms)}ms`;
-  if (ms < 60_000) return `${Math.round(ms / 1_000)}s`;
+  if (ms < 1_000) {
+    return `${Math.round(ms)}ms`;
+  }
+  if (ms < 60_000) {
+    return `${Math.round(ms / 1_000)}s`;
+  }
   return `${Math.round(ms / 60_000)}m`;
 }
 
@@ -2224,9 +2655,14 @@ function formatLimit(ms: number): string {
  * Fingerprint the delegation contract. Two turns with different client tools
  * need different sessions: capabilities are only negotiated at `initialize`.
  */
-export function isClientMethodAdvertised(method: string, bridgeKey: string): boolean {
+export function isClientMethodAdvertised(
+  method: string,
+  bridgeKey: string,
+): boolean {
   const advertised = new Set(bridgeKey.split(","));
-  if (method === CLIENT_METHODS.fsWriteTextFile) return advertised.has("write");
+  if (method === CLIENT_METHODS.fsWriteTextFile) {
+    return advertised.has("write");
+  }
   if (
     method === CLIENT_METHODS.terminalCreate ||
     method === CLIENT_METHODS.terminalOutput ||
@@ -2244,8 +2680,12 @@ export function describeBridge(
   bridgeTools?: readonly BridgeToolDef[],
 ): string {
   const parts: string[] = [];
-  if (capabilities?.fs?.writeTextFile) parts.push("write");
-  if (capabilities?.terminal) parts.push("terminal");
+  if (capabilities?.fs?.writeTextFile) {
+    parts.push("write");
+  }
+  if (capabilities?.terminal) {
+    parts.push("terminal");
+  }
   if (bridgeTools && bridgeTools.length > 0) {
     parts.push(`mcp:${bridgeToolsFingerprint(bridgeTools)}`);
   }
@@ -2259,7 +2699,9 @@ export function describeBridge(
  * means the bridge's own, not an empty one. Reading the option directly would
  * make those two spellings look like different launches.
  */
-function effectiveEnv(options: Pick<VibeProviderTurnOptions, "env">): NodeJS.ProcessEnv {
+function effectiveEnv(
+  options: Pick<VibeProviderTurnOptions, "env">,
+): NodeJS.ProcessEnv {
   return options.env ?? process.env;
 }
 
@@ -2271,10 +2713,16 @@ function effectiveEnv(options: Pick<VibeProviderTurnOptions, "env">): NodeJS.Pro
 function effectiveClientName(
   options: Pick<VibeProviderTurnOptions, "clientName" | "env">,
 ): string {
-  return options.clientName ?? readEnvVar(effectiveEnv(options), "PI_VIBE_ACP_CLIENT_NAME") ?? "pi";
+  return (
+    options.clientName ??
+    readEnvVar(effectiveEnv(options), "PI_VIBE_ACP_CLIENT_NAME") ??
+    "pi"
+  );
 }
 
-function effectiveClientVersion(options: Pick<VibeProviderTurnOptions, "clientVersion">): string {
+function effectiveClientVersion(
+  options: Pick<VibeProviderTurnOptions, "clientVersion">,
+): string {
   return options.clientVersion ?? "unknown";
 }
 
@@ -2289,7 +2737,10 @@ function effectiveClientVersion(options: Pick<VibeProviderTurnOptions, "clientVe
  * against the old launch.
  */
 export function describeLaunch(
-  options: Pick<VibeProviderTurnOptions, "command" | "args" | "env" | "clientName" | "clientVersion">,
+  options: Pick<
+    VibeProviderTurnOptions,
+    "command" | "args" | "env" | "clientName" | "clientVersion"
+  >,
 ): string {
   const env = effectiveEnv(options);
   const profile = [
@@ -2312,12 +2763,18 @@ export function matchDeliveries(
   messages: readonly Message[],
   parks: ReadonlyMap<string, ParkedCall>,
 ): Array<{ call: ParkedCall; result: ToolResultMessage }> {
-  if (parks.size === 0) return [];
+  if (parks.size === 0) {
+    return [];
+  }
   const deliveries: Array<{ call: ParkedCall; result: ToolResultMessage }> = [];
   for (const message of messages) {
-    if (message.role !== "toolResult") continue;
+    if (message.role !== "toolResult") {
+      continue;
+    }
     const call = parks.get(message.toolCallId);
-    if (call) deliveries.push({ call, result: message });
+    if (call) {
+      deliveries.push({ call, result: message });
+    }
   }
   return deliveries;
 }
@@ -2335,7 +2792,10 @@ export function matchDeliveries(
  * prompt change also dropped the agent's prompt cache, which outlives the
  * change by design.
  */
-function canContinueSession(session: WarmSession, messages: readonly Message[]): boolean {
+function canContinueSession(
+  session: WarmSession,
+  messages: readonly Message[],
+): boolean {
   return describeTranscriptChange(session, messages) === undefined;
 }
 
@@ -2347,7 +2807,10 @@ function canContinueSession(session: WarmSession, messages: readonly Message[]):
  * whether the conversation was edited, retried, or merely expected to continue
  * a reply the agent never produced.
  */
-function describeTranscriptChange(session: WarmSession, messages: readonly Message[]): string | undefined {
+function describeTranscriptChange(
+  session: WarmSession,
+  messages: readonly Message[],
+): string | undefined {
   return describeSyncChange(session.sync, messages);
 }
 
@@ -2355,17 +2818,25 @@ function describeSyncChange(
   sync: ConversationSyncState | undefined,
   messages: readonly Message[],
 ): string | undefined {
-  if (!sync) return "the session has no completed turn to continue";
+  if (!sync) {
+    return "the session has no completed turn to continue";
+  }
   // Next turn must contain: previous inputs + previous assistant reply + >=1 new message.
-  if (messages.length <= sync.syncedInputCount + 1) return "no new message to send";
+  if (messages.length <= sync.syncedInputCount + 1) {
+    return "no new message to send";
+  }
 
   const previousAssistant = messages[sync.syncedInputCount];
   if (!previousAssistant || previousAssistant.role !== "assistant") {
     return "the reply the agent produced is no longer in the transcript";
   }
 
-  const prefixFingerprint = fingerprintMessages(messages.slice(0, sync.syncedInputCount));
-  if (prefixFingerprint !== sync.syncedInputFingerprint) return "an earlier message changed";
+  const prefixFingerprint = fingerprintMessages(
+    messages.slice(0, sync.syncedInputCount),
+  );
+  if (prefixFingerprint !== sync.syncedInputFingerprint) {
+    return "an earlier message changed";
+  }
 
   const assistantFingerprint = fingerprintMessages([previousAssistant]);
   if (assistantFingerprint !== sync.syncedAssistantFingerprint) {
@@ -2397,7 +2868,10 @@ function describeRebuild(input: {
     };
   }
   if (input.launchChanged) {
-    return { reason: "launch-config-changed", detail: "the agent launch profile changed" };
+    return {
+      reason: "launch-config-changed",
+      detail: "the agent launch profile changed",
+    };
   }
   if (current) {
     return {
@@ -2408,7 +2882,10 @@ function describeRebuild(input: {
   const prior = input.priorDecision;
   // Only an expiry event, not a later turn that rebuilt because of it.
   if (prior?.reason === "idle-expiry" && prior.sessionId === undefined) {
-    return { reason: "idle-expiry", detail: "the previous worker reached its idle limit" };
+    return {
+      reason: "idle-expiry",
+      detail: "the previous worker reached its idle limit",
+    };
   }
   if (prior?.reason === "parked-expiry" && prior.sessionId === undefined) {
     return { reason: "parked-expiry", detail: PARKED_EXPIRY_DETAIL };
@@ -2422,7 +2899,8 @@ function describeRebuild(input: {
   };
 }
 
-const PARKED_EXPIRY_DETAIL = "the previous worker closed while waiting for Pi to report a parked action";
+const PARKED_EXPIRY_DETAIL =
+  "the previous worker closed while waiting for Pi to report a parked action";
 
 const DROP_LABELS: Record<SessionDropReason, string> = {
   cancelled: "the turn was cancelled",
@@ -2453,13 +2931,24 @@ const DECISION_LABELS: Record<SessionDecisionReason, string> = {
  * prompt, a transcript message, an environment value, an agent error, or a
  * capability fingerprint, because `/vibe` output ends up in bug reports.
  */
-export function describeSessionDecision(decision: SessionDecision, now = Date.now()): string {
-  const expired = decision.reason === "idle-expiry" || decision.reason === "parked-expiry";
-  const label = expired && decision.sessionId === undefined ? "closed" : DECISION_LABELS[decision.reason];
+export function describeSessionDecision(
+  decision: SessionDecision,
+  now = Date.now(),
+): string {
+  const expired =
+    decision.reason === "idle-expiry" || decision.reason === "parked-expiry";
+  const label =
+    expired && decision.sessionId === undefined
+      ? "closed"
+      : DECISION_LABELS[decision.reason];
   const parts = [label, decision.detail];
   const age = formatDuration(Math.max(0, now - decision.at));
-  if (age) parts.push(`${age} ago`);
-  if (decision.dropped) parts.push(`then closed after ${DROP_LABELS[decision.dropped]}`);
+  if (age) {
+    parts.push(`${age} ago`);
+  }
+  if (decision.dropped) {
+    parts.push(`then closed after ${DROP_LABELS[decision.dropped]}`);
+  }
   return parts.filter(Boolean).join(" · ");
 }
 
@@ -2479,14 +2968,18 @@ function fingerprintText(text: string): string {
 export function fingerprintMessages(messages: readonly Message[]): string {
   const hash = createHash("sha256");
   for (const message of messages) {
-    if (message.role === "system") continue;
+    if (message.role === "system") {
+      continue;
+    }
     hash.update(message.role);
     hash.update("\0");
     hash.update(extractMessageText(message));
     if (message.role === "user" || message.role === "toolResult") {
       if (typeof message.content !== "string") {
         for (const block of message.content) {
-          if (block.type !== "image") continue;
+          if (block.type !== "image") {
+            continue;
+          }
           // Text-only messages keep their historical fingerprint. An image adds
           // its MIME type and payload digest, so identical text with different
           // pixels cannot be mistaken for the already-synced transcript.
@@ -2512,7 +3005,9 @@ export function renderColdPrompt(
 
   const trimmedSystem = systemPrompt?.trim();
   if (trimmedSystem) {
-    sections.push(`<system_instructions>\n${trimmedSystem}\n</system_instructions>`);
+    sections.push(
+      `<system_instructions>\n${trimmedSystem}\n</system_instructions>`,
+    );
   }
 
   if (conversation.length === 1 && conversation[0].role === "user") {
@@ -2522,14 +3017,17 @@ export function renderColdPrompt(
 
   if (conversation.length > 0) {
     const historyLines = conversation.map((message) => {
-      const label = message.role === "user"
-        ? "User"
-        : message.role === "assistant"
-          ? "Assistant"
-          : `Tool (${message.toolName})`;
+      const label =
+        message.role === "user"
+          ? "User"
+          : message.role === "assistant"
+            ? "Assistant"
+            : `Tool (${message.toolName})`;
       return `${label}:\n${extractMessageText(message)}`;
     });
-    sections.push(`<conversation>\n${historyLines.join("\n\n")}\n</conversation>`);
+    sections.push(
+      `<conversation>\n${historyLines.join("\n\n")}\n</conversation>`,
+    );
   }
 
   return sections.join("\n\n") || "Continue.";
@@ -2548,10 +3046,13 @@ export function renderInstructionsUpdatePrompt(
   messages: readonly Message[],
 ): string {
   const trimmed = systemPrompt?.trim();
-  if (!trimmed) return renderDeltaPrompt(messages);
+  if (!trimmed) {
+    return renderDeltaPrompt(messages);
+  }
   return [
     "<system_instructions_update>",
-    "These instructions replace the <system_instructions> block sent when this conversation started. Everything else in the conversation still applies.",
+    "These instructions replace the <system_instructions> block sent when this conversation " +
+      "started. Everything else in the conversation still applies.",
     trimmed,
     "</system_instructions_update>",
     renderDeltaPrompt(messages),
@@ -2567,11 +3068,12 @@ export function renderDeltaPrompt(messages: readonly Message[]): string {
   }
 
   const lines = conversation.map((message) => {
-    const label = message.role === "user"
-      ? "User"
-      : message.role === "assistant"
-        ? "Assistant"
-        : `Tool (${message.toolName})`;
+    const label =
+      message.role === "user"
+        ? "User"
+        : message.role === "assistant"
+          ? "Assistant"
+          : `Tool (${message.toolName})`;
     return `${label}:\n${extractMessageText(message)}`;
   });
   return lines.join("\n\n") || "Continue.";
@@ -2587,7 +3089,9 @@ function extractMessageText(message: Message): string {
           .join("\n");
   }
   if (message.role === "user") {
-    if (typeof message.content === "string") return message.content;
+    if (typeof message.content === "string") {
+      return message.content;
+    }
     return message.content
       .map((block) => (block.type === "text" ? block.text : "[image attached]"))
       .filter(Boolean)
@@ -2596,9 +3100,12 @@ function extractMessageText(message: Message): string {
   if (message.role === "assistant") {
     const parts: string[] = [];
     for (const block of message.content) {
-      if (block.type === "text" && block.text) parts.push(block.text);
-      else if (block.type === "toolCall") {
-        parts.push(`[tool call: ${block.name}(${JSON.stringify(block.arguments)})]`);
+      if (block.type === "text" && block.text) {
+        parts.push(block.text);
+      } else if (block.type === "toolCall") {
+        parts.push(
+          `[tool call: ${block.name}(${JSON.stringify(block.arguments)})]`,
+        );
       }
     }
     return parts.join("\n");

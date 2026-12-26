@@ -23,7 +23,12 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { flushVibeTeardowns, readVibeDoctor, runVibeTask } from "../extensions/lib/vibe.js";
+
+import {
+  flushVibeTeardowns,
+  readVibeDoctor,
+  runVibeTask,
+} from "../extensions/lib/vibe.js";
 
 const cwd = process.cwd();
 /** Abort this long into turn 3 if no assistant text has arrived yet. */
@@ -42,23 +47,32 @@ function fail(message: string): never {
  */
 function childPids(): string[] | undefined {
   try {
-    return execFileSync("pgrep", ["-P", String(process.pid)], { encoding: "utf8" })
+    return execFileSync("pgrep", ["-P", String(process.pid)], {
+      encoding: "utf8",
+    })
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean);
   } catch (error) {
     // `pgrep` exits 1 when nothing matched, which is the healthy case.
-    if ((error as { status?: number }).status === 1) return [];
+    if ((error as { status?: number }).status === 1) {
+      return [];
+    }
     return undefined;
   }
 }
 
 /** Wait briefly for killed children to be reaped before calling them leaked. */
-async function childrenAfterExit(timeoutMs = 2_000): Promise<string[] | undefined> {
+async function childrenAfterExit(
+  timeoutMs = 2_000,
+): Promise<string[] | undefined> {
   const deadline = Date.now() + timeoutMs;
   let remaining = childPids();
   while (remaining && remaining.length > 0 && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // eslint-disable-next-line no-await-in-loop -- Polling waits between checks.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
     remaining = childPids();
   }
   return remaining;
@@ -73,7 +87,9 @@ console.log("auth methods:", doctor.authMethods);
 console.log("staged auth status:", doctor.attestation?.authStatus);
 console.log(
   "options:",
-  doctor.configOptions.map((option) => `${option.id}=${String(option.currentValue)}`),
+  doctor.configOptions.map(
+    (option) => `${option.id}=${String(option.currentValue)}`,
+  ),
 );
 const stagedAuth = doctor.attestation?.authStatus;
 if (stagedAuth && !stagedAuth.authenticated) {
@@ -98,8 +114,12 @@ console.log("stopReason:", result.stopReason, "cancelled:", result.cancelled);
 console.log("usage:", result.usage);
 console.log("wall:", `${Date.now() - startedAt}ms`);
 
-if (!result.text) fail("Vibe returned no assistant text");
-if (result.stopReason !== "end_turn") fail(`stop reason ${result.stopReason}`);
+if (!result.text) {
+  fail("Vibe returned no assistant text");
+}
+if (result.stopReason !== "end_turn") {
+  fail(`stop reason ${result.stopReason}`);
+}
 
 // --- 3. turn 2/3: a tool call that is actually approved and executed ------
 // Neither a tool-call title nor assistant text proves that the command ran.
@@ -120,20 +140,42 @@ try {
       // Approve only this command's own pattern: a session grant on it, never a
       // permanent one, and never a request about something else.
       const ownPattern = title === command || title === `bash: ${command}`;
-      if (!ownPattern || !/^Approve for the rest of this session\? \(".*"\)$/.test(scope)) return false;
+      if (
+        !ownPattern ||
+        !/^Approve for the rest of this session\? \(".*"\)$/.test(scope)
+      ) {
+        return false;
+      }
       approved = true;
       return true;
     },
     timeoutMs: TIMEOUT_MS,
   });
-  console.log("toolCalls:", toolRun.toolCalls, "stopReason:", toolRun.stopReason);
-  if (!approved) fail("approve probe: no matching session-scoped permission request was approved");
-  if (toolRun.stopReason !== "end_turn") fail(`approve probe: stop reason ${toolRun.stopReason}`);
-  const actual = await readFile(join(scratch, marker), "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-    return undefined;
-  });
-  if (actual !== "vibe-ok") fail("approve probe: the expected marker was not written");
+  console.log(
+    "toolCalls:",
+    toolRun.toolCalls,
+    "stopReason:",
+    toolRun.stopReason,
+  );
+  if (!approved) {
+    fail(
+      "approve probe: no matching session-scoped permission request was approved",
+    );
+  }
+  if (toolRun.stopReason !== "end_turn") {
+    fail(`approve probe: stop reason ${toolRun.stopReason}`);
+  }
+  const actual = await readFile(join(scratch, marker), "utf8").catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") {
+        throw error;
+      }
+      return undefined;
+    },
+  );
+  if (actual !== "vibe-ok") {
+    fail("approve probe: the expected marker was not written");
+  }
 } finally {
   await rm(scratch, { recursive: true, force: true });
 }
@@ -152,7 +194,9 @@ let abortAt = 0;
 // silent: first-token latency is a few seconds, so a short timer would abort
 // during startup every time and quietly test the wrong path.
 const doAbort = (): void => {
-  if (abortAt !== 0) return;
+  if (abortAt !== 0) {
+    return;
+  }
   abortAt = Date.now();
   controller.abort();
 };
@@ -160,12 +204,15 @@ const fallback = setTimeout(doAbort, ABORT_FALLBACK_MS);
 const cancelStartedAt = Date.now();
 const cancelled = await runVibeTask({
   cwd,
-  prompt: "Count from 1 to 50, one number per line, with a short sentence after each number.",
+  prompt:
+    "Count from 1 to 50, one number per line, with a short sentence after each number.",
   permission: "deny",
   timeoutMs: TIMEOUT_MS,
   signal: controller.signal,
   onProgress: (progress) => {
-    if (abortAt !== 0 || !progress.text) return;
+    if (abortAt !== 0 || !progress.text) {
+      return;
+    }
     abortedOnText = true;
     doAbort();
   },
@@ -186,13 +233,23 @@ console.log(
   "answered before abort:",
   abortedOnText,
 );
-if (!cancelled.cancelled) fail("cancel probe: the run was not reported as cancelled");
-if (cancelled.stopReason !== "cancelled") fail(`cancel probe: stop reason ${cancelled.stopReason}`);
-if (abortAt === 0) fail("cancel probe: the abort was never sent");
-if (ackMs > ABORT_GRACE_MS) {
-  fail(`cancel probe: the abort took ${ackMs}ms to land, so it sat out the grace window`);
+if (!cancelled.cancelled) {
+  fail("cancel probe: the run was not reported as cancelled");
 }
-if (!abortedOnText) fail("cancel probe: no assistant text arrived before the fallback abort");
+if (cancelled.stopReason !== "cancelled") {
+  fail(`cancel probe: stop reason ${cancelled.stopReason}`);
+}
+if (abortAt === 0) {
+  fail("cancel probe: the abort was never sent");
+}
+if (ackMs > ABORT_GRACE_MS) {
+  fail(
+    `cancel probe: the abort took ${ackMs}ms to land, so it sat out the grace window`,
+  );
+}
+if (!abortedOnText) {
+  fail("cancel probe: no assistant text arrived before the fallback abort");
+}
 
 // runVibeTask delivers the cancellation before its deferred closeSession +
 // dispose finish; wait for that teardown rather than racing a short sleep.
@@ -202,7 +259,9 @@ if (!childrenBefore || !childrenAfter) {
   console.log("orphan check skipped: pgrep unavailable");
 } else {
   const leaked = childrenAfter.filter((pid) => !childrenBefore.includes(pid));
-  if (leaked.length > 0) fail(`cancel probe left child process(es) running: ${leaked.join(", ")}`);
+  if (leaked.length > 0) {
+    fail(`cancel probe left child process(es) running: ${leaked.join(", ")}`);
+  }
   console.log("orphan check: no child processes left running");
 }
 

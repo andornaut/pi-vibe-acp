@@ -1,6 +1,10 @@
 import type { Message } from "@earendil-works/pi-ai";
+
 import { readEnvVar } from "./env.js";
-import { CUMULATIVE_USAGE_VERSIONS, PER_TURN_USAGE_VERSIONS } from "./usage-version.js";
+import {
+  CUMULATIVE_USAGE_VERSIONS,
+  PER_TURN_USAGE_VERSIONS,
+} from "./usage-version.js";
 
 /**
  * Ledger for everything the ACP transport cannot honor verbatim.
@@ -42,18 +46,35 @@ export interface DisclosureSinkOptions {
 }
 
 /** Whether strict mode refuses any degradation instead of disclosing it. */
-export function strictDisclosures(env: NodeJS.ProcessEnv = process.env): boolean {
+export function strictDisclosures(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
   return readEnvVar(env, STRICT_DISCLOSURES_ENV)?.trim() === "1";
 }
 
 /** Validate a custom session entry read back from Pi's session manager. */
-export function parseDisclosureRecord(data: unknown): DisclosureRecord | undefined {
-  if (!data || typeof data !== "object") return undefined;
+export function parseDisclosureRecord(
+  data: unknown,
+): DisclosureRecord | undefined {
+  if (!data || typeof data !== "object") {
+    return undefined;
+  }
   const value = data as Partial<DisclosureRecord>;
-  if (typeof value.key !== "string" || !value.key) return undefined;
-  if (typeof value.message !== "string" || !value.message) return undefined;
-  if (value.surface !== "screen" && value.surface !== "log") return undefined;
-  if (typeof value.timestamp !== "number" || !Number.isFinite(value.timestamp)) return undefined;
+  if (typeof value.key !== "string" || !value.key) {
+    return undefined;
+  }
+  if (typeof value.message !== "string" || !value.message) {
+    return undefined;
+  }
+  if (value.surface !== "screen" && value.surface !== "log") {
+    return undefined;
+  }
+  if (
+    typeof value.timestamp !== "number" ||
+    !Number.isFinite(value.timestamp)
+  ) {
+    return undefined;
+  }
   return {
     key: value.key,
     message: value.message,
@@ -68,8 +89,11 @@ export class DisclosureLedger {
 
   /** Forget which notices were shown for a Pi session (or all sessions). */
   reset(sessionId?: string): void {
-    if (sessionId === undefined) this.seen.clear();
-    else this.seen.delete(sessionId);
+    if (sessionId === undefined) {
+      this.seen.clear();
+    } else {
+      this.seen.delete(sessionId);
+    }
   }
 
   /** Keys already shown or recorded for a session, for `/vibe` and tests. */
@@ -79,7 +103,9 @@ export class DisclosureLedger {
 
   private markSeen(sessionId: string, key: string): boolean {
     const seen = this.seen.get(sessionId) ?? new Set<string>();
-    if (seen.has(key)) return false;
+    if (seen.has(key)) {
+      return false;
+    }
     seen.add(key);
     this.seen.set(sessionId, seen);
     return true;
@@ -98,16 +124,31 @@ export class DisclosureLedger {
     // Log-only standing facts (unknown usage version, etc.) are recorded once
     // per session; per-event screen disclosures record every occurrence and
     // only notify once per session and cause.
-    if (disclosure.surface === "log" && dedupe && !this.markSeen(scope, disclosure.key)) {
-      if (options.strict) throw new Error(disclosure.message);
+    if (
+      disclosure.surface === "log" &&
+      dedupe &&
+      !this.markSeen(scope, disclosure.key)
+    ) {
+      if (options.strict) {
+        throw new Error(disclosure.message);
+      }
       return;
     }
     options.record?.(record);
-    if (options.strict) throw new Error(disclosure.message);
-    if (disclosure.surface === "log") return;
-    if (dedupe && !this.markSeen(scope, disclosure.key)) return;
-    if (options.notify) options.notify(disclosure.message);
-    else console.warn(`[pi-vibe-acp] ${disclosure.message}`);
+    if (options.strict) {
+      throw new Error(disclosure.message);
+    }
+    if (disclosure.surface === "log") {
+      return;
+    }
+    if (dedupe && !this.markSeen(scope, disclosure.key)) {
+      return;
+    }
+    if (options.notify) {
+      options.notify(disclosure.message);
+    } else {
+      console.warn(`[pi-vibe-acp] ${disclosure.message}`);
+    }
   }
 }
 
@@ -130,17 +171,21 @@ export function thinkingLevelClampedDisclosure(
     detail: { model: modelId, requested, applied: applied ?? null },
     message: applied
       ? `Mistral Vibe model ${modelId} does not offer thinking level "${requested}"; Pi snapped it to "${applied}".`
-      : `Mistral Vibe model ${modelId} does not offer thinking level "${requested}"; the request was sent without a thinking level, so Vibe's staged default applies.`,
+      : `Mistral Vibe model ${modelId} does not offer thinking level "${requested}"; the request was ` +
+        `sent without a thinking level, so Vibe's staged default applies.`,
   };
 }
 
-export function promptSectionsStrippedDisclosure(sections: readonly string[]): Disclosure {
+export function promptSectionsStrippedDisclosure(
+  sections: readonly string[],
+): Disclosure {
   return {
     key: "vibe-prompt-sections-stripped",
     surface: "screen",
     detail: { sections: [...sections] },
     message:
-      `Pi's prompt sections (${sections.join(", ")}) were dropped before sending to Vibe because the MCP bridge is off; ` +
+      `Pi's prompt sections (${sections.join(", ")}) were dropped before sending to Vibe because the ` +
+      `MCP bridge is off; ` +
       "Vibe's model does not see Pi's tool inventory or tool rules.",
   };
 }
@@ -152,8 +197,9 @@ export function promptImagesFlattenedDisclosure(count: number): Disclosure {
     detail: { images: count },
     message:
       `${count} image${count === 1 ? "" : "s"} attached to the conversation reached Vibe only as text placeholders ` +
-      '("[image attached]" / "[image output]"); no ACP image block accompanied ' +
-      (count === 1 ? "it." : "them."),
+      `("[image attached]" / "[image output]"); no ACP image block accompanied ${
+        count === 1 ? "it." : "them."
+      }`,
   };
 }
 
@@ -161,7 +207,8 @@ export function toolResultImagesOmittedDisclosure(
   count: number,
   transport: "mcp" | "client",
 ): Disclosure {
-  const label = transport === "mcp" ? "the MCP bridge" : "the ACP client tool response";
+  const label =
+    transport === "mcp" ? "the MCP bridge" : "the ACP client tool response";
   return {
     key: `vibe-tool-result-images-omitted:${transport}`,
     surface: "screen",
@@ -178,12 +225,15 @@ export function promptThinkingOmittedDisclosure(count: number): Disclosure {
     surface: "screen",
     detail: { messages: count },
     message:
-      `${count} prior assistant thinking block${count === 1 ? "" : "s"} were omitted when Pi replayed the conversation to Vibe; ` +
+      `${count} prior assistant thinking block${count === 1 ? "" : "s"} were omitted when Pi replayed ` +
+      `the conversation to Vibe; ` +
       "ACP has no role-preserving history import.",
   };
 }
 
-export function unqualifiedUsageVersionDisclosure(agentVersion: string | undefined): Disclosure {
+export function unqualifiedUsageVersionDisclosure(
+  agentVersion: string | undefined,
+): Disclosure {
   const label = agentVersion?.trim() || "unknown";
   return {
     key: `vibe-unqualified-usage-version:${label}`,
@@ -196,8 +246,10 @@ export function unqualifiedUsageVersionDisclosure(agentVersion: string | undefin
       assumedSemantics: "per-turn-delta",
     },
     message:
-      `Mistral Vibe ACP reported unverified version "${label}" (verified usage formats: cumulative ${[...CUMULATIVE_USAGE_VERSIONS].join(", ")}; ` +
-      `per-turn ${[...PER_TURN_USAGE_VERSIONS].join(", ")}); counters are reconciled by shape and this version is flagged unverified.`,
+      `Mistral Vibe ACP reported unverified version "${label}" (verified usage formats: cumulative ` +
+      `${[...CUMULATIVE_USAGE_VERSIONS].join(", ")}; ` +
+      (`per-turn ${[...PER_TURN_USAGE_VERSIONS].join(", ")}); counters are reconciled by shape and ` +
+        `this version is flagged unverified.`),
   };
 }
 
@@ -256,20 +308,31 @@ export interface PromptOmissions {
  * of those placeholders accompanied by real ACP image blocks, so only the
  * remainder is a flattening omission. Assistant thinking blocks are still skipped.
  */
-export function promptOmissions(messages: readonly Message[], sentImages = 0): PromptOmissions {
+export function promptOmissions(
+  messages: readonly Message[],
+  sentImages = 0,
+): PromptOmissions {
   let images = 0;
   let thinkingBlocks = 0;
   for (const message of messages) {
-    if (message.role === "system") continue;
+    if (message.role === "system") {
+      continue;
+    }
     if (message.role === "assistant") {
       for (const block of message.content) {
-        if (block.type === "thinking") thinkingBlocks += 1;
+        if (block.type === "thinking") {
+          thinkingBlocks += 1;
+        }
       }
       continue;
     }
-    if (typeof message.content === "string") continue;
+    if (typeof message.content === "string") {
+      continue;
+    }
     for (const block of message.content) {
-      if (block.type !== "text") images += 1;
+      if (block.type !== "text") {
+        images += 1;
+      }
     }
   }
   return { images: Math.max(0, images - sentImages), thinkingBlocks };
@@ -281,31 +344,57 @@ export function emitPromptOmissions(
   onDisclosure: ((disclosure: Disclosure) => void) | undefined,
   sentImages = 0,
 ): void {
-  if (!onDisclosure) return;
+  if (!onDisclosure) {
+    return;
+  }
   const { images, thinkingBlocks } = promptOmissions(messages, sentImages);
-  if (images > 0) onDisclosure(promptImagesFlattenedDisclosure(images));
-  if (thinkingBlocks > 0) onDisclosure(promptThinkingOmittedDisclosure(thinkingBlocks));
+  if (images > 0) {
+    onDisclosure(promptImagesFlattenedDisclosure(images));
+  }
+  if (thinkingBlocks > 0) {
+    onDisclosure(promptThinkingOmittedDisclosure(thinkingBlocks));
+  }
 }
 
 /** Pi `SimpleStreamOptions` controls Vibe ACP cannot honor; returns the ones set. */
-export function unsupportedControls(options: {
-  temperature?: number;
-  maxTokens?: number;
-  samplingParams?: object;
-  toolChoice?: unknown;
-  deferred?: unknown;
-  thinkingBudgets?: object;
-} | undefined): string[] {
-  if (!options) return [];
+export function unsupportedControls(
+  options:
+    | {
+        temperature?: number;
+        maxTokens?: number;
+        samplingParams?: object;
+        toolChoice?: unknown;
+        deferred?: unknown;
+        thinkingBudgets?: object;
+      }
+    | undefined,
+): string[] {
+  if (!options) {
+    return [];
+  }
   const controls: string[] = [];
-  if (typeof options.temperature === "number") controls.push("temperature");
-  if (typeof options.maxTokens === "number" && options.maxTokens > 0) controls.push("maxTokens");
-  if (options.samplingParams && Object.keys(options.samplingParams).length > 0) {
+  if (typeof options.temperature === "number") {
+    controls.push("temperature");
+  }
+  if (typeof options.maxTokens === "number" && options.maxTokens > 0) {
+    controls.push("maxTokens");
+  }
+  if (
+    options.samplingParams &&
+    Object.keys(options.samplingParams).length > 0
+  ) {
     controls.push("samplingParams");
   }
-  if (options.toolChoice !== undefined) controls.push("toolChoice");
-  if (options.deferred !== undefined) controls.push("deferred");
-  if (options.thinkingBudgets && Object.keys(options.thinkingBudgets).length > 0) {
+  if (options.toolChoice !== undefined) {
+    controls.push("toolChoice");
+  }
+  if (options.deferred !== undefined) {
+    controls.push("deferred");
+  }
+  if (
+    options.thinkingBudgets &&
+    Object.keys(options.thinkingBudgets).length > 0
+  ) {
     controls.push("thinkingBudgets");
   }
   return controls;

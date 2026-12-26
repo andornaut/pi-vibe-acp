@@ -284,8 +284,7 @@ export interface AcpPermissionRequest {
 }
 
 export type AcpPermissionOutcome =
-  | { outcome: "selected"; optionId: string }
-  | { outcome: "cancelled" };
+  { outcome: "selected"; optionId: string } | { outcome: "cancelled" };
 
 /** `session/update` payloads. `sessionUpdate` is the discriminator. */
 export interface AcpSessionUpdate {
@@ -319,9 +318,14 @@ export interface AcpUsageUpdateMeta {
   lastTurnTotalTokens?: number;
 }
 
-export function readUsageMeta(update: AcpSessionUpdate): AcpUsageUpdateMeta | undefined {
-  const raw = update.fieldMeta ?? (update as { _meta?: Record<string, unknown> })._meta;
-  if (!raw || typeof raw !== "object") return undefined;
+export function readUsageMeta(
+  update: AcpSessionUpdate,
+): AcpUsageUpdateMeta | undefined {
+  const raw =
+    update.fieldMeta ?? (update as { _meta?: Record<string, unknown> })._meta;
+  if (!raw || typeof raw !== "object") {
+    return undefined;
+  }
   return raw as AcpUsageUpdateMeta;
 }
 
@@ -341,7 +345,9 @@ export function supportsImagePrompt(init: AcpInitializeResult): boolean {
 /** `session/close` exists in v1 only when the agent advertises it. */
 export function supportsSessionClose(init: AcpInitializeResult): boolean {
   const sessionCapabilities = init.agentCapabilities?.sessionCapabilities;
-  if (!sessionCapabilities || typeof sessionCapabilities !== "object") return false;
+  if (!sessionCapabilities || typeof sessionCapabilities !== "object") {
+    return false;
+  }
   const close = (sessionCapabilities as Record<string, unknown>).close;
   return typeof close === "object" && close !== null;
 }

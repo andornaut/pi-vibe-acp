@@ -1,4 +1,8 @@
-import { isRetryableAssistantError, type AssistantMessage } from "@earendil-works/pi-ai";
+import {
+  type AssistantMessage,
+  isRetryableAssistantError,
+} from "@earendil-works/pi-ai";
+
 import { VIBE_API_ID, VIBE_PROVIDER_ID } from "./provider-models.js";
 
 /**
@@ -10,7 +14,7 @@ import { VIBE_API_ID, VIBE_PROVIDER_ID } from "./provider-models.js";
  * is the whole decision, also for a turn the agent already accepted.
  *
  * Ask Pi rather than copy its pattern list, which grows with every pi-ai
- * release; `tests/retry-classification.test.ts` pins where each failure lands.
+ * release; `test/retry-classification.test.ts` pins where each failure lands.
  */
 export function piRetriesFailure(errorMessage: string): boolean {
   const message: AssistantMessage = {

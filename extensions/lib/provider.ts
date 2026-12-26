@@ -1,12 +1,12 @@
 import {
-  clampThinkingLevel,
-  createAssistantMessageEventStream,
-  createProvider,
-  getCurrentTools,
   type Api,
   type AssistantMessage,
   type AssistantMessageEventStream,
   type AuthContext,
+  clampThinkingLevel,
+  createAssistantMessageEventStream,
+  createProvider,
+  getCurrentTools,
   type Message,
   type Model,
   type ModelThinkingLevel,
@@ -16,7 +16,20 @@ import {
   type ToolCall,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
+
 import { bridgeAgentDir } from "./agent-dir.js";
+import { debugLog } from "./debug.js";
+import {
+  type Disclosure,
+  DisclosureLedger,
+  type DisclosureRecord,
+  promptSectionsStrippedDisclosure,
+  strictDisclosures,
+  thinkingLevelClampedDisclosure,
+  unsupportedControlDisclosure,
+  unsupportedControls,
+} from "./disclosures.js";
+import { readEnvVar } from "./env.js";
 import type { AcpClientCapabilities } from "./protocol.js";
 import {
   discoverVibeModels,
@@ -26,26 +39,20 @@ import {
   VIBE_PROVIDER_ID,
   type VibeModel,
 } from "./provider-models.js";
-import { VibeSessionPool, type VibeProviderTurnResult } from "./provider-session.js";
-import { debugLog } from "./debug.js";
-import { readEnvVar } from "./env.js";
-import { formatDuration, previewText } from "./render.js";
-import { buildVibeSystemPrompt, strippedPromptSections } from "./system-prompt.js";
+import type {
+  VibeProviderTurnResult,
+  VibeSessionPool,
+} from "./provider-session.js";
 import {
-  DisclosureLedger,
-  promptSectionsStrippedDisclosure,
-  strictDisclosures,
-  thinkingLevelClampedDisclosure,
-  unsupportedControlDisclosure,
-  unsupportedControls,
-  type Disclosure,
-  type DisclosureRecord,
-} from "./disclosures.js";
-import {
-  projectBridgeTools,
   type BridgeToolDef,
+  projectBridgeTools,
   type ProviderToolSource,
 } from "./provider-tools.js";
+import { formatDuration, previewText } from "./render.js";
+import {
+  buildVibeSystemPrompt,
+  strippedPromptSections,
+} from "./system-prompt.js";
 import { estimateTokens } from "./tokens.js";
 import { VIBE_PERMISSIONS, type VibePermission } from "./vibe.js";
 
@@ -80,7 +87,11 @@ export interface VibeProviderRuntimeSettings {
 
 export interface VibeProviderUiBridge {
   hasUI: () => boolean;
-  confirm?: (title: string, message: string, opts?: { signal?: AbortSignal }) => Promise<boolean>;
+  confirm?: (
+    title: string,
+    message: string,
+    opts?: { signal?: AbortSignal },
+  ) => Promise<boolean>;
   setStatus?: (key: string, text: string | undefined) => void;
   /** Show a disclosure notice (once per session per cause). */
   notify?: (message: string) => void;
@@ -113,32 +124,55 @@ export interface CreateVibeProviderOptions {
   agentDir?: string;
 }
 
-async function readProviderEnv(ctx: AuthContext): Promise<ProviderEnv | undefined> {
+async function readProviderEnv(
+  ctx: AuthContext,
+): Promise<ProviderEnv | undefined> {
   const env: ProviderEnv = {};
   await Promise.all(
     PROVIDER_ENV_NAMES.map(async (name) => {
       const value = await ctx.env(name);
-      if (value !== undefined) env[name] = value;
+      if (value !== undefined) {
+        env[name] = value;
+      }
     }),
   );
   return Object.keys(env).length ? env : undefined;
 }
 
-function parsePermissionEnv(raw: string | undefined): VibePermission | undefined {
-  if (!raw) return undefined;
+function parsePermissionEnv(
+  raw: string | undefined,
+): VibePermission | undefined {
+  if (!raw) {
+    return undefined;
+  }
   const trimmed = raw.trim() as VibePermission;
   return VIBE_PERMISSIONS.includes(trimmed) ? trimmed : undefined;
 }
 
-function enabledSetting(explicit: boolean | undefined, raw: string | undefined): boolean {
-  if (typeof explicit === "boolean") return explicit;
+function enabledSetting(
+  explicit: boolean | undefined,
+  raw: string | undefined,
+): boolean {
+  if (typeof explicit === "boolean") {
+    return explicit;
+  }
   const normalized = raw?.trim().toLowerCase();
-  if (!normalized) return true;
-  return normalized !== "0" && normalized !== "false" && normalized !== "off" && normalized !== "no";
+  if (!normalized) {
+    return true;
+  }
+  return (
+    normalized !== "0" &&
+    normalized !== "false" &&
+    normalized !== "off" &&
+    normalized !== "no"
+  );
 }
 
 /** Whether the MCP bridge is on for this turn: explicit setting, then env, default on. */
-export function bridgeEnabled(settings: VibeProviderRuntimeSettings, env: NodeJS.ProcessEnv): boolean {
+export function bridgeEnabled(
+  settings: VibeProviderRuntimeSettings,
+  env: NodeJS.ProcessEnv,
+): boolean {
   return enabledSetting(settings.bridge, readEnvVar(env, "PI_VIBE_ACP_BRIDGE"));
 }
 
@@ -147,13 +181,22 @@ export function bridgeOnlyEnabled(
   settings: VibeProviderRuntimeSettings,
   env: NodeJS.ProcessEnv,
 ): boolean {
-  return enabledSetting(settings.bridgeOnly, readEnvVar(env, "PI_VIBE_ACP_BRIDGE_ONLY"));
+  return enabledSetting(
+    settings.bridgeOnly,
+    readEnvVar(env, "PI_VIBE_ACP_BRIDGE_ONLY"),
+  );
 }
 
-function setEnvValue(env: NodeJS.ProcessEnv, name: string, value: string): void {
+function setEnvValue(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  value: string,
+): void {
   const wanted = name.toUpperCase();
   for (const key of Object.keys(env)) {
-    if (key.toUpperCase() === wanted) delete env[key];
+    if (key.toUpperCase() === wanted) {
+      delete env[key];
+    }
   }
   env[name] = value;
 }
@@ -176,22 +219,30 @@ export function applyBridgeOnlyEnv(
       const parsed = JSON.parse(rawPaths);
       if (Array.isArray(parsed)) {
         for (const entry of parsed) {
-          if (typeof entry === "string" && entry) paths.push(entry);
+          if (typeof entry === "string" && entry) {
+            paths.push(entry);
+          }
         }
       }
     } catch {
       // Vibe parses this list as JSON; an unreadable value was already ignored.
     }
   }
-  if (!paths.includes(agentDir)) paths.push(agentDir);
+  if (!paths.includes(agentDir)) {
+    paths.push(agentDir);
+  }
   setEnvValue(env, "VIBE_DEFAULT_AGENT", BRIDGE_ONLY_AGENT_NAME);
   setEnvValue(env, "VIBE_AGENT_PATHS", JSON.stringify(paths));
   return env;
 }
 
 /** Project the transcript's current Pi tools into bridge definitions. */
-export function bridgeToolsForMessages(messages: readonly Message[]): BridgeToolDef[] {
-  return projectBridgeTools(getCurrentTools(messages) as unknown as ProviderToolSource[]);
+export function bridgeToolsForMessages(
+  messages: readonly Message[],
+): BridgeToolDef[] {
+  return projectBridgeTools(
+    getCurrentTools(messages) as unknown as ProviderToolSource[],
+  );
 }
 
 function resolveThinkingLevel(
@@ -201,9 +252,13 @@ function resolveThinkingLevel(
   const reasoning = options?.reasoning;
   // No explicit level means Pi did not pick one: leave Vibe's own thinking
   // setting alone rather than overwriting a preference the user set in the CLI.
-  if (!reasoning) return {};
+  if (!reasoning) {
+    return {};
+  }
   const mapped = model.thinkingLevelMap?.[reasoning];
-  if (typeof mapped === "string" && mapped) return { value: mapped };
+  if (typeof mapped === "string" && mapped) {
+    return { value: mapped };
+  }
   // An explicit level this model does not offer used to send nothing, which
   // left Vibe at whatever `~/.vibe/config.toml` persisted — so asking for
   // "low" against a model that only has off/high ran at high. Snap to the
@@ -212,7 +267,10 @@ function resolveThinkingLevel(
   const snapped = clampThinkingLevel(model, reasoning as ModelThinkingLevel);
   const snappedValue = model.thinkingLevelMap?.[snapped];
   if (typeof snappedValue === "string" && snappedValue) {
-    return { value: snappedValue, clamped: { requested: reasoning, applied: snapped } };
+    return {
+      value: snappedValue,
+      clamped: { requested: reasoning, applied: snapped },
+    };
   }
   return { clamped: { requested: reasoning } };
 }
@@ -228,9 +286,15 @@ function resolveThinkingLevel(
 export function availableToolNames(messages: readonly Message[]): Set<string> {
   const names = new Set<string>();
   for (const message of messages) {
-    if (message.role !== "system") continue;
-    for (const tool of message.toolsAdded ?? []) names.add(tool.name);
-    for (const removed of message.toolsRemoved ?? []) names.delete(removed.name);
+    if (message.role !== "system") {
+      continue;
+    }
+    for (const tool of message.toolsAdded ?? []) {
+      names.add(tool.name);
+    }
+    for (const removed of message.toolsRemoved ?? []) {
+      names.delete(removed.name);
+    }
   }
   return names;
 }
@@ -243,7 +307,9 @@ export function availableToolNames(messages: readonly Message[]): Set<string> {
  * Writes and shell commands are the actions with side effects, so those become
  * Pi tool calls that Pi approves, logs, and renders like any other.
  */
-export function deriveCapabilities(messages: readonly Message[]): AcpClientCapabilities | undefined {
+export function deriveCapabilities(
+  messages: readonly Message[],
+): AcpClientCapabilities | undefined {
   return capabilitiesFromToolNames(availableToolNames(messages));
 }
 
@@ -255,12 +321,16 @@ export function deriveCapabilities(messages: readonly Message[]): AcpClientCapab
  * was opened with match the ones the turn will offer, and a mismatch throws
  * away the handshake the user already waited through.
  */
-export function capabilitiesFromToolNames(names: ReadonlySet<string>): AcpClientCapabilities | undefined {
+export function capabilitiesFromToolNames(
+  names: ReadonlySet<string>,
+): AcpClientCapabilities | undefined {
   const capabilities: AcpClientCapabilities = {
     fs: names.has("write") ? { writeTextFile: true } : undefined,
     terminal: names.has("bash"),
   };
-  if (!capabilities.fs && !capabilities.terminal) return undefined;
+  if (!capabilities.fs && !capabilities.terminal) {
+    return undefined;
+  }
   return capabilities;
 }
 
@@ -281,9 +351,14 @@ function applyTurnUsage(
   messages: readonly Message[],
 ): void {
   const replyEstimate = estimateTokens(output);
-  const occupied = result.contextTokens ?? (result.cancelled
-    ? 0
-    : messages.reduce((sum, message) => sum + estimateTokens(message), replyEstimate));
+  const occupied =
+    result.contextTokens ??
+    (result.cancelled
+      ? 0
+      : messages.reduce(
+          (sum, message) => sum + estimateTokens(message),
+          replyEstimate,
+        ));
   // Pi uses totalTokens for the meter and input + cacheRead for silent
   // overflow detection. Neither may carry Vibe's multi-call spend. ACP
   // reports only combined occupancy, so estimate the visible reply portion
@@ -306,7 +381,9 @@ export type VibeProviderHandle = Provider<typeof VIBE_API_ID> & {
   setEnv(env: NodeJS.ProcessEnv | undefined): void;
 };
 
-export function createVibeProvider(deps: CreateVibeProviderOptions): VibeProviderHandle {
+export function createVibeProvider(
+  deps: CreateVibeProviderOptions,
+): VibeProviderHandle {
   return createVibeRuntime(deps).provider;
 }
 
@@ -321,7 +398,10 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
   // Read this overlay through `readEnvVar`, not `env.NAME`: spreading
   // `process.env` drops the Windows proxy's case folding, so the real key may be
   // spelled `Path` while `env.PATH` is undefined.
-  const mergedEnv = (): NodeJS.ProcessEnv => ({ ...process.env, ...lastProviderEnv });
+  const mergedEnv = (): NodeJS.ProcessEnv => ({
+    ...process.env,
+    ...lastProviderEnv,
+  });
   const disclosureLedger = new DisclosureLedger();
 
   const disclose = (
@@ -359,20 +439,29 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
     const env = mergedEnv();
     const settings = deps.getSettings();
     const configuredPermission =
-      settings.permission ?? parsePermissionEnv(readEnvVar(env, "PI_VIBE_ACP_PERMISSION"));
+      settings.permission ??
+      parsePermissionEnv(readEnvVar(env, "PI_VIBE_ACP_PERMISSION"));
     const bridge = bridgeEnabled(settings, env);
     const bridgeOnly = bridge && bridgeOnlyEnabled(settings, env);
-    if (bridgeOnly) applyBridgeOnlyEnv(env, deps.agentDir);
+    if (bridgeOnly) {
+      applyBridgeOnlyEnv(env, deps.agentDir);
+    }
     const resolvedThinking = resolveThinkingLevel(model, options);
     return {
       env,
       hasUI: deps.ui?.hasUI() ?? false,
       // Bridged Pi tools are answered before this applies. In bridge-only mode
       // nothing else should ask, so a request is refused; otherwise it is shown.
-      permission: configuredPermission ?? (bridgeOnly || !deps.ui?.hasUI() ? "deny" : "ask"),
-      mode: settings.mode ?? (readEnvVar(env, "PI_VIBE_ACP_MODE")?.trim() || undefined),
+      permission:
+        configuredPermission ??
+        (bridgeOnly || !deps.ui?.hasUI() ? "deny" : "ask"),
+      mode:
+        settings.mode ??
+        (readEnvVar(env, "PI_VIBE_ACP_MODE")?.trim() || undefined),
       thinking: resolvedThinking.value,
-      ...(resolvedThinking.clamped ? { thinkingClamped: resolvedThinking.clamped } : {}),
+      ...(resolvedThinking.clamped
+        ? { thinkingClamped: resolvedThinking.clamped }
+        : {}),
       bridge,
       bridgeOnly,
     };
@@ -387,7 +476,9 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
    * nothing on screen.
    */
   const prewarm = (model: Model<Api>): Promise<void> => {
-    if (model.provider !== VIBE_PROVIDER_ID) return Promise.resolve();
+    if (model.provider !== VIBE_PROVIDER_ID) {
+      return Promise.resolve();
+    }
     const runtime = resolveRuntime(model);
     // A bridged turn negotiates its client tools at `initialize`, and a worker
     // opened without them cannot be adopted by one that offers them. When the
@@ -396,12 +487,17 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
     // because that turn rebuilds its own session regardless.
     const activeTools = deps.getActiveToolNames?.();
     const capabilities =
-      readEnvVar(runtime.env, "PI_VIBE_ACP_CLIENT_TOOLS")?.trim() === "1" && activeTools
+      readEnvVar(runtime.env, "PI_VIBE_ACP_CLIENT_TOOLS")?.trim() === "1" &&
+      activeTools
         ? capabilitiesFromToolNames(activeTools)
         : undefined;
     const bridgeSources =
       deps.getActiveTools?.() ??
-      [...(activeTools ?? [])].map((name) => ({ name, description: name, parameters: {} }));
+      [...(activeTools ?? [])].map((name) => ({
+        name,
+        description: name,
+        parameters: {},
+      }));
     const bridgeTools = runtime.bridge ? projectBridgeTools(bridgeSources) : [];
     return deps.pool.prewarm({
       cwd: deps.getCwd(),
@@ -454,27 +550,34 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
       const setStatus = (label: string | undefined) => {
         // Tool updates arrive repeatedly with the same title; every setStatus
         // triggers a Pi UI render, so only send real transitions.
-        if (label === lastStatus) return;
+        if (label === lastStatus) {
+          return;
+        }
         lastStatus = label;
         deps.ui?.setStatus?.(VIBE_PROVIDER_ID, label);
       };
 
       let thinkingIndex = -1;
       let textIndex = -1;
-      let pendingDelta: { kind: "thinking" | "text"; index: number; delta: string } | undefined;
+      let pendingDelta:
+        { kind: "thinking" | "text"; index: number; delta: string } | undefined;
       let deltaTimer: NodeJS.Timeout | undefined;
       let lastEmittedIndex = -1;
       let lastFlushAt = 0;
 
       const clearDeltaTimer = (): void => {
-        if (!deltaTimer) return;
+        if (!deltaTimer) {
+          return;
+        }
         clearTimeout(deltaTimer);
         deltaTimer = undefined;
       };
 
       const flushPendingDelta = (): void => {
         clearDeltaTimer();
-        if (!pendingDelta) return;
+        if (!pendingDelta) {
+          return;
+        }
         const pending = pendingDelta;
         pendingDelta = undefined;
         lastEmittedIndex = pending.index;
@@ -496,12 +599,22 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         }
       };
 
-      const queueDelta = (kind: "thinking" | "text", index: number, delta: string): void => {
-        if (pendingDelta && (pendingDelta.kind !== kind || pendingDelta.index !== index)) {
+      const queueDelta = (
+        kind: "thinking" | "text",
+        index: number,
+        delta: string,
+      ): void => {
+        if (
+          pendingDelta &&
+          (pendingDelta.kind !== kind || pendingDelta.index !== index)
+        ) {
           flushPendingDelta();
         }
-        if (pendingDelta) pendingDelta.delta += delta;
-        else pendingDelta = { kind, index, delta };
+        if (pendingDelta) {
+          pendingDelta.delta += delta;
+        } else {
+          pendingDelta = { kind, index, delta };
+        }
         // Open a block immediately (time to first token), show a chunk that
         // arrives after a quiet gap immediately, and coalesce bursts into one
         // delta per STREAM_COALESCE_MS window so Pi does not re-render per token.
@@ -510,16 +623,21 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         if (lastEmittedIndex !== index || sinceFlush >= STREAM_COALESCE_MS) {
           flushPendingDelta();
         } else if (!deltaTimer) {
-          deltaTimer = setTimeout(() => {
-            deltaTimer = undefined;
-            flushPendingDelta();
-          }, Math.max(1, STREAM_COALESCE_MS - sinceFlush));
+          deltaTimer = setTimeout(
+            () => {
+              deltaTimer = undefined;
+              flushPendingDelta();
+            },
+            Math.max(1, STREAM_COALESCE_MS - sinceFlush),
+          );
           deltaTimer.unref?.();
         }
       };
 
       const ensureThinking = (): number => {
-        if (thinkingIndex !== -1) return thinkingIndex;
+        if (thinkingIndex !== -1) {
+          return thinkingIndex;
+        }
         // Vibe reasons again between steps: a thought after text closes that
         // text so the next one gets its own block.
         // shortcut: a thought arriving mid-text splits the reply in two, which
@@ -527,14 +645,23 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         closeText();
         thinkingIndex = output.content.length;
         output.content.push({ type: "thinking", thinking: "" });
-        stream.push({ type: "thinking_start", contentIndex: thinkingIndex, partial: output });
+        stream.push({
+          type: "thinking_start",
+          contentIndex: thinkingIndex,
+          partial: output,
+        });
         return thinkingIndex;
       };
 
       const closeThinking = (): void => {
-        if (thinkingIndex === -1) return;
+        if (thinkingIndex === -1) {
+          return;
+        }
         flushPendingDelta();
-        const block = output.content[thinkingIndex] as { type: "thinking"; thinking: string };
+        const block = output.content[thinkingIndex] as {
+          type: "thinking";
+          thinking: string;
+        };
         stream.push({
           type: "thinking_end",
           contentIndex: thinkingIndex,
@@ -545,18 +672,29 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
       };
 
       const ensureText = (): number => {
-        if (textIndex !== -1) return textIndex;
+        if (textIndex !== -1) {
+          return textIndex;
+        }
         closeThinking();
         textIndex = output.content.length;
         output.content.push({ type: "text", text: "" });
-        stream.push({ type: "text_start", contentIndex: textIndex, partial: output });
+        stream.push({
+          type: "text_start",
+          contentIndex: textIndex,
+          partial: output,
+        });
         return textIndex;
       };
 
       const closeText = (): void => {
-        if (textIndex === -1) return;
+        if (textIndex === -1) {
+          return;
+        }
         flushPendingDelta();
-        const block = output.content[textIndex] as { type: "text"; text: string };
+        const block = output.content[textIndex] as {
+          type: "text";
+          text: string;
+        };
         stream.push({
           type: "text_end",
           contentIndex: textIndex,
@@ -572,7 +710,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
 
         const runtime = resolveRuntime(model, options);
         debugLog("turn.start", { model: model.id, thinking: runtime.thinking });
-        const { env, hasUI, permission, mode, thinking, bridgeOnly } = runtime;
+        const { bridgeOnly, env, hasUI, mode, permission, thinking } = runtime;
         const sessionId = options?.sessionId ?? deps.getSessionId?.();
         for (const control of unsupportedControls(options)) {
           disclose(unsupportedControlDisclosure(control), env, sessionId);
@@ -599,13 +737,25 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
           ...(capabilities?.fs?.writeTextFile ? ["write"] : []),
           ...(capabilities?.terminal ? ["bash"] : []),
         ];
-        const bridgeTools = runtime.bridge ? bridgeToolsForMessages(context.messages) : [];
+        const bridgeTools = runtime.bridge
+          ? bridgeToolsForMessages(context.messages)
+          : [];
         const bridged = bridgeTools.map((tool) => tool.name);
-        const strippedSections = strippedPromptSections(context.messages, { bridged });
+        const strippedSections = strippedPromptSections(context.messages, {
+          bridged,
+        });
         if (strippedSections.length > 0) {
-          disclose(promptSectionsStrippedDisclosure(strippedSections), env, sessionId);
+          disclose(
+            promptSectionsStrippedDisclosure(strippedSections),
+            env,
+            sessionId,
+          );
         }
-        const systemPrompt = buildVibeSystemPrompt(context.messages, { delegated, bridged, bridgeOnly });
+        const systemPrompt = buildVibeSystemPrompt(context.messages, {
+          delegated,
+          bridged,
+          bridgeOnly,
+        });
 
         // Name the stage from the first moment: the run starts with a silent
         // handshake that costs seconds, and an empty status bar over a still
@@ -633,18 +783,26 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
           abortGraceMs: deps.abortGraceMs,
           confirm:
             permission === "ask" && hasUI && deps.ui?.confirm
-              ? ({ title, message }) => deps.ui!.confirm!(title, message, { signal: dialogSignal })
+              ? ({ message, title }) =>
+                  deps.ui!.confirm!(title, message, { signal: dialogSignal })
               : undefined,
           onThinkingDelta: (delta) => {
             // The first reasoning chunk is the end of the dead air at turn start.
-            if (thinkingIndex === -1) setStatus("vibe · thinking");
+            if (thinkingIndex === -1) {
+              setStatus("vibe · thinking");
+            }
             const idx = ensureThinking();
-            const block = output.content[idx] as { type: "thinking"; thinking: string };
+            const block = output.content[idx] as {
+              type: "thinking";
+              thinking: string;
+            };
             block.thinking += delta;
             queueDelta("thinking", idx, delta);
           },
           onTextDelta: (delta) => {
-            if (textIndex === -1) setStatus("vibe · replying");
+            if (textIndex === -1) {
+              setStatus("vibe · replying");
+            }
             const idx = ensureText();
             const block = output.content[idx] as { type: "text"; text: string };
             block.text += delta;
@@ -655,13 +813,18 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
           },
           onIdle: (silentMs) => {
             const quiet = formatDuration(silentMs);
-            if (quiet) setStatus(`vibe · silent ${quiet}`);
+            if (quiet) {
+              setStatus(`vibe · silent ${quiet}`);
+            }
           },
           onDisclosure: (disclosure) => disclose(disclosure, env, sessionId),
         });
 
         setStatus(undefined);
-        debugLog("turn.answered", { model: model.id, ms: Date.now() - turnStartedAt });
+        debugLog("turn.answered", {
+          model: model.id,
+          ms: Date.now() - turnStartedAt,
+        });
 
         if (result.parks && result.parks.length > 0) {
           // Vibe asked Pi to act in its place. Emit the calls for real: Pi runs
@@ -678,8 +841,17 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
             };
             output.content.push(toolCall);
             const contentIndex = output.content.length - 1;
-            stream.push({ type: "toolcall_start", contentIndex, partial: output });
-            stream.push({ type: "toolcall_end", contentIndex, toolCall, partial: output });
+            stream.push({
+              type: "toolcall_start",
+              contentIndex,
+              partial: output,
+            });
+            stream.push({
+              type: "toolcall_end",
+              contentIndex,
+              toolCall,
+              partial: output,
+            });
           }
           applyTurnUsage(output, result, context.messages);
           output.stopReason = "toolUse";
@@ -693,13 +865,26 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
 
         // A thought or a tool call may have closed the reply block already;
         // only a turn that never produced one needs the fallback.
-        if (!result.cancelled && !output.content.some((block) => block.type === "text")) {
+        if (
+          !result.cancelled &&
+          !output.content.some((block) => block.type === "text")
+        ) {
           const idx = ensureText();
           const fallback = result.text || "(Vibe returned no text)";
           const block = output.content[idx] as { type: "text"; text: string };
           block.text = fallback;
-          stream.push({ type: "text_delta", contentIndex: idx, delta: fallback, partial: output });
-          stream.push({ type: "text_end", contentIndex: idx, content: fallback, partial: output });
+          stream.push({
+            type: "text_delta",
+            contentIndex: idx,
+            delta: fallback,
+            partial: output,
+          });
+          stream.push({
+            type: "text_end",
+            contentIndex: idx,
+            content: fallback,
+            partial: output,
+          });
         }
 
         applyTurnUsage(output, result, context.messages);
@@ -712,9 +897,14 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
           return;
         }
 
-        output.stopReason = result.stopReason === "max_tokens" ? "length" : "stop";
+        output.stopReason =
+          result.stopReason === "max_tokens" ? "length" : "stop";
         result.commitSync(output);
-        stream.push({ type: "done", reason: output.stopReason, message: output });
+        stream.push({
+          type: "done",
+          reason: output.stopReason,
+          message: output,
+        });
         stream.end();
       } catch (error) {
         setStatus(undefined);
@@ -722,8 +912,13 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         flushPendingDelta();
         const aborted = Boolean(signal?.aborted);
         output.stopReason = aborted ? "aborted" : "error";
-        output.errorMessage = error instanceof Error ? error.message : String(error);
-        stream.push({ type: "error", reason: output.stopReason, error: output });
+        output.errorMessage =
+          error instanceof Error ? error.message : String(error);
+        stream.push({
+          type: "error",
+          reason: output.stopReason,
+          error: output,
+        });
         stream.end();
       } finally {
         clearDeltaTimer();
@@ -735,75 +930,88 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
     return stream;
   }
 
-  const provider: VibeProviderHandle = Object.assign(createProvider({
-    id: VIBE_PROVIDER_ID,
-    name: "Mistral Vibe (ACP)",
-    baseUrl: VIBE_BASE_URL,
-    auth: {
-      apiKey: {
-        name: "Mistral Vibe CLI",
-        async check({ ctx }) {
-          const startedAt = Date.now();
-          lastProviderEnv = await readProviderEnv(ctx);
-          const env = mergedEnv();
-          const available = checkAvailable(readEnvVar(env, "VIBE_ACP_BIN"), env);
-          debugLog("auth.check", { ms: Date.now() - startedAt, available });
-          if (!available) return undefined;
-          return {
-            type: "api_key",
-            source: "Mistral Vibe CLI",
-          };
-        },
-        async resolve({ ctx, signal }) {
-          signal.throwIfAborted();
-          const providerEnv = await readProviderEnv(ctx);
-          lastProviderEnv = providerEnv;
-          return {
-            auth: { apiKey: "external-process" },
-            env: providerEnv,
-            source: "Mistral Vibe CLI",
-          };
+  const provider: VibeProviderHandle = Object.assign(
+    createProvider({
+      id: VIBE_PROVIDER_ID,
+      name: "Mistral Vibe (ACP)",
+      baseUrl: VIBE_BASE_URL,
+      auth: {
+        apiKey: {
+          name: "Mistral Vibe CLI",
+          async check({ ctx }) {
+            const startedAt = Date.now();
+            lastProviderEnv = await readProviderEnv(ctx);
+            const env = mergedEnv();
+            const available = checkAvailable(
+              readEnvVar(env, "VIBE_ACP_BIN"),
+              env,
+            );
+            debugLog("auth.check", { ms: Date.now() - startedAt, available });
+            if (!available) {
+              return undefined;
+            }
+            return {
+              type: "api_key",
+              source: "Mistral Vibe CLI",
+            };
+          },
+          async resolve({ ctx, signal }) {
+            signal.throwIfAborted();
+            const providerEnv = await readProviderEnv(ctx);
+            lastProviderEnv = providerEnv;
+            return {
+              auth: { apiKey: "external-process" },
+              env: providerEnv,
+              source: "Mistral Vibe CLI",
+            };
+          },
         },
       },
+      // No static catalogue: see the note on `DiscoveredVibeModel`. Pi restores its
+      // cache of the last discovery first and then refreshes from the live binary, so
+      // an offline start still offers real models without inventing any.
+      models: [],
+      async fetchModels({ force, signal }) {
+        const startedAt = Date.now();
+        const env = mergedEnv();
+        const models: VibeModel[] = await discover({
+          cwd: deps.getCwd(),
+          command: readEnvVar(env, "VIBE_ACP_BIN"),
+          args: deps.args,
+          env,
+          clientName: readEnvVar(env, "PI_VIBE_ACP_CLIENT_NAME") ?? "pi",
+          signal,
+          fresh: force === true,
+        });
+        // Accept removals as well as additions when explicitly refreshing, even
+        // when the fresh catalogue is empty (all models retired).
+        if (models.length > 0 || force === true) {
+          discoveredIds = new Set(models.map((model) => model.id));
+        }
+        debugLog("models.fetched", {
+          ms: Date.now() - startedAt,
+          count: models.length,
+        });
+        return models;
+      },
+      filterModels(models) {
+        // Also prunes Pi's cache of an older discovery, so a model Vibe retired (or one
+        // cached before an upgrade) stops being offered as soon as the binary answers.
+        return discoveredIds
+          ? models.filter((model) => discoveredIds!.has(model.id))
+          : models;
+      },
+      api: {
+        stream: streamVibe,
+        streamSimple: streamVibe,
+      },
+    }),
+    {
+      setEnv(env: NodeJS.ProcessEnv | undefined) {
+        lastProviderEnv = env;
+      },
     },
-    // No static catalogue: see the note on `DiscoveredVibeModel`. Pi restores its
-    // cache of the last discovery first and then refreshes from the live binary, so
-    // an offline start still offers real models without inventing any.
-    models: [],
-    async fetchModels({ signal, force }) {
-      const startedAt = Date.now();
-      const env = mergedEnv();
-      const models: VibeModel[] = await discover({
-        cwd: deps.getCwd(),
-        command: readEnvVar(env, "VIBE_ACP_BIN"),
-        args: deps.args,
-        env,
-        clientName: readEnvVar(env, "PI_VIBE_ACP_CLIENT_NAME") ?? "pi",
-        signal,
-        fresh: force === true,
-      });
-      // Accept removals as well as additions when explicitly refreshing, even
-      // when the fresh catalogue is empty (all models retired).
-      if (models.length > 0 || force === true) {
-        discoveredIds = new Set(models.map((model) => model.id));
-      }
-      debugLog("models.fetched", { ms: Date.now() - startedAt, count: models.length });
-      return models;
-    },
-    filterModels(models) {
-      // Also prunes Pi's cache of an older discovery, so a model Vibe retired (or one
-      // cached before an upgrade) stops being offered as soon as the binary answers.
-      return discoveredIds ? models.filter((model) => discoveredIds!.has(model.id)) : models;
-    },
-    api: {
-      stream: streamVibe,
-      streamSimple: streamVibe,
-    },
-  }), {
-    setEnv(env: NodeJS.ProcessEnv | undefined) {
-      lastProviderEnv = env;
-    },
-  });
+  );
   return { provider, prewarm };
 }
 

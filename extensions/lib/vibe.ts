@@ -1,15 +1,12 @@
 import { statSync } from "node:fs";
+
 import { readSessionAttestation, type VibeAttestation } from "./account.js";
 import {
   AcpAbortError,
   AcpClient,
   resolvePromptMaxTimeoutMs,
 } from "./acp-client.js";
-import { usageVersionInfo, type UsageVersionInfo } from "./usage-version.js";
-import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
 import {
-  readUsageMeta,
-  supportsSessionClose,
   type AcpConfigOption,
   type AcpPermissionOption,
   type AcpPermissionOutcome,
@@ -17,15 +14,31 @@ import {
   type AcpSessionNewResult,
   type AcpSessionUpdate,
   type AcpUsage,
+  readUsageMeta,
+  supportsSessionClose,
 } from "./protocol.js";
 import { explainTurnError, VibeAcpError } from "./turn-error.js";
+import { type UsageVersionInfo, usageVersionInfo } from "./usage-version.js";
+import {
+  buildStagedVibeEnv,
+  type StagedVibeHome,
+  stageVibeHome,
+} from "./vibe-home.js";
 
-export { explainTurnError, VibeAcpError, type TurnErrorContext } from "./turn-error.js";
+export {
+  explainTurnError,
+  type TurnErrorContext,
+  VibeAcpError,
+} from "./turn-error.js";
 
 /** How this client answers Vibe's tool-permission requests. */
 export type VibePermission = "deny" | "ask" | "approve";
 
-export const VIBE_PERMISSIONS: readonly VibePermission[] = ["deny", "ask", "approve"];
+export const VIBE_PERMISSIONS: readonly VibePermission[] = [
+  "deny",
+  "ask",
+  "approve",
+];
 
 const DEFAULT_TIMEOUT_MS = 900_000;
 const MIN_TIMEOUT_MS = 1;
@@ -126,12 +139,15 @@ export interface VibeDoctorResult {
  * in `usage` for reporting, deliberately not as Pi's `usage` field, so Pi's own
  * accounting never claims tokens it did not buy.
  */
-export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResult> {
+export async function runVibeTask(
+  options: VibeRunOptions,
+): Promise<VibeRunResult> {
   assertDirectory(options.cwd);
   const startedAt = Date.now();
   const permission = options.permission ?? "deny";
   const timeoutMs = clampTimeout(options.timeoutMs);
-  const clientName = options.clientName ?? process.env.PI_VIBE_ACP_CLIENT_NAME ?? "pi";
+  const clientName =
+    options.clientName ?? process.env.PI_VIBE_ACP_CLIENT_NAME ?? "pi";
 
   let text = "";
   let textTruncated = false;
@@ -152,7 +168,9 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
       const kind = update.sessionUpdate;
       if (kind === "agent_message_chunk") {
         const chunk = sanitize(update.content?.text ?? "");
-        if (!chunk) return;
+        if (!chunk) {
+          return;
+        }
         stage = "replying";
         lastUpdateAt = Date.now();
         if (text.length < TEXT_LIMIT) {
@@ -169,7 +187,9 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
       }
       if (kind === "agent_thought_chunk") {
         const chunk = sanitize(update.content?.text ?? "");
-        if (!chunk) return;
+        if (!chunk) {
+          return;
+        }
         stage = "thinking";
         lastUpdateAt = Date.now();
         thoughts += 1;
@@ -186,7 +206,9 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
       }
       if (kind === "tool_call" || kind === "tool_call_update") {
         const title = sanitize(update.title ?? "").trim();
-        if (title && update.toolCallId) toolTitles.set(update.toolCallId, title);
+        if (title && update.toolCallId) {
+          toolTitles.set(update.toolCallId, title);
+        }
         stage = "tools";
         lastUpdateAt = Date.now();
         if (title && !toolCalls.includes(title)) {
@@ -207,15 +229,18 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
             cachedReadTokens: meta.cachedTokens,
           });
         }
-        return;
       }
     },
   };
 
   function emit(force = false): void {
-    if (!options.onProgress) return;
+    if (!options.onProgress) {
+      return;
+    }
     const now = Date.now();
-    if (!force && now - lastProgressAt < PROGRESS_INTERVAL_MS) return;
+    if (!force && now - lastProgressAt < PROGRESS_INTERVAL_MS) {
+      return;
+    }
     lastProgressAt = now;
     options.onProgress({
       text,
@@ -243,7 +268,10 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
   let authMethodCount = 0;
   let closeSupported = false;
   let stagedHome: StagedVibeHome | undefined;
-  const completedResult = (stopReason: string, cancelled: boolean): VibeRunResult => ({
+  const completedResult = (
+    stopReason: string,
+    cancelled: boolean,
+  ): VibeRunResult => ({
     text: text.trim(),
     toolCalls,
     usage,
@@ -264,7 +292,9 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
 
   try {
     // Already cancelled: report it without starting an agent just to kill it.
-    if (options.signal?.aborted) throw new AcpAbortError("initialize");
+    if (options.signal?.aborted) {
+      throw new AcpAbortError("initialize");
+    }
     stagedHome = stageVibeHome({ env: options.env, shareSessions: true });
     const stagedEnv = buildStagedVibeEnv({
       baseEnv: options.env,
@@ -289,7 +319,7 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
     });
     sessionId = session.sessionId;
 
-    ({ applied, adjusted } = await applyConfig(
+    ({ adjusted, applied } = await applyConfig(
       client,
       session,
       {
@@ -313,19 +343,30 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
       const result = await client.prompt(sessionId, options.prompt, {
         signal: options.signal,
         timeoutMs,
-        maxTimeoutMs: resolvePromptMaxTimeoutMs(timeoutMs, options.env ?? process.env),
+        maxTimeoutMs: resolvePromptMaxTimeoutMs(
+          timeoutMs,
+          options.env ?? process.env,
+        ),
       });
       stopReason = result.stopReason ?? "end_turn";
       cancelled = stopReason === "cancelled";
       // The prompt result's usage covers this turn; the counters seen during it
       // are session-cumulative. Reconcile rather than merge the two shapes.
-      usage = reconcileTurnUsage(usageBeforePrompt, usage, result.usage ?? undefined).cumulative;
+      usage = reconcileTurnUsage(
+        usageBeforePrompt,
+        usage,
+        result.usage ?? undefined,
+      ).cumulative;
     } catch (error) {
-      if (!(error instanceof AcpAbortError)) throw error;
+      if (!(error instanceof AcpAbortError)) {
+        throw error;
+      }
       stopReason = "cancelled";
       cancelled = true;
     } finally {
-      if (heartbeat) clearInterval(heartbeat);
+      if (heartbeat) {
+        clearInterval(heartbeat);
+      }
     }
 
     return completedResult(stopReason, cancelled);
@@ -343,14 +384,24 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
     });
   } finally {
     // A stuck close must not delay delivery of the result, error, or cancellation.
-    if (client) scheduleTeardown(client, closeSupported ? sessionId : undefined, stagedHome);
-    else stagedHome?.dispose();
+    if (client) {
+      scheduleTeardown(
+        client,
+        closeSupported ? sessionId : undefined,
+        stagedHome,
+      );
+    } else {
+      stagedHome?.dispose();
+    }
   }
 }
 
 /** Read Vibe's identity, auth methods, and session options without a prompt. */
 export async function readVibeDoctor(
-  options: Pick<VibeRunOptions, "cwd" | "command" | "args" | "env" | "clientName" | "clientVersion">,
+  options: Pick<
+    VibeRunOptions,
+    "cwd" | "command" | "args" | "env" | "clientName" | "clientVersion"
+  >,
 ): Promise<VibeDoctorResult> {
   assertDirectory(options.cwd);
 
@@ -408,7 +459,9 @@ export async function readVibeDoctor(
 /** A missing cwd makes spawn fail with ENOENT, which reads as a missing binary. */
 export function assertDirectory(cwd: string): void {
   try {
-    if (statSync(cwd).isDirectory()) return;
+    if (statSync(cwd).isDirectory()) {
+      return;
+    }
   } catch {
     throw new VibeAcpError(`working directory "${cwd}" does not exist`);
   }
@@ -431,13 +484,25 @@ function createClient(
     env: options.env,
     abortGraceMs: options.abortGraceMs,
     onSessionUpdate: (sessionId, update) => {
-      if (sessionId === hooks.sessionId()) hooks.onUpdate(update);
+      if (sessionId === hooks.sessionId()) {
+        hooks.onUpdate(update);
+      }
     },
     onPermissionRequest: (request) => {
-      if (!request?.sessionId || request.sessionId !== hooks.sessionId() || options.signal?.aborted) {
+      if (
+        !request?.sessionId ||
+        request.sessionId !== hooks.sessionId() ||
+        options.signal?.aborted
+      ) {
         return { outcome: "cancelled" };
       }
-      return decidePermission(request, permission, options.confirm, hooks.toolTitle, options.signal);
+      return decidePermission(
+        request,
+        permission,
+        options.confirm,
+        hooks.toolTitle,
+        options.signal,
+      );
     },
   });
 }
@@ -449,7 +514,9 @@ export async function decidePermission(
   toolTitle: (id: string) => string | undefined,
   signal?: AbortSignal,
 ): Promise<AcpPermissionOutcome> {
-  if (permission === "deny") return { outcome: "cancelled" };
+  if (permission === "deny") {
+    return { outcome: "cancelled" };
+  }
 
   const options = request.options ?? [];
   // Prefer a session grant over a once-only one. Vibe remembers the pattern a
@@ -457,17 +524,24 @@ export async function decidePermission(
   // asking; the dialog names that scope instead of promising "once".
   const grant = pickSessionGrant(options);
   const allow = grant ?? options.find((option) => option.kind === "allow_once");
-  if (!allow) return { outcome: "cancelled" };
+  if (!allow) {
+    return { outcome: "cancelled" };
+  }
 
   if (permission === "approve") {
     return { outcome: "selected", optionId: allow.optionId };
   }
 
-  if (!confirm) return { outcome: "cancelled" };
+  if (!confirm) {
+    return { outcome: "cancelled" };
+  }
   const call = request.toolCall;
-  const title = sanitize(call?.title ?? "").trim() ||
+  const title =
+    sanitize(call?.title ?? "").trim() ||
     (call?.toolCallId && toolTitle(call.toolCallId));
-  if (!title) return { outcome: "cancelled" };
+  if (!title) {
+    return { outcome: "cancelled" };
+  }
   // Vibe sends the request with only a toolCallId, so the concrete pattern it
   // wants ("outside workdir (/etc/hostname)") only exists in the option's
   // metadata. Show it: it is what the approval actually covers.
@@ -488,7 +562,9 @@ function pickSessionGrant(
 ): AcpPermissionOption | undefined {
   for (const id of SESSION_GRANT_IDS) {
     const match = options.find((option) => option.optionId === id);
-    if (match) return match;
+    if (match) {
+      return match;
+    }
   }
   return undefined;
 }
@@ -512,9 +588,15 @@ export async function applyConfig(
   const applied: VibeRunResult["applied"] = {};
   const adjusted: VibeAdjustment[] = [];
   const updates: Array<[VibeAdjustment["option"], string]> = [];
-  if (wanted.mode) updates.push(["mode", wanted.mode]);
-  if (wanted.model) updates.push(["model", wanted.model]);
-  if (wanted.thinking) updates.push(["thinking", wanted.thinking]);
+  if (wanted.mode) {
+    updates.push(["mode", wanted.mode]);
+  }
+  if (wanted.model) {
+    updates.push(["model", wanted.model]);
+  }
+  if (wanted.thinking) {
+    updates.push(["thinking", wanted.thinking]);
+  }
 
   let configOptions = session.configOptions ?? [];
   const modes = session.modes?.availableModes ?? [];
@@ -535,23 +617,31 @@ export async function applyConfig(
     }
 
     if (viaSessionMode) {
+      // eslint-disable-next-line no-await-in-loop -- Each choice depends on the options the previous one returned.
       await client.setSessionMode(session.sessionId, value, requestOptions);
       applied[id] = value;
     } else {
+      // eslint-disable-next-line no-await-in-loop -- Each choice depends on the options the previous one returned.
       const result = await client.setConfigOption(
         session.sessionId,
         id,
         value,
         requestOptions,
       );
-      if (result) configOptions = result;
+      if (result) {
+        configOptions = result;
+      }
       // The agent may adjust the value it accepted; its response is authoritative,
       // so report what actually stuck rather than what was asked for, and record
       // the difference so the caller can say so.
-      const confirmed = result?.find((candidate) => candidate.id === id)?.currentValue;
+      const confirmed = result?.find(
+        (candidate) => candidate.id === id,
+      )?.currentValue;
       const actual = typeof confirmed === "string" ? confirmed : value;
       applied[id] = actual;
-      if (actual !== value) adjusted.push({ option: id, requested: value, applied: actual });
+      if (actual !== value) {
+        adjusted.push({ option: id, requested: value, applied: actual });
+      }
     }
   }
 
@@ -582,7 +672,9 @@ export function mergeUsage(
     inputTokens + outputTokens,
     previous?.totalTokens ?? 0,
   );
-  if (!totalTokens) return previous;
+  if (!totalTokens) {
+    return previous;
+  }
   return {
     inputTokens,
     outputTokens,
@@ -596,14 +688,22 @@ export function addUsage(
   base: AcpUsage | undefined,
   delta: AcpUsage | undefined,
 ): AcpUsage | undefined {
-  if (!base) return delta ? { ...delta } : undefined;
-  if (!delta) return { ...base };
+  if (!base) {
+    return delta ? { ...delta } : undefined;
+  }
+  if (!delta) {
+    return { ...base };
+  }
   const inputTokens = base.inputTokens + delta.inputTokens;
   const outputTokens = base.outputTokens + delta.outputTokens;
-  const totalTokens = Math.max(base.totalTokens + delta.totalTokens, inputTokens + outputTokens);
-  const cached = base.cachedReadTokens !== undefined || delta.cachedReadTokens !== undefined
-    ? (base.cachedReadTokens ?? 0) + (delta.cachedReadTokens ?? 0)
-    : undefined;
+  const totalTokens = Math.max(
+    base.totalTokens + delta.totalTokens,
+    inputTokens + outputTokens,
+  );
+  const cached =
+    base.cachedReadTokens !== undefined || delta.cachedReadTokens !== undefined
+      ? (base.cachedReadTokens ?? 0) + (delta.cachedReadTokens ?? 0)
+      : undefined;
   return {
     inputTokens,
     outputTokens,
@@ -622,20 +722,30 @@ export function subtractUsage(
   current: AcpUsage | undefined,
   previous: AcpUsage | undefined,
 ): AcpUsage | undefined {
-  if (!current) return undefined;
-  if (!previous) return { ...current };
+  if (!current) {
+    return undefined;
+  }
+  if (!previous) {
+    return { ...current };
+  }
 
   const inputTokens = Math.max(0, current.inputTokens - previous.inputTokens);
-  const outputTokens = Math.max(0, current.outputTokens - previous.outputTokens);
-  const cachedReadTokens = current.cachedReadTokens !== undefined
-    ? Math.max(0, current.cachedReadTokens - (previous.cachedReadTokens ?? 0))
-    : undefined;
+  const outputTokens = Math.max(
+    0,
+    current.outputTokens - previous.outputTokens,
+  );
+  const cachedReadTokens =
+    current.cachedReadTokens !== undefined
+      ? Math.max(0, current.cachedReadTokens - (previous.cachedReadTokens ?? 0))
+      : undefined;
   const totalTokens = Math.max(
     0,
     current.totalTokens - previous.totalTokens,
     inputTokens + outputTokens,
   );
-  if (!totalTokens && !inputTokens && !outputTokens) return undefined;
+  if (!totalTokens && !inputTokens && !outputTokens) {
+    return undefined;
+  }
   return {
     inputTokens,
     outputTokens,
@@ -653,9 +763,11 @@ export interface ReconciledUsage {
 }
 
 function sameCounters(a: AcpUsage, b: AcpUsage): boolean {
-  return a.inputTokens === b.inputTokens
-    && a.outputTokens === b.outputTokens
-    && a.totalTokens === b.totalTokens;
+  return (
+    a.inputTokens === b.inputTokens &&
+    a.outputTokens === b.outputTokens &&
+    a.totalTokens === b.totalTokens
+  );
 }
 
 /**
@@ -681,15 +793,18 @@ export function reconcileTurnUsage(
   promptUsage: AcpUsage | undefined,
 ): ReconciledUsage {
   const snapshot = reported ?? baseline;
-  const advanced = snapshot !== undefined && !(baseline !== undefined && sameCounters(snapshot, baseline));
+  const advanced =
+    snapshot !== undefined &&
+    !(baseline !== undefined && sameCounters(snapshot, baseline));
   // An older agent echoes the totals verbatim, and those can only be recognised
   // once counters newer than the baseline arrived. Without them the result is
   // this turn's own spend by the ACP contract — and an agent that echoed its
   // totals without advancing them spent nothing to add.
-  const echoedTotals = advanced
-    && promptUsage !== undefined
-    && snapshot !== undefined
-    && sameCounters(promptUsage, snapshot);
+  const echoedTotals =
+    advanced &&
+    promptUsage !== undefined &&
+    snapshot !== undefined &&
+    sameCounters(promptUsage, snapshot);
 
   if (!promptUsage) {
     return {
@@ -710,10 +825,16 @@ export function reconcileTurnUsage(
 /** Tracks one-shot agents through session close and process disposal. */
 const pendingTeardowns = new Set<Promise<void>>();
 
-function scheduleTeardown(client: AcpClient, sessionId?: string, stagedHome?: StagedVibeHome): void {
+function scheduleTeardown(
+  client: AcpClient,
+  sessionId?: string,
+  stagedHome?: StagedVibeHome,
+): void {
   const task = (async () => {
     try {
-      if (sessionId) await client.closeSession(sessionId);
+      if (sessionId) {
+        await client.closeSession(sessionId);
+      }
     } finally {
       await client.dispose();
       stagedHome?.dispose();
@@ -729,19 +850,27 @@ function scheduleTeardown(client: AcpClient, sessionId?: string, stagedHome?: St
 /** Wait for agents whose shutdown a finished run deferred. */
 export async function flushVibeTeardowns(): Promise<void> {
   while (pendingTeardowns.size > 0) {
+    // eslint-disable-next-line no-await-in-loop -- Each pass waits for teardowns added during the previous one.
     await Promise.all([...pendingTeardowns]);
   }
 }
 
-/** Floor lives in the tool schema (5s); this only guards against nonsense. */function clampTimeout(timeoutMs: number | undefined): number {
-  if (timeoutMs === undefined || !Number.isFinite(timeoutMs)) return DEFAULT_TIMEOUT_MS;
-  return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.round(timeoutMs)));
+/** Floor lives in the tool schema (5s); this only guards against nonsense. */
+function clampTimeout(timeoutMs: number | undefined): number {
+  if (timeoutMs === undefined || !Number.isFinite(timeoutMs)) {
+    return DEFAULT_TIMEOUT_MS;
+  }
+  return Math.min(
+    MAX_TIMEOUT_MS,
+    Math.max(MIN_TIMEOUT_MS, Math.round(timeoutMs)),
+  );
 }
 
 // Two escape families matter in practice: OSC (`ESC ] … BEL/ST`, used for
 // titles and hyperlinks) and CSI (`ESC [ params final`). Anything else is
 // handled by the control-character strip in stripAnsi().
 const ANSI_PATTERN =
+  // eslint-disable-next-line no-control-regex -- It matches terminal control characters.
   /\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)|\u001B[[\]()#;?]*(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g;
 // Same character set as the two replacement expressions below; most streamed
 // chunks contain neither, so they take one cheap test instead of two regex passes.
@@ -749,9 +878,16 @@ const ANSI_PATTERN =
 const CONTROL_OR_ESC = /\u001B|[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 
 export function stripAnsi(text: string): string {
-  if (!CONTROL_OR_ESC.test(text)) return text;
-  // eslint-disable-next-line no-control-regex
-  return text.replace(ANSI_PATTERN, "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
+  if (!CONTROL_OR_ESC.test(text)) {
+    return text;
+  }
+
+  return (
+    text
+      .replace(ANSI_PATTERN, "")
+      // eslint-disable-next-line no-control-regex -- It matches terminal control characters.
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+  );
 }
 
 function sanitize(text: string): string {

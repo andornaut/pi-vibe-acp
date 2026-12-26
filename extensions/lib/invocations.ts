@@ -18,7 +18,8 @@ import type { AcpSessionUpdate } from "./protocol.js";
  */
 
 /** Characters Python's `str.isspace()` accepts (what `split()`, `strip()`, `\s` use). */
-const PY_WS = "\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+const PY_WS =
+  "\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
 const START_OF_LINE = "(?:(?<![\\s\\S])|(?<=\\n))";
 const FENCED_CODE = new RegExp(
   `${START_OF_LINE}[ \\t]*(\`{3,}|~{3,})[\\s\\S]*?(?:${START_OF_LINE}[ \\t]*\\1|(?![\\s\\S]))`,
@@ -29,6 +30,7 @@ const SKILL_MENTION = new RegExp(`(?<![^${PY_WS}])/([^${PY_WS}]+)`, "g");
 const FIRST_WORD = new RegExp(`^[${PY_WS}]*([^${PY_WS}]+)`);
 const MENTION_TRAILING_PUNCTUATION = ".,;:!?)]}'\"`";
 const MENTIONED_NAME = /^[a-z0-9][a-z0-9._:-]*$/;
+// eslint-disable-next-line no-control-regex -- It matches everything outside ASCII.
 const NON_ASCII = /[^\x00-\x7f]/;
 
 export type VibeCommandNames = ReadonlySet<string> | undefined;
@@ -50,16 +52,26 @@ export interface QuotedVibePrompt {
 }
 
 /** Read the live command/skill names from an `available_commands_update`. */
-export function readAvailableCommandNames(update: AcpSessionUpdate): Set<string> | undefined {
+export function readAvailableCommandNames(
+  update: AcpSessionUpdate,
+): Set<string> | undefined {
   const raw = (update as { availableCommands?: unknown }).availableCommands;
-  if (!Array.isArray(raw)) return undefined;
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
   const names = new Set<string>();
   for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
+    if (!item || typeof item !== "object") {
+      continue;
+    }
     const name = (item as { name?: unknown }).name;
-    if (typeof name !== "string") continue;
+    if (typeof name !== "string") {
+      continue;
+    }
     const normalized = name.trim().replace(/^\$/, "").toLowerCase();
-    if (normalized) names.add(normalized);
+    if (normalized) {
+      names.add(normalized);
+    }
   }
   return names;
 }
@@ -67,16 +79,27 @@ export function readAvailableCommandNames(update: AcpSessionUpdate): Set<string>
 function isLive(name: string, names: VibeCommandNames): boolean {
   // No command or skill name holds a backtick, and nothing casefolds to one.
   // Quoting such a word would re-pair the code spans around it.
-  if (name.length === 0 || name.includes("`")) return false;
+  if (name.length === 0 || name.includes("`")) {
+    return false;
+  }
   // Python's casefold maps a few non-ASCII letters onto ASCII ones; treat any
   // non-ASCII name as live rather than reimplementing casefolding.
-  return names === undefined || names.has(name.toLowerCase()) || NON_ASCII.test(name);
+  return (
+    names === undefined || names.has(name.toLowerCase()) || NON_ASCII.test(name)
+  );
 }
 
-function leadingWord(text: string): { word: string; start: number } | undefined {
+function leadingWord(
+  text: string,
+): { word: string; start: number } | undefined {
   const match = FIRST_WORD.exec(text);
-  if (!match) return undefined;
-  return { word: match[1]!, start: match.index + match[0].length - match[1]!.length };
+  if (!match) {
+    return undefined;
+  }
+  return {
+    word: match[1]!,
+    start: match.index + match[0].length - match[1]!.length,
+  };
 }
 
 /** Vibe's exact loop test: the first word, casefolded, is `/loop`. */
@@ -97,30 +120,57 @@ function mentions(text: string, names: VibeCommandNames): VibeInvocation[] {
   const commandAt = lead ? lead.start : prose.length;
   const found: VibeInvocation[] = [];
   for (const match of prose.matchAll(SKILL_MENTION)) {
-    if (match.index === commandAt) continue;
+    if (match.index === commandAt) {
+      continue;
+    }
     let name = match[1]!;
-    while (name.length > 0 && MENTION_TRAILING_PUNCTUATION.includes(name[name.length - 1]!)) {
+    while (
+      name.length > 0 &&
+      MENTION_TRAILING_PUNCTUATION.includes(name[name.length - 1]!)
+    ) {
       name = name.slice(0, -1);
     }
-    if (!MENTIONED_NAME.test(name) || !isLive(name, names)) continue;
-    found.push({ kind: "skill", start: match.index, end: match.index + 1 + name.length, name });
+    if (!MENTIONED_NAME.test(name) || !isLive(name, names)) {
+      continue;
+    }
+    found.push({
+      kind: "skill",
+      start: match.index,
+      end: match.index + 1 + name.length,
+      name,
+    });
   }
   return found;
 }
 
-function leadingToken(text: string, names: VibeCommandNames): VibeInvocation | undefined {
+function leadingToken(
+  text: string,
+  names: VibeCommandNames,
+): VibeInvocation | undefined {
   const lead = leadingWord(text);
-  if (!lead) return undefined;
+  if (!lead) {
+    return undefined;
+  }
   if (lead.word.startsWith("/")) {
-    const span = { start: lead.start, end: lead.start + lead.word.length, name: lead.word.slice(1) };
-    if (isLoopWord(lead.word)) return { kind: "loop", ...span };
+    const span = {
+      start: lead.start,
+      end: lead.start + lead.word.length,
+      name: lead.word.slice(1),
+    };
+    if (isLoopWord(lead.word)) {
+      return { kind: "loop", ...span };
+    }
     // A live name is a registry command or a leading skill; both act.
-    if (isLive(span.name, names)) return { kind: "command", ...span };
+    if (isLive(span.name, names)) {
+      return { kind: "command", ...span };
+    }
     // A lone slash: Vibe's leading_skill_name drops the slash before splitting,
     // so "/ name" still names a skill, across whitespace and block joins.
     if (lead.word === "/") {
       const next = leadingWord(text.slice(span.end));
-      if (next && isLive(next.word, names)) return { kind: "skill", ...span, name: next.word };
+      if (next && isLive(next.word, names)) {
+        return { kind: "skill", ...span, name: next.word };
+      }
     }
     return undefined;
   }
@@ -129,17 +179,27 @@ function leadingToken(text: string, names: VibeCommandNames): VibeInvocation | u
   if (lead.word.startsWith("$")) {
     const name = lead.word.slice(1);
     if (isLive(name, names)) {
-      return { kind: "skill", start: lead.start, end: lead.start + lead.word.length, name };
+      return {
+        kind: "skill",
+        start: lead.start,
+        end: lead.start + lead.word.length,
+        name,
+      };
     }
   }
   return undefined;
 }
 
 /** Every token in `text` that Vibe would act on, given the live names. */
-export function findVibeInvocations(text: string, names: VibeCommandNames): VibeInvocation[] {
+export function findVibeInvocations(
+  text: string,
+  names: VibeCommandNames,
+): VibeInvocation[] {
   const lead = leadingToken(text, names);
   // A loop prompt appends loop instructions and resolves no skill.
-  if (lead?.kind === "loop") return [lead];
+  if (lead?.kind === "loop") {
+    return [lead];
+  }
   return [...(lead ? [lead] : []), ...mentions(text, names)];
 }
 
@@ -165,7 +225,11 @@ export function quoteVibeInvocations(
   const quoted = tokens.length > 0 ? quoteTokens(text, tokens) : text;
   return {
     text: quoted,
-    quoted: { total: tokens.length, leading: lead ? 1 : 0, mentions: found.length },
+    quoted: {
+      total: tokens.length,
+      leading: lead ? 1 : 0,
+      mentions: found.length,
+    },
     remaining: findVibeInvocations(quoted, names),
   };
 }

@@ -21,22 +21,27 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
 import {
-  getSupportedThinkingLevels,
   type AssistantMessage,
-  type ThinkingLevel,
   type AssistantMessageEvent,
+  getSupportedThinkingLevels,
   type Message,
+  type ThinkingLevel,
   type ToolCall,
   type ToolResultMessage,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
+
 import {
   createVibeProvider,
   VIBE_API_ID,
   VIBE_PROVIDER_ID,
 } from "../extensions/lib/provider.js";
-import { discoverVibeModels, type VibeModel } from "../extensions/lib/provider-models.js";
+import {
+  discoverVibeModels,
+  type VibeModel,
+} from "../extensions/lib/provider-models.js";
 import { VibeSessionPool } from "../extensions/lib/provider-session.js";
 
 const TIMEOUT_MS = 180_000;
@@ -66,11 +71,17 @@ async function collect(
   return events;
 }
 
-function finish(events: AssistantMessageEvent[], timeoutSignal: AbortSignal): AssistantMessage {
+function finish(
+  events: AssistantMessageEvent[],
+  timeoutSignal: AbortSignal,
+): AssistantMessage {
   const last = events.at(-1);
   if (last?.type !== "done") {
-    const error = last as Extract<AssistantMessageEvent, { type: "error" }> | undefined;
-    const timedOut = timeoutSignal.aborted && (timeoutSignal.reason as { name?: string })?.name === "TimeoutError";
+    const error = last as
+      Extract<AssistantMessageEvent, { type: "error" }> | undefined;
+    const timedOut =
+      timeoutSignal.aborted &&
+      (timeoutSignal.reason as { name?: string })?.name === "TimeoutError";
     fail(
       `turn ended with ${last?.type ?? "no event"}: ${error?.error?.errorMessage ?? "no error message"}${
         timedOut ? ` (no answer within ${TIMEOUT_MS}ms)` : ""
@@ -82,7 +93,9 @@ function finish(events: AssistantMessageEvent[], timeoutSignal: AbortSignal): As
 
 function textOf(message: AssistantMessage): string {
   return message.content
-    .filter((block): block is { type: "text"; text: string } => block.type === "text")
+    .filter(
+      (block): block is { type: "text"; text: string } => block.type === "text",
+    )
     .map((block) => block.text)
     .join("");
 }
@@ -99,8 +112,19 @@ function systemWithTools(): Message {
   };
 }
 
-function toolResultMessage(toolCallId: string, text: string, isError = false): ToolResultMessage {
-  return { role: "toolResult", toolCallId, toolName: "tool", content: [{ type: "text", text }], isError, timestamp: Date.now() };
+function toolResultMessage(
+  toolCallId: string,
+  text: string,
+  isError = false,
+): ToolResultMessage {
+  return {
+    role: "toolResult",
+    toolCallId,
+    toolName: "tool",
+    content: [{ type: "text", text }],
+    isError,
+    timestamp: Date.now(),
+  };
 }
 
 /**
@@ -114,17 +138,25 @@ function performToolCall(call: ToolCall, dir: string): ToolResultMessage {
     return toolResultMessage(call.id, `Wrote ${call.arguments.path}`);
   }
   if (call.name === "bash") {
-    const result = spawnSync("bash", ["-c", String(call.arguments.command ?? "")], {
-      cwd: dir,
-      encoding: "utf8",
-      timeout: 60_000,
-    });
+    const result = spawnSync(
+      "bash",
+      ["-c", String(call.arguments.command ?? "")],
+      {
+        cwd: dir,
+        encoding: "utf8",
+        timeout: 60_000,
+      },
+    );
     const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
     const code = result.status ?? 1;
     // Same convention as Pi's bash tool, which the bridge parses back.
     return code === 0
       ? toolResultMessage(call.id, output)
-      : toolResultMessage(call.id, `${output}\n\nCommand exited with code ${code}`, true);
+      : toolResultMessage(
+          call.id,
+          `${output}\n\nCommand exited with code ${code}`,
+          true,
+        );
   }
   throw new Error(`unexpected tool call ${call.name}`);
 }
@@ -132,26 +164,37 @@ function performToolCall(call: ToolCall, dir: string): ToolResultMessage {
 // --- 1. live discovery: no model turn -------------------------------------
 console.log("== discovery (no model turn) ==");
 const discovered = await discoverVibeModels({ cwd: process.cwd() });
-if (discovered.length === 0) fail("discovery returned no models");
+if (discovered.length === 0) {
+  fail("discovery returned no models");
+}
 for (const model of discovered) {
   console.log(
-    `${model.id} | ${model.name} | reasoning: ${model.reasoning} | levels: ${getSupportedThinkingLevels(model).join(",") || "none"}`,
+    `${model.id} | ${model.name} | reasoning: ${model.reasoning} | levels: ` +
+      `${getSupportedThinkingLevels(model).join(",") || "none"}`,
   );
   if (model.provider !== VIBE_PROVIDER_ID || model.api !== VIBE_API_ID) {
-    fail(`model ${model.id} was not tagged as a ${VIBE_PROVIDER_ID}/${VIBE_API_ID} model`);
+    fail(
+      `model ${model.id} was not tagged as a ${VIBE_PROVIDER_ID}/${VIBE_API_ID} model`,
+    );
   }
 }
 
 const wanted = process.env.PI_VIBE_LIVE_MODEL?.trim();
 const model: VibeModel | undefined = wanted
   ? discovered.find((candidate) => candidate.id === wanted)
-  : discovered.find((candidate) => FAST_HINT.test(`${candidate.id} ${candidate.name}`)) ??
-    discovered[0];
-if (!model) fail(`no discovered model matches PI_VIBE_LIVE_MODEL=${wanted}`);
+  : (discovered.find((candidate) =>
+      FAST_HINT.test(`${candidate.id} ${candidate.name}`),
+    ) ?? discovered[0]);
+if (!model) {
+  fail(`no discovered model matches PI_VIBE_LIVE_MODEL=${wanted}`);
+}
 console.log("using model:", model.id);
 
 // --- 2. ensure bridge opt-in does not suppress Vibe-native approval --------
-await verifyNativeApproval(model, getSupportedThinkingLevels(model).find((level) => level !== "off"));
+await verifyNativeApproval(
+  model,
+  getSupportedThinkingLevels(model).find((level) => level !== "off"),
+);
 
 // --- 3. two provider turns in an isolated workspace -----------------------
 const dir = await mkdtemp(join(tmpdir(), "pi-vibe-live-provider-"));
@@ -173,9 +216,13 @@ try {
   const levels = getSupportedThinkingLevels(model);
   const reasoning = levels.find((level) => level !== "off");
 
-  console.log(`== turn 1/2: stream a reply (thinking: ${reasoning ?? "off"}) ==`);
+  console.log(
+    `== turn 1/2: stream a reply (thinking: ${reasoning ?? "off"}) ==`,
+  );
   const turn1: Message[] = [
-    userMessage("Write a five sentence paragraph about the sea, in plain prose. No lists."),
+    userMessage(
+      "Write a five sentence paragraph about the sea, in plain prose. No lists.",
+    ),
   ];
   const timeout1 = AbortSignal.timeout(TIMEOUT_MS);
   let firstTextAt = 0;
@@ -183,12 +230,19 @@ try {
   let textChars = 0;
   const startedAt = Date.now();
   const events1 = await collect(
-    provider.streamSimple!(model, transcript(turn1), { ...(reasoning ? { reasoning } : {}), signal: timeout1 }),
+    provider.streamSimple!(model, transcript(turn1), {
+      ...(reasoning ? { reasoning } : {}),
+      signal: timeout1,
+    }),
     (event) => {
-      if (event.type !== "text_delta") return;
+      if (event.type !== "text_delta") {
+        return;
+      }
       textDeltas += 1;
       textChars += event.delta.length;
-      if (firstTextAt === 0) firstTextAt = Date.now();
+      if (firstTextAt === 0) {
+        firstTextAt = Date.now();
+      }
     },
   );
   const doneAt = Date.now();
@@ -207,18 +261,28 @@ try {
   );
   console.log("usage:", message1.usage, "stopReason:", message1.stopReason);
 
-  if (message1.stopReason !== "stop") fail(`turn 1 stop reason ${message1.stopReason}`);
-  if (!text1.trim()) fail("turn 1 produced no assistant text");
-  if (message1.usage.totalTokens <= 0) fail("turn 1 reported no token usage");
+  if (message1.stopReason !== "stop") {
+    fail(`turn 1 stop reason ${message1.stopReason}`);
+  }
+  if (!text1.trim()) {
+    fail("turn 1 produced no assistant text");
+  }
+  if (message1.usage.totalTokens <= 0) {
+    fail("turn 1 reported no token usage");
+  }
   // Streaming means text reached Pi as it was produced. Chunk counts are up to
   // the agent, so accept either many chunks or a first chunk that clearly
   // arrived before the turn finished.
   if (textDeltas < 2 && leadMs < 500) {
-    fail(`turn 1 delivered ${textDeltas} text delta(s) only ${leadMs}ms before done, so it was buffered, not streamed`);
+    fail(
+      `turn 1 delivered ${textDeltas} text delta(s) only ${leadMs}ms before done, so it was buffered, not streamed`,
+    );
   }
 
   const sessionAfterTurn1 = pool.getStatus(dir);
-  if (!sessionAfterTurn1) fail("turn 1 left no warm session to reuse");
+  if (!sessionAfterTurn1) {
+    fail("turn 1 left no warm session to reuse");
+  }
 
   // --- delegation: only with an explicit opt-in -----------------------------
   // vibe-acp 3.1.5 never routes file or shell work through an ACP client: its
@@ -231,26 +295,46 @@ try {
     console.log("== turn 1b: delegate a write and a command to Pi ==");
     await verifyDelegation(model, reasoning);
   } else {
-    console.log("== turn 1b: delegation skipped (set PI_VIBE_ACP_CLIENT_TOOLS=1 to enable) ==");
+    console.log(
+      "== turn 1b: delegation skipped (set PI_VIBE_ACP_CLIENT_TOOLS=1 to enable) ==",
+    );
   }
 
   console.log("== turn 2/2: same transcript, delta-only prompt ==");
-  const turn2: Message[] = [...turn1, message1, userMessage("Reply with exactly: OK2")];
+  const turn2: Message[] = [
+    ...turn1,
+    message1,
+    userMessage("Reply with exactly: OK2"),
+  ];
   const startedTurn2 = Date.now();
   const timeout2 = AbortSignal.timeout(TIMEOUT_MS);
   const events2 = await collect(
-    provider.streamSimple!(model, transcript(turn2), { ...(reasoning ? { reasoning } : {}), signal: timeout2 }),
+    provider.streamSimple!(model, transcript(turn2), {
+      ...(reasoning ? { reasoning } : {}),
+      signal: timeout2,
+    }),
   );
   const message2 = finish(events2, timeout2);
   const text2 = textOf(message2);
   const sessionAfterTurn2 = pool.getStatus(dir);
   console.log("text:", JSON.stringify(text2.trim()));
-  console.log("Pi usage (totalTokens = context):", message2.usage, "cumulative spend:", sessionAfterTurn2?.cumulativeUsage);
+  console.log(
+    "Pi usage (totalTokens = context):",
+    message2.usage,
+    "cumulative spend:",
+    sessionAfterTurn2?.cumulativeUsage,
+  );
   console.log("wall:", `${Date.now() - startedTurn2}ms`);
 
-  if (message2.stopReason !== "stop") fail(`turn 2 stop reason ${message2.stopReason}`);
-  if (!text2.trim()) fail("turn 2 produced no assistant text");
-  if (!sessionAfterTurn2) fail("turn 2 dropped the warm session");
+  if (message2.stopReason !== "stop") {
+    fail(`turn 2 stop reason ${message2.stopReason}`);
+  }
+  if (!text2.trim()) {
+    fail("turn 2 produced no assistant text");
+  }
+  if (!sessionAfterTurn2) {
+    fail("turn 2 dropped the warm session");
+  }
   // Same ACP session id means the follow-up continued Vibe's live conversation
   // instead of paying for a cold replay of the whole transcript.
   if (sessionAfterTurn2.sessionId !== sessionAfterTurn1.sessionId) {
@@ -261,14 +345,26 @@ try {
   const cumulative = sessionAfterTurn2.cumulativeUsage?.totalTokens ?? 0;
   const previous = sessionAfterTurn1.cumulativeUsage?.totalTokens ?? 0;
   const turnSpend = cumulative - previous;
-  if (turnSpend <= 0) fail(`turn 2 did not report additional model-call usage: ${previous} → ${cumulative}`);
-  if (message2.usage.input + message2.usage.output !== message2.usage.totalTokens || message2.usage.cacheRead !== 0) {
+  if (turnSpend <= 0) {
+    fail(
+      `turn 2 did not report additional model-call usage: ${previous} → ${cumulative}`,
+    );
+  }
+  if (
+    message2.usage.input + message2.usage.output !==
+      message2.usage.totalTokens ||
+    message2.usage.cacheRead !== 0
+  ) {
     fail("Pi's message usage should describe occupancy, not model-call spend");
   }
-  console.log(`reuse ok: session ${sessionAfterTurn2.sessionId} used ${turnSpend} of ${cumulative} model-call tokens on turn 2`);
+  console.log(
+    `reuse ok: session ${sessionAfterTurn2.sessionId} used ${turnSpend} of ${cumulative} model-call tokens on turn 2`,
+  );
 } finally {
   await pool.reset();
-  if (pool.getStatus(dir)) fail("pool reset left a warm session behind");
+  if (pool.getStatus(dir)) {
+    fail("pool reset left a warm session behind");
+  }
   await rm(dir, { recursive: true, force: true });
 }
 
@@ -278,7 +374,10 @@ try {
  * Runs in its own workspace and session pool: the tool set is negotiated at
  * `initialize`, so mixing it into the turns above would replace their session.
  */
-async function verifyNativeApproval(model: VibeModel, reasoning: ThinkingLevel | undefined): Promise<void> {
+async function verifyNativeApproval(
+  model: VibeModel,
+  reasoning: ThinkingLevel | undefined,
+): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "pi-vibe-live-approval-"));
   const markerPath = join(dir, "approval-marker");
   const command = `printf '%s' 'P' >> '${markerPath.replaceAll("'", "'\\''")}'`;
@@ -301,19 +400,34 @@ async function verifyNativeApproval(model: VibeModel, reasoning: ThinkingLevel |
   try {
     provider.setEnv({ ...process.env, PI_VIBE_ACP_CLIENT_TOOLS: "1" });
     const timeout = AbortSignal.timeout(TIMEOUT_MS);
-    const events = await collect(provider.streamSimple!(
-      model,
-      transcript([
-        systemWithTools(),
-        userMessage(`Run this exact shell command twice, sequentially, using the shell tool each time, then stop: ${command}`),
-      ]),
-      { ...(reasoning ? { reasoning } : {}), signal: timeout },
-    ));
+    const events = await collect(
+      provider.streamSimple!(
+        model,
+        transcript([
+          systemWithTools(),
+          userMessage(
+            `Run this exact shell command twice, sequentially, using the shell tool each time, then stop: ${command}`,
+          ),
+        ]),
+        { ...(reasoning ? { reasoning } : {}), signal: timeout },
+      ),
+    );
     const message = finish(events, timeout);
     console.log("== approval with advertised Pi tools ==");
-    console.log("Pi confirmation callbacks:", prompts, "marker:", existsSync(markerPath));
-    if (message.stopReason !== "stop") fail(`approval probe stop reason ${message.stopReason}`);
-    if (prompts !== 1) fail(`expected one session-scoped approval for repeated identical actions, got ${prompts}`);
+    console.log(
+      "Pi confirmation callbacks:",
+      prompts,
+      "marker:",
+      existsSync(markerPath),
+    );
+    if (message.stopReason !== "stop") {
+      fail(`approval probe stop reason ${message.stopReason}`);
+    }
+    if (prompts !== 1) {
+      fail(
+        `expected one session-scoped approval for repeated identical actions, got ${prompts}`,
+      );
+    }
     if (readFileSync(markerPath, "utf8") !== "PP") {
       fail("the approved command did not execute exactly twice");
     }
@@ -323,7 +437,10 @@ async function verifyNativeApproval(model: VibeModel, reasoning: ThinkingLevel |
   }
 }
 
-async function verifyDelegation(model: VibeModel, reasoning: ThinkingLevel | undefined): Promise<void> {
+async function verifyDelegation(
+  model: VibeModel,
+  reasoning: ThinkingLevel | undefined,
+): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "pi-vibe-live-delegate-"));
   const pool = new VibeSessionPool();
   const provider = createVibeProvider({
@@ -346,16 +463,24 @@ async function verifyDelegation(model: VibeModel, reasoning: ThinkingLevel | und
     let final: AssistantMessage | undefined;
     for (let step = 0; step < 6; step += 1) {
       const timeout = AbortSignal.timeout(TIMEOUT_MS);
+      // eslint-disable-next-line no-await-in-loop -- Live turns run one at a time.
       const events = await collect(
-        provider.streamSimple!(model, transcript(messages), { ...(reasoning ? { reasoning } : {}), signal: timeout }),
+        provider.streamSimple!(model, transcript(messages), {
+          ...(reasoning ? { reasoning } : {}),
+          signal: timeout,
+        }),
       );
       const message = finish(events, timeout);
       if (message.stopReason !== "toolUse") {
         final = message;
         break;
       }
-      const calls = message.content.filter((block): block is ToolCall => block.type === "toolCall");
-      if (calls.length === 0) fail("turn reported toolUse but carried no tool call");
+      const calls = message.content.filter(
+        (block): block is ToolCall => block.type === "toolCall",
+      );
+      if (calls.length === 0) {
+        fail("turn reported toolUse but carried no tool call");
+      }
       messages.push(message);
       for (const call of calls) {
         delegatedCalls.push(call);
@@ -364,21 +489,43 @@ async function verifyDelegation(model: VibeModel, reasoning: ThinkingLevel | und
     }
 
     const text = final ? textOf(final) : "";
-    console.log("delegated calls:", delegatedCalls.map((call) => `${call.name}(${JSON.stringify(call.arguments)})`).join(", ") || "none");
+    console.log(
+      "delegated calls:",
+      delegatedCalls
+        .map((call) => `${call.name}(${JSON.stringify(call.arguments)})`)
+        .join(", ") || "none",
+    );
     console.log("final text:", JSON.stringify(text.trim().slice(0, 160)));
-    console.log("files:", existsSync(join(dir, "delegated.txt")) ? "delegated.txt written" : "no delegated.txt");
+    console.log(
+      "files:",
+      existsSync(join(dir, "delegated.txt"))
+        ? "delegated.txt written"
+        : "no delegated.txt",
+    );
 
     if (delegatedCalls.length === 0) {
       // Advertising must be inert: the turn still completes and the agent still
       // does the work itself. Asserting delegation here would fail this smoke
       // against every shipping agent.
-      if (!existsSync(join(dir, "delegated.txt"))) fail("the file was never created by either side");
-      if (text.trim().length === 0) fail("an inert advertisement broke the turn's final text");
-      console.log("delegation: advertised but unused by this agent version (harmless)");
+      if (!existsSync(join(dir, "delegated.txt"))) {
+        fail("the file was never created by either side");
+      }
+      if (text.trim().length === 0) {
+        fail("an inert advertisement broke the turn's final text");
+      }
+      console.log(
+        "delegation: advertised but unused by this agent version (harmless)",
+      );
     } else {
-      if (!delegatedCalls.some((call) => call.name === "write")) fail("no write was delegated to Pi");
-      if (!delegatedCalls.some((call) => call.name === "bash")) fail("no command was delegated to Pi");
-      if (readFileSync(join(dir, "delegated.txt"), "utf8").trim() !== "DELEGATED") {
+      if (!delegatedCalls.some((call) => call.name === "write")) {
+        fail("no write was delegated to Pi");
+      }
+      if (!delegatedCalls.some((call) => call.name === "bash")) {
+        fail("no command was delegated to Pi");
+      }
+      if (
+        readFileSync(join(dir, "delegated.txt"), "utf8").trim() !== "DELEGATED"
+      ) {
         fail("the delegated write stored the wrong content");
       }
       console.log("delegation: active");

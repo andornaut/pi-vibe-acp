@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
+
 import {
   AcpAbortError,
   AcpClient,
@@ -13,16 +14,22 @@ import {
   resolveInitTimeoutMs,
   resolvePromptMaxTimeoutMs,
 } from "../extensions/lib/acp-client.js";
+import {
+  supportsImagePrompt,
+  supportsSessionClose,
+} from "../extensions/lib/protocol.js";
 import { explainTurnError } from "../extensions/lib/vibe.js";
-import { supportsImagePrompt, supportsSessionClose } from "../extensions/lib/protocol.js";
-import { fakeAgent, delay, waitFor } from "./helpers.js";
+import { delay, fakeAgent, waitFor } from "./helpers.js";
 
 function refusalMarker(agent: ReturnType<typeof fakeAgent>): string {
   const reportPath = agent.args[agent.args.indexOf("--report") + 1];
   return `${reportPath}.refused`;
 }
 
-function connect(agent: ReturnType<typeof fakeAgent>, overrides: Partial<ConstructorParameters<typeof AcpClient>[0]> = {}) {
+function connect(
+  agent: ReturnType<typeof fakeAgent>,
+  overrides: Partial<ConstructorParameters<typeof AcpClient>[0]> = {},
+) {
   return new AcpClient({
     command: agent.command,
     args: agent.args,
@@ -54,8 +61,20 @@ test("session/prompt sends inline image data and MIME types when advertised", as
 
 test("image prompt support is opt-in, never inferred from protocol v1", () => {
   assert.equal(supportsImagePrompt({ protocolVersion: 1 }), false);
-  assert.equal(supportsImagePrompt({ protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: false } } }), false);
-  assert.equal(supportsImagePrompt({ protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true } } }), true);
+  assert.equal(
+    supportsImagePrompt({
+      protocolVersion: 1,
+      agentCapabilities: { promptCapabilities: { image: false } },
+    }),
+    false,
+  );
+  assert.equal(
+    supportsImagePrompt({
+      protocolVersion: 1,
+      agentCapabilities: { promptCapabilities: { image: true } },
+    }),
+    true,
+  );
 });
 
 test("survives unusable stdout lines and still answers", async () => {
@@ -84,20 +103,30 @@ for (const fill of ["a", "雪"]) {
     const agent = fakeAgent("hang-init");
     const client = connect(agent);
     try {
+      // eslint-disable-next-line dot-notation -- Brackets reach the private field.
       const worker = client["child"];
       const pending = client.request("initialize", {});
       const rejected = assert.rejects(pending, /oversized frame/);
       const limit = 16 * 1024 * 1024;
-      const frame = Buffer.from(`{"jsonrpc":"2.0","id":1,"result":{"text":"${fill.repeat(Math.ceil(limit / Buffer.byteLength(fill)))}"}}\n`);
+      const frame = Buffer.from(
+        `{"jsonrpc":"2.0","id":1,"result":{"text":"${fill.repeat(Math.ceil(limit / Buffer.byteLength(fill)))}"}}\n`,
+      );
       const split = fill === "a" ? limit - 1 : 0;
       // The client reads through the stream iterator, so feed the stream's
       // buffer rather than emitting a `data` event no reader listens to.
-      if (split) worker.stdout.push(frame.subarray(0, split));
+      if (split) {
+        worker.stdout.push(frame.subarray(0, split));
+      }
       worker.stdout.push(frame.subarray(split));
       await rejected;
       let closed = false;
-      void worker.closed.then(() => { closed = true; });
-      await waitFor(() => closed, "the worker to close after an oversized frame");
+      void worker.closed.then(() => {
+        closed = true;
+      });
+      await waitFor(
+        () => closed,
+        "the worker to close after an oversized frame",
+      );
     } finally {
       await client.dispose();
       agent.cleanup();
@@ -109,13 +138,14 @@ test("accepts an exact-limit ACP frame with UTF-8 split across chunks", async ()
   const agent = fakeAgent("hang-init");
   const client = connect(agent);
   try {
+    // eslint-disable-next-line dot-notation -- Brackets reach the private field.
     const { stdout } = client["child"];
     const pending = client.request<{ text: string }>("initialize", {});
     const prefix = '{"jsonrpc":"2.0","id":1,"result":{"text":"';
     const suffix = '"}}';
     const limit = 16 * 1024 * 1024;
-    const text = "雪" + "a".repeat(limit - Buffer.byteLength(prefix + "雪" + suffix));
-    const frame = Buffer.from(prefix + text + suffix + "\n");
+    const text = `雪${"a".repeat(limit - Buffer.byteLength(`${prefix}雪${suffix}`))}`;
+    const frame = Buffer.from(`${prefix + text + suffix}\n`);
     const split = Buffer.byteLength(prefix) + 1;
     stdout.push(frame.subarray(0, split));
     stdout.push(frame.subarray(split));
@@ -150,12 +180,15 @@ test("rejects in-flight requests when the agent dies, keeping stderr", async () 
   const client = connect(agent);
   try {
     const session = await client.newSession(agent.dir);
-    await assert.rejects(client.prompt(session.sessionId, "boom"), (error: unknown) => {
-      const message = (error as Error).message;
-      assert.match(message, /agent exited before answering/);
-      assert.match(message, /fake agent exploded/);
-      return true;
-    });
+    await assert.rejects(
+      client.prompt(session.sessionId, "boom"),
+      (error: unknown) => {
+        const message = (error as Error).message;
+        assert.match(message, /agent exited before answering/);
+        assert.match(message, /fake agent exploded/);
+        return true;
+      },
+    );
   } finally {
     await client.dispose();
   }
@@ -194,15 +227,19 @@ test("dispose terminates an agent that never answers", async () => {
   const elapsed = Date.now() - startedAt;
 
   assert.ok(elapsed < 10_000, `dispose took ${elapsed}ms`);
-  await assert.rejects(client.request("initialize", {}), /connection is closed/);
+  await assert.rejects(
+    client.request("initialize", {}),
+    /connection is closed/,
+  );
   agent.cleanup();
 });
 
 test("session/close counts as advertised only when its capability is an object", () => {
   const init = (sessionCapabilities: unknown) =>
-    ({ protocolVersion: 1, agentCapabilities: { sessionCapabilities } }) as Parameters<
-      typeof supportsSessionClose
-    >[0];
+    ({
+      protocolVersion: 1,
+      agentCapabilities: { sessionCapabilities },
+    }) as Parameters<typeof supportsSessionClose>[0];
   assert.equal(supportsSessionClose(init({ close: {} })), true);
   assert.equal(supportsSessionClose(init({ close: null })), false);
   assert.equal(supportsSessionClose(init({})), false);
@@ -271,7 +308,10 @@ test("a request after dispose fails instead of writing to a dead pipe", async ()
   const agent = fakeAgent("normal");
   const client = connect(agent);
   await client.dispose();
-  await assert.rejects(client.request("session/new", {}), /connection is closed/);
+  await assert.rejects(
+    client.request("session/new", {}),
+    /connection is closed/,
+  );
   agent.cleanup();
 });
 
@@ -289,7 +329,9 @@ test("session/prompt resets its inactivity deadline on session/update notificati
   });
   try {
     const session = await client.newSession(agent.dir);
-    const prompt = await client.prompt(session.sessionId, "keep going", { timeoutMs: 1_000 });
+    const prompt = await client.prompt(session.sessionId, "keep going", {
+      timeoutMs: 1_000,
+    });
     assert.equal(prompt.stopReason, "end_turn");
     assert.ok(updates >= 8, `expected at least 8 updates, got ${updates}`);
   } finally {
@@ -312,7 +354,9 @@ test("session/prompt resets its inactivity deadline on incoming agent requests",
     // The request arrives at ~1.2s (before the 2s deadline) and the handler
     // finishes at ~2.2s (past it): only a reset on the incoming request lets
     // this complete. Wide margins keep scheduler jitter from flaking it.
-    const prompt = await client.prompt(session.sessionId, "need permission", { timeoutMs: 2_000 });
+    const prompt = await client.prompt(session.sessionId, "need permission", {
+      timeoutMs: 2_000,
+    });
     assert.equal(prompt.stopReason, "end_turn");
   } finally {
     await client.dispose();
@@ -326,32 +370,39 @@ test("sessionless requests do not reset a prompt's inactivity deadline", async (
   try {
     const session = await client.newSession(agent.dir);
     // The agent keeps sending requests every 80ms and answers at ~480ms.
-    await assert.rejects(client.prompt(session.sessionId, "silent session", { timeoutMs: 200 }), AcpTimeoutError);
+    await assert.rejects(
+      client.prompt(session.sessionId, "silent session", { timeoutMs: 200 }),
+      AcpTimeoutError,
+    );
   } finally {
     await client.dispose();
   }
 });
 
-test("aborting session/prompt prevents subsequent session/update notifications from re-arming the timeout", async (t) => {
-  const agent = fakeAgent("keepalive-abort");
-  t.after(agent.cleanup);
-  const client = connect(agent, { abortGraceMs: 220 });
-  const controller = new AbortController();
-  try {
-    const session = await client.newSession(agent.dir);
-    const pending = client.prompt(session.sessionId, "abort me", {
-      signal: controller.signal,
-      timeoutMs: 80,
-      maxTimeoutMs: 100,
-    });
-    setTimeout(() => controller.abort(), 40);
-    await assert.rejects(pending, AcpAbortError);
-    // Wait past the inactivity window to verify no stray timer fires.
-    await delay(120);
-  } finally {
-    await client.dispose();
-  }
-});
+test(
+  "aborting session/prompt prevents subsequent session/update notifications from re-arming the " +
+    "timeout",
+  async (t) => {
+    const agent = fakeAgent("keepalive-abort");
+    t.after(agent.cleanup);
+    const client = connect(agent, { abortGraceMs: 220 });
+    const controller = new AbortController();
+    try {
+      const session = await client.newSession(agent.dir);
+      const pending = client.prompt(session.sessionId, "abort me", {
+        signal: controller.signal,
+        timeoutMs: 80,
+        maxTimeoutMs: 100,
+      });
+      setTimeout(() => controller.abort(), 40);
+      await assert.rejects(pending, AcpAbortError);
+      // Wait past the inactivity window to verify no stray timer fires.
+      await delay(120);
+    } finally {
+      await client.dispose();
+    }
+  },
+);
 
 test("PI_VIBE_ACP_INIT_TIMEOUT_MS overrides the initialize deadline, 0 disables it", () => {
   assert.equal(DEFAULT_INIT_TIMEOUT_MS, 60_000);
@@ -364,17 +415,38 @@ test("PI_VIBE_ACP_INIT_TIMEOUT_MS overrides the initialize deadline, 0 disables 
 
 test("PI_VIBE_ACP_MAX_PROMPT_MS overrides the wall-clock ceiling, 0 disables it", () => {
   assert.equal(DEFAULT_PROMPT_MAX_TIMEOUT_MS, 8 * 60 * 60 * 1_000);
-  assert.equal(resolvePromptMaxTimeoutMs(900_000, {}), DEFAULT_PROMPT_MAX_TIMEOUT_MS);
+  assert.equal(
+    resolvePromptMaxTimeoutMs(900_000, {}),
+    DEFAULT_PROMPT_MAX_TIMEOUT_MS,
+  );
   // Unset: an explicitly longer inactivity deadline also raises the ceiling.
-  assert.equal(resolvePromptMaxTimeoutMs(10 * 60 * 60 * 1_000, {}), 10 * 60 * 60 * 1_000);
+  assert.equal(
+    resolvePromptMaxTimeoutMs(10 * 60 * 60 * 1_000, {}),
+    10 * 60 * 60 * 1_000,
+  );
   // Set: used as given, even below the inactivity deadline.
-  assert.equal(resolvePromptMaxTimeoutMs(900_000, { [PROMPT_MAX_TIMEOUT_ENV]: "250" }), 250);
-  assert.equal(resolvePromptMaxTimeoutMs(900_000, { [PROMPT_MAX_TIMEOUT_ENV]: "0" }), 0);
+  assert.equal(
+    resolvePromptMaxTimeoutMs(900_000, { [PROMPT_MAX_TIMEOUT_ENV]: "250" }),
+    250,
+  );
+  assert.equal(
+    resolvePromptMaxTimeoutMs(900_000, { [PROMPT_MAX_TIMEOUT_ENV]: "0" }),
+    0,
+  );
   // A disabled inactivity timer also disables the wall clock.
-  assert.equal(resolvePromptMaxTimeoutMs(0, { [PROMPT_MAX_TIMEOUT_ENV]: "250" }), 0);
+  assert.equal(
+    resolvePromptMaxTimeoutMs(0, { [PROMPT_MAX_TIMEOUT_ENV]: "250" }),
+    0,
+  );
   // Invalid values keep the default guard instead of disabling or crashing.
-  assert.equal(resolvePromptMaxTimeoutMs(900_000, { [PROMPT_MAX_TIMEOUT_ENV]: "soon" }), DEFAULT_PROMPT_MAX_TIMEOUT_MS);
-  assert.equal(resolvePromptMaxTimeoutMs(900_000, { [PROMPT_MAX_TIMEOUT_ENV]: "-1" }), DEFAULT_PROMPT_MAX_TIMEOUT_MS);
+  assert.equal(
+    resolvePromptMaxTimeoutMs(900_000, { [PROMPT_MAX_TIMEOUT_ENV]: "soon" }),
+    DEFAULT_PROMPT_MAX_TIMEOUT_MS,
+  );
+  assert.equal(
+    resolvePromptMaxTimeoutMs(900_000, { [PROMPT_MAX_TIMEOUT_ENV]: "-1" }),
+    DEFAULT_PROMPT_MAX_TIMEOUT_MS,
+  );
 });
 
 test("a configured wall-clock ceiling stops a chatty prompt below the default", async (t) => {
@@ -382,8 +454,11 @@ test("a configured wall-clock ceiling stops a chatty prompt below the default", 
   const previous = process.env[PROMPT_MAX_TIMEOUT_ENV];
   process.env[PROMPT_MAX_TIMEOUT_ENV] = "250";
   t.after(() => {
-    if (previous === undefined) delete process.env[PROMPT_MAX_TIMEOUT_ENV];
-    else process.env[PROMPT_MAX_TIMEOUT_ENV] = previous;
+    if (previous === undefined) {
+      delete process.env[PROMPT_MAX_TIMEOUT_ENV];
+    } else {
+      process.env[PROMPT_MAX_TIMEOUT_ENV] = previous;
+    }
     agent.cleanup();
   });
   const client = connect(agent);
@@ -422,10 +497,19 @@ test("session/prompt still enforces its hard max ceiling even while activity kee
       }),
       (error: unknown) => {
         assert.ok(error instanceof AcpTimeoutError);
-        assert.match(error.message, /session\/prompt reached its hard time limit of 3s/);
-        const explained = explainTurnError(error, 0, { silentMs: 10, stage: "agent_message_chunk" });
+        assert.match(
+          error.message,
+          /session\/prompt reached its hard time limit of 3s/,
+        );
+        const explained = explainTurnError(error, 0, {
+          silentMs: 10,
+          stage: "agent_message_chunk",
+        });
         assert.match(explained.message, /hard time limit of 3s/);
-        assert.doesNotMatch(explained.message, /no update|Nothing is coming|timeoutSeconds/);
+        assert.doesNotMatch(
+          explained.message,
+          /no update|Nothing is coming|timeoutSeconds/,
+        );
         return true;
       },
     );
@@ -440,14 +524,19 @@ test("a paused inactivity deadline stops firing until the caller resumes it", as
   const client = connect(agent);
   try {
     const session = await client.newSession(agent.dir);
-    const pending = client.prompt(session.sessionId, "waiting on Pi", { timeoutMs: 120 });
+    const pending = client.prompt(session.sessionId, "waiting on Pi", {
+      timeoutMs: 120,
+    });
     pending.catch(() => undefined);
 
     // The agent is blocked on this client, not going quiet: silence is expected
     // for as long as the caller owns the wait, so the deadline must not fire.
     const resume = client.pausePromptInactivity(session.sessionId);
     const outcome = await Promise.race([
-      pending.then(() => "settled", () => "settled"),
+      pending.then(
+        () => "settled",
+        () => "settled",
+      ),
       delay(400).then(() => "still waiting"),
     ]);
     assert.equal(outcome, "still waiting", "a paused deadline fired anyway");
@@ -493,14 +582,21 @@ test("ACP cancellation acknowledges the prompt without restarting its session", 
   const controller = new AbortController();
   const client = connect(agent, {
     onSessionUpdate: (_sessionId, update) => {
-      if (update.sessionUpdate === "agent_message_chunk" && !controller.signal.aborted) controller.abort();
+      if (
+        update.sessionUpdate === "agent_message_chunk" &&
+        !controller.signal.aborted
+      ) {
+        controller.abort();
+      }
     },
     onPermissionRequest: () => ({ outcome: "cancelled" }),
   });
   try {
     await client.initialize({ name: "pi", version: "test" });
     const session = await client.newSession(agent.dir);
-    const cancelled = await client.prompt(session.sessionId, "cancel me", { signal: controller.signal });
+    const cancelled = await client.prompt(session.sessionId, "cancel me", {
+      signal: controller.signal,
+    });
     assert.equal(cancelled.stopReason, "cancelled");
     const next = await client.prompt(session.sessionId, "same session");
     assert.equal(next.stopReason, "end_turn");
@@ -509,8 +605,14 @@ test("ACP cancellation acknowledges the prompt without restarting its session", 
   }
   const report = agent.report();
   assert.equal(report.cancelReceived, true);
-  assert.equal(report.methods.filter((method) => method === "session/new").length, 1);
-  assert.equal(report.methods.filter((method) => method === "session/prompt").length, 2);
+  assert.equal(
+    report.methods.filter((method) => method === "session/new").length,
+    1,
+  );
+  assert.equal(
+    report.methods.filter((method) => method === "session/prompt").length,
+    2,
+  );
 });
 
 test("a launch failure reports the missing executable instead of an unhandled pipe error", async (t) => {
@@ -519,7 +621,10 @@ test("a launch failure reports the missing executable instead of an unhandled pi
   const missing = `${agent.dir}/does-not-exist`;
   const client = connect(agent, { command: missing });
   try {
-    await assert.rejects(client.initialize({ name: "pi", version: "test" }), /could not start .*does-not-exist/);
+    await assert.rejects(
+      client.initialize({ name: "pi", version: "test" }),
+      /could not start .*does-not-exist/,
+    );
   } finally {
     await client.dispose();
   }
@@ -532,9 +637,15 @@ test("an explicit hard cap applies even with the inactivity timer disabled", asy
   try {
     const { sessionId } = await client.newSession(agent.dir);
     // The watchdog bounds a regression without mistaking an abort for a timeout.
-    await assert.rejects(client.prompt(sessionId, "silent agent", {
-      timeoutMs: 0, maxTimeoutMs: 50, signal: AbortSignal.timeout(1_000),
-    }), (error: unknown) => error instanceof AcpTimeoutError && error.kind === "hard-cap");
+    await assert.rejects(
+      client.prompt(sessionId, "silent agent", {
+        timeoutMs: 0,
+        maxTimeoutMs: 50,
+        signal: AbortSignal.timeout(1_000),
+      }),
+      (error: unknown) =>
+        error instanceof AcpTimeoutError && error.kind === "hard-cap",
+    );
   } finally {
     await client.dispose();
   }
@@ -546,14 +657,26 @@ test("concurrent disposal settles every outstanding request without waiting for 
   const client = connect(agent);
   try {
     const { sessionId } = await client.newSession(agent.dir);
-    const results = Promise.allSettled(Array.from({ length: 8 }, () =>
-      client.prompt(sessionId, "waiting", { timeoutMs: 0, signal: AbortSignal.timeout(5_000) })));
+    const results = Promise.allSettled(
+      Array.from({ length: 8 }, () =>
+        client.prompt(sessionId, "waiting", {
+          timeoutMs: 0,
+          signal: AbortSignal.timeout(5_000),
+        }),
+      ),
+    );
     await Promise.all([client.dispose(), client.dispose()]);
     for (const result of await results) {
       assert.equal(result.status, "rejected");
-      assert.match(String(result.reason), /connection disposed|agent exited|connection is closed|write to agent failed/);
+      assert.match(
+        String(result.reason),
+        /connection disposed|agent exited|connection is closed|write to agent failed/,
+      );
     }
-    await assert.rejects(client.request("initialize", {}), /connection is closed/);
+    await assert.rejects(
+      client.request("initialize", {}),
+      /connection is closed/,
+    );
   } finally {
     await client.dispose();
   }

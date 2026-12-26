@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { waitFor } from "./helpers.js";
 import { test } from "node:test";
+
+import { modelFacingText } from "../extensions/index.js";
 import {
   flushVibeTeardowns,
-  runVibeTask,
   readVibeDoctor,
+  runVibeTask,
   stripAnsi,
   VibeAcpError,
   type VibeProgress,
 } from "../extensions/lib/vibe.js";
-import { modelFacingText } from "../extensions/index.js";
-import { fakeAgent, type FakeAgent } from "./helpers.js";
+import { type FakeAgent, fakeAgent, waitFor } from "./helpers.js";
 
 function spawnSpec(agent: FakeAgent) {
   return { command: agent.command, args: agent.args };
@@ -105,7 +105,7 @@ test("asks the host when permission is 'ask' and honours the answer", async () =
     prompt: "edit something",
     ...spawnSpec(agent),
     permission: "ask",
-    confirm: async ({ title, message }) => {
+    confirm: async ({ message, title }) => {
       prompts.push(`${title}: ${message}`);
       return answers.shift() ?? false;
     },
@@ -122,7 +122,10 @@ test("asks the host when permission is 'ask' and honours the answer", async () =
     permission: "ask",
     confirm: async () => true,
   });
-  assert.equal((await reportOf(secondAgent)).permissionOutcomes[0], "selected:allow_once");
+  assert.equal(
+    (await reportOf(secondAgent)).permissionOutcomes[0],
+    "selected:allow_once",
+  );
 
   await cleanupAgent(agent);
   await cleanupAgent(secondAgent);
@@ -158,7 +161,10 @@ test("a startup failure is translated instead of leaking the raw error", async (
       args: 42 as unknown as string[],
     }),
     (error: unknown) => {
-      assert.ok(error instanceof VibeAcpError, `expected VibeAcpError, got ${String(error)}`);
+      assert.ok(
+        error instanceof VibeAcpError,
+        `expected VibeAcpError, got ${String(error)}`,
+      );
       return true;
     },
   );
@@ -182,7 +188,10 @@ test("grants the session scope the dialog promises, so the same action stops ask
 
   // Taking the once-only grant here would put the identical dialog back in
   // front of the user on the next request for the same pattern.
-  assert.equal((await reportOf(agent)).permissionOutcomes[0], "selected:allow_always");
+  assert.equal(
+    (await reportOf(agent)).permissionOutcomes[0],
+    "selected:allow_always",
+  );
   assert.match(prompts[0] ?? "", /Approve for the rest of this session\?/);
   assert.doesNotMatch(prompts[0] ?? "", /Approve once\?/);
   await cleanupAgent(agent);
@@ -203,7 +212,10 @@ test("shows the pattern a path grant covers and prefers the session-scoped one",
     },
   });
 
-  assert.equal((await reportOf(agent)).permissionOutcomes[0], "selected:allow_session_exact");
+  assert.equal(
+    (await reportOf(agent)).permissionOutcomes[0],
+    "selected:allow_session_exact",
+  );
   // Vibe describes the requirement only in option metadata; without it the
   // dialog cannot say what "approve" would cover beyond "bash: ls -la".
   assert.match(prompts[0] ?? "", /outside workdir \(\/etc\/hostname\)/);
@@ -226,7 +238,10 @@ test("names a session-wide grant when that is all the agent offers", async () =>
     },
   });
 
-  assert.equal((await reportOf(agent)).permissionOutcomes[0], "selected:allow_always");
+  assert.equal(
+    (await reportOf(agent)).permissionOutcomes[0],
+    "selected:allow_always",
+  );
   assert.match(prompts[0] ?? "", /Approve for the rest of this session\?/);
   assert.doesNotMatch(prompts[0] ?? "", /Approve once\?/);
   await cleanupAgent(agent);
@@ -268,7 +283,9 @@ test("approve answers with the session grant so Vibe stops asking", async (t) =>
     ...spawnSpec(agent),
     permission: "approve",
   });
-  assert.deepEqual((await reportOf(agent)).permissionOutcomes, ["selected:allow_always"]);
+  assert.deepEqual((await reportOf(agent)).permissionOutcomes, [
+    "selected:allow_always",
+  ]);
 });
 
 test("uses session/set_mode for agents that expose modes but no mode option", async () => {
@@ -290,7 +307,12 @@ test("uses session/set_mode for agents that expose modes but no mode option", as
 test("names the available modes when a modes-only agent has no such mode", async () => {
   const agent = fakeAgent("modes-only");
   await assert.rejects(
-    runVibeTask({ cwd: agent.dir, prompt: "anything", ...spawnSpec(agent), mode: "nonsense" }),
+    runVibeTask({
+      cwd: agent.dir,
+      prompt: "anything",
+      ...spawnSpec(agent),
+      mode: "nonsense",
+    }),
     (error: unknown) => {
       assert.ok(error instanceof VibeAcpError);
       assert.match(error.message, /vibe has no mode "nonsense"/);
@@ -306,7 +328,11 @@ test("stalled initialization has its own deadline and diagnostic", async (t) => 
   const agent = fakeAgent("hang-init");
   try {
     t.mock.timers.enable({ apis: ["setTimeout"] });
-    const run = runVibeTask({ cwd: agent.dir, prompt: "anything", ...spawnSpec(agent) });
+    const run = runVibeTask({
+      cwd: agent.dir,
+      prompt: "anything",
+      ...spawnSpec(agent),
+    });
     const check = assert.rejects(run, (error: Error) => {
       assert.match(error.message, /initialize did not answer within 60s/);
       assert.match(error.message, /before the prompt was sent/);
@@ -342,7 +368,10 @@ test("cancelling during startup reports a cancelled run, not a timeout", async (
   assert.equal(result.text, "");
   // No cancel notification exists for initialize, so the default 5s grace window
   // must not apply: the abort lands at once and only teardown remains.
-  assert.ok(Date.now() - startedAt < 2_000, "startup abort waited out a grace window");
+  assert.ok(
+    Date.now() - startedAt < 2_000,
+    "startup abort waited out a grace window",
+  );
   await cleanupAgent(agent);
 });
 
@@ -361,7 +390,11 @@ test("an already-aborted signal reports a cancelled run without starting Vibe", 
   });
   assert.equal(result.cancelled, true);
   assert.equal(result.stopReason, "cancelled");
-  assert.equal(existsSync(sentinel), false, "an aborted run started the agent anyway");
+  assert.equal(
+    existsSync(sentinel),
+    false,
+    "an aborted run started the agent anyway",
+  );
 });
 
 test("keeps usage reports that carry counts without a total", async () => {
@@ -415,7 +448,10 @@ test("reports the option value the agent accepted, not the one requested", async
   assert.deepEqual(result.adjusted, [
     { option: "model", requested: "fake-two", applied: "fake-one" },
   ]);
-  assert.match(modelFacingText(result), /vibe kept model "fake-one" \(requested "fake-two"\)/);
+  assert.match(
+    modelFacingText(result),
+    /vibe kept model "fake-one" \(requested "fake-two"\)/,
+  );
   await cleanupAgent(agent);
 });
 
@@ -430,7 +466,10 @@ test("does not close a session the agent never advertised closing", async () => 
   assert.equal(result.stopReason, "end_turn");
   const report = await reportOf(agent);
   assert.equal(report.closeSession, false);
-  assert.deepEqual(report.methods.filter((m) => m === "session/close"), []);
+  assert.deepEqual(
+    report.methods.filter((m) => m === "session/close"),
+    [],
+  );
   await cleanupAgent(agent);
 });
 
@@ -463,7 +502,9 @@ test("aborting cancels the turn cleanly and reports it", async () => {
     signal: controller.signal,
     timeoutMs: 5_000,
     onProgress: ({ text }) => {
-      if (text) controller.abort();
+      if (text) {
+        controller.abort();
+      }
     },
   });
 
@@ -489,7 +530,10 @@ test("a turn timeout names the silence instead of blaming a long task", async ()
       assert.match((error as Error).message, /did not answer within 300ms/);
       // A deadline that fires after total silence is not a slow model; the
       // message has to say so, and say for how long.
-      assert.match((error as Error).message, /no update from the agent for \d+s/);
+      assert.match(
+        (error as Error).message,
+        /no update from the agent for \d+s/,
+      );
       assert.match((error as Error).message, /stop the turn and retry/);
       return true;
     },
@@ -514,8 +558,14 @@ test("a missing binary says how to install Vibe", async () => {
 });
 
 test("strips terminal escapes so the transcript stays readable", () => {
-  assert.equal(stripAnsi("\u001b[31mred\u001b[0m and \u001b]0;title\u0007plain"), "red and plain");
-  assert.equal(stripAnsi("bell\u0007 and null\u0000").replace(/\s+/g, " ").trim(), "bell and null");
+  assert.equal(
+    stripAnsi("\u001b[31mred\u001b[0m and \u001b]0;title\u0007plain"),
+    "red and plain",
+  );
+  assert.equal(
+    stripAnsi("bell\u0007 and null\u0000").replace(/\s+/g, " ").trim(),
+    "bell and null",
+  );
 });
 
 test("doctor reports identity, auth methods, and session options without prompting", async () => {
@@ -526,14 +576,23 @@ test("doctor reports identity, auth methods, and session options without prompti
   assert.equal(doctor.protocolVersion, 1);
   assert.deepEqual((await reportOf(agent)).initialize?.clientCapabilities, {});
   assert.deepEqual(doctor.authMethods, ["browser-auth"]);
-  assert.equal(doctor.configOptions.find((option) => option.id === "model")?.currentValue, "fake-one");
-  assert.deepEqual((await reportOf(agent)).methods.filter((m) => m === "session/prompt"), []);
+  assert.equal(
+    doctor.configOptions.find((option) => option.id === "model")?.currentValue,
+    "fake-one",
+  );
+  assert.deepEqual(
+    (await reportOf(agent)).methods.filter((m) => m === "session/prompt"),
+    [],
+  );
   await cleanupAgent(agent);
 });
 
 test("doctor explains a missing binary the same way a run does", async () => {
   await assert.rejects(
-    readVibeDoctor({ cwd: process.cwd(), command: "/nonexistent/definitely-not-vibe-acp" }),
+    readVibeDoctor({
+      cwd: process.cwd(),
+      command: "/nonexistent/definitely-not-vibe-acp",
+    }),
     (error: unknown) => {
       assert.ok(error instanceof VibeAcpError);
       assert.match(error.message, /uv tool install mistral-vibe/);
@@ -559,8 +618,13 @@ test("streams the model's reasoning instead of counting it silently", async () =
   assert.equal(snapshots[0]?.stage, "starting");
   // Reasoning arrives seconds before any text; it has to count as progress and
   // carry the reasoning itself, or the tool call looks hung.
-  const reasoned = snapshots.filter((snapshot) => snapshot.stage === "thinking");
-  assert.ok(reasoned.length >= 1, "a reasoning chunk produced a progress update");
+  const reasoned = snapshots.filter(
+    (snapshot) => snapshot.stage === "thinking",
+  );
+  assert.ok(
+    reasoned.length >= 1,
+    "a reasoning chunk produced a progress update",
+  );
   assert.match(reasoned.at(-1)?.thinking ?? "", /thinking turn 1/);
   assert.equal(result.thoughts, 1);
   assert.match(result.thinking ?? "", /thinking turn 1/);
@@ -589,11 +653,15 @@ test("keeps reporting progress while the agent is silent", async () => {
       // The heartbeat is what proves the run is alive rather than stuck.
       // Abort only once one has actually been observed; a fixed wall-clock
       // timer can race a delayed heartbeat under host load.
-      if (snapshot.silentMs !== undefined && snapshot.silentMs >= 1_000) abort.abort();
+      if (snapshot.silentMs !== undefined && snapshot.silentMs >= 1_000) {
+        abort.abort();
+      }
     },
   });
 
-  const silent = snapshots.filter((snapshot) => (snapshot.silentMs ?? 0) >= 1_000);
+  const silent = snapshots.filter(
+    (snapshot) => (snapshot.silentMs ?? 0) >= 1_000,
+  );
   assert.ok(silent.length >= 1, "a heartbeat reported the silence");
   assert.ok(snapshots.length >= 2, "progress kept flowing during the silence");
 
@@ -617,14 +685,24 @@ test("returns the answer before session close is acknowledged", async () => {
     const result = await Promise.race([
       run,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("answer is blocked by session/close")), 3_000);
+        timer = setTimeout(
+          () => reject(new Error("answer is blocked by session/close")),
+          3_000,
+        );
       }),
     ]);
     assert.equal(result.text, "Hello world");
-    await waitFor(() => existsSync(`${gate}.requested`), "session close request");
+    await waitFor(
+      () => existsSync(`${gate}.requested`),
+      "session close request",
+    );
     let flushed = false;
-    const flush = flushVibeTeardowns().then(() => { flushed = true; });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    const flush = flushVibeTeardowns().then(() => {
+      flushed = true;
+    });
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
     assert.equal(flushed, false, "shutdown stopped tracking the blocked close");
     writeFileSync(gate, "");
     await flush;
@@ -658,11 +736,18 @@ test("returns the answer without waiting for the agent to die", async () => {
   // The agent lingers 400ms after stdin closes; the answer must not wait for it.
   // The report is written on exit, so its absence when the answer arrives is
   // the observable distinction, without a scheduler-dependent sleep.
-  assert.equal(existsSync(reportPath), false, "the run waited for the process to exit");
+  assert.equal(
+    existsSync(reportPath),
+    false,
+    "the run waited for the process to exit",
+  );
 
   // Shutdown still happens, and the host can wait for it on the way out.
   await flushVibeTeardowns();
-  await waitFor(() => existsSync(reportPath), "the deferred teardown to finish");
+  await waitFor(
+    () => existsSync(reportPath),
+    "the deferred teardown to finish",
+  );
   assert.equal(agent.report().closeSession, true);
   assert.ok(elapsed >= 0);
 

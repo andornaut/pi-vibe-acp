@@ -1,5 +1,11 @@
+import "./vibe-home.js";
+
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+
 import type {
   AssistantMessage,
   AssistantMessageEvent,
@@ -9,39 +15,59 @@ import type {
   ToolResultMessage,
   TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { bridgeToolFromTitle, startPiMcpBridge } from "../extensions/lib/mcp-bridge.js";
-import { normalizeBridgeInputSchema, projectBridgeTools } from "../extensions/lib/provider-tools.js";
+
+import {
+  bridgeToolFromTitle,
+  startPiMcpBridge,
+} from "../extensions/lib/mcp-bridge.js";
 import {
   applyBridgeOnlyEnv,
   bridgeEnabled,
   bridgeOnlyEnabled,
   createVibeRuntime,
-  VIBE_API_ID,
+  type VIBE_API_ID,
 } from "../extensions/lib/provider.js";
 import { modelFromDiscovery } from "../extensions/lib/provider-models.js";
-import { describeLaunch, VibeSessionPool } from "../extensions/lib/provider-session.js";
+import {
+  describeLaunch,
+  VibeSessionPool,
+} from "../extensions/lib/provider-session.js";
+import {
+  normalizeBridgeInputSchema,
+  projectBridgeTools,
+} from "../extensions/lib/provider-tools.js";
 import { FAKE_AGENT, waitFor } from "./helpers.js";
-import "./vibe-home.js";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 function spawnCount(path: string): number {
-  if (!existsSync(path)) return 0;
+  if (!existsSync(path)) {
+    return 0;
+  }
   return readFileSync(path, "utf8").trim().split("\n").filter(Boolean).length;
 }
 
-function fakeModel(id = "fake-one", imageInput = false): Model<typeof VIBE_API_ID> {
-  return modelFromDiscovery({ id, name: `Fake (${id})`, thinkingLevels: ["off", "low", "high"], imageInput });
+function fakeModel(
+  id = "fake-one",
+  imageInput = false,
+): Model<typeof VIBE_API_ID> {
+  return modelFromDiscovery({
+    id,
+    name: `Fake (${id})`,
+    thinkingLevels: ["off", "low", "high"],
+    imageInput,
+  });
 }
 
 function transcript(messages: Message[]): TranscriptContext {
   return { messages } as TranscriptContext;
 }
 
-async function collectEvents(stream: AsyncIterable<AssistantMessageEvent>): Promise<AssistantMessageEvent[]> {
+async function collectEvents(
+  stream: AsyncIterable<AssistantMessageEvent>,
+): Promise<AssistantMessageEvent[]> {
   const events: AssistantMessageEvent[] = [];
-  for await (const event of stream) events.push(event);
+  for await (const event of stream) {
+    events.push(event);
+  }
   return events;
 }
 
@@ -52,7 +78,9 @@ function doneMessage(events: AssistantMessageEvent[]): AssistantMessage {
 }
 
 function toolCallsOf(message: AssistantMessage): ToolCall[] {
-  return message.content.filter((block): block is ToolCall => block.type === "toolCall");
+  return message.content.filter(
+    (block): block is ToolCall => block.type === "toolCall",
+  );
 }
 
 function toolResult(toolCallId: string, text: string): ToolResultMessage {
@@ -68,54 +96,122 @@ function toolResult(toolCallId: string, text: string): ToolResultMessage {
 
 type JsonResponse = {
   sessionId: string;
-  post: (body: unknown, overrideSession?: string | null) => Promise<{ status: number; body: any }>;
+  post: (
+    body: unknown,
+    overrideSession?: string | null,
+  ) => Promise<{ status: number; body: any }>;
 };
 
-async function openMcp(descriptor: ReturnType<typeof projectBridgeTools> extends never ? never : any): Promise<JsonResponse> {
+async function openMcp(
+  descriptor: ReturnType<typeof projectBridgeTools> extends never ? never : any,
+): Promise<JsonResponse> {
   const headers = {
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream",
-    ...Object.fromEntries((descriptor.headers ?? []).map((h: { name: string; value: string }) => [h.name, h.value])),
+    ...Object.fromEntries(
+      (descriptor.headers ?? []).map((h: { name: string; value: string }) => [
+        h.name,
+        h.value,
+      ]),
+    ),
   };
   let sessionId = "";
   const post = async (body: unknown, overrideSession?: string | null) => {
     const requestHeaders: Record<string, string> = { ...headers };
     const sid = overrideSession === undefined ? sessionId : overrideSession;
-    if (sid) requestHeaders["mcp-session-id"] = sid;
-    const res = await fetch(descriptor.url, { method: "POST", headers: requestHeaders, body: JSON.stringify(body) });
+    if (sid) {
+      requestHeaders["mcp-session-id"] = sid;
+    }
+    const res = await fetch(descriptor.url, {
+      method: "POST",
+      headers: requestHeaders,
+      body: JSON.stringify(body),
+    });
     const nextSid = res.headers.get("mcp-session-id");
-    if (nextSid) sessionId = nextSid;
-    if (res.status === 202) return { status: res.status, body: null };
+    if (nextSid) {
+      // eslint-disable-next-line require-atomic-updates -- Requests are sent one at a time.
+      sessionId = nextSid;
+    }
+    if (res.status === 202) {
+      return { status: res.status, body: null };
+    }
     return { status: res.status, body: await res.json() };
   };
   const init = await post({
     jsonrpc: "2.0",
     id: 1,
     method: "initialize",
-    params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } },
+    params: {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "test", version: "1" },
+    },
   });
   assert.equal(init.status, 200);
   await post({ jsonrpc: "2.0", method: "notifications/initialized" });
-  return { get sessionId() { return sessionId; }, post };
+  return {
+    get sessionId() {
+      return sessionId;
+    },
+    post,
+  };
 }
 
 test("projects Pi tools for MCP, excluding Vibe delegation and keeping codemode", () => {
   const tools = projectBridgeTools([
     { name: "vibe", description: "delegate", parameters: { type: "object" } },
-    { name: "codemode", description: "Run code", parameters: { type: "object", properties: { code: { type: "string" } } } },
-    { name: "bash", description: "Shell", parameters: { type: "object", properties: { command: { type: "string" } } } },
-    { name: "read", description: "Read", parameters: { anyOf: [{ type: "object", properties: { path: { type: "string" } } }, { type: "null" }] } },
+    {
+      name: "codemode",
+      description: "Run code",
+      parameters: { type: "object", properties: { code: { type: "string" } } },
+    },
+    {
+      name: "bash",
+      description: "Shell",
+      parameters: {
+        type: "object",
+        properties: { command: { type: "string" } },
+      },
+    },
+    {
+      name: "read",
+      description: "Read",
+      parameters: {
+        anyOf: [
+          { type: "object", properties: { path: { type: "string" } } },
+          { type: "null" },
+        ],
+      },
+    },
   ]);
-  assert.deepEqual(tools.map((tool) => tool.name), ["bash", "codemode", "read"]);
-  assert.deepEqual(tools[1]!.inputSchema, { type: "object", properties: { code: { type: "string" } } });
-  assert.equal(tools.some((tool) => tool.piName === "vibe"), false);
-  assert.deepEqual(normalizeBridgeInputSchema({}), { type: "object", properties: {} });
-  assert.deepEqual(normalizeBridgeInputSchema({ type: "object" }), { type: "object", properties: {} });
-  assert.deepEqual(normalizeBridgeInputSchema({ type: "object", additionalProperties: false }), {
+  assert.deepEqual(
+    tools.map((tool) => tool.name),
+    ["bash", "codemode", "read"],
+  );
+  assert.deepEqual(tools[1]!.inputSchema, {
     type: "object",
-    additionalProperties: false,
+    properties: { code: { type: "string" } },
+  });
+  assert.equal(
+    tools.some((tool) => tool.piName === "vibe"),
+    false,
+  );
+  assert.deepEqual(normalizeBridgeInputSchema({}), {
+    type: "object",
     properties: {},
   });
+  assert.deepEqual(normalizeBridgeInputSchema({ type: "object" }), {
+    type: "object",
+    properties: {},
+  });
+  assert.deepEqual(
+    normalizeBridgeInputSchema({ type: "object", additionalProperties: false }),
+    {
+      type: "object",
+      additionalProperties: false,
+      properties: {},
+    },
+  );
 });
 
 test("bridgeEnabled honors explicit setting first, then PI_VIBE_ACP_BRIDGE, defaulting on", () => {
@@ -123,15 +219,32 @@ test("bridgeEnabled honors explicit setting first, then PI_VIBE_ACP_BRIDGE, defa
   assert.equal(bridgeEnabled({}, { PI_VIBE_ACP_BRIDGE: "0" }), false);
   assert.equal(bridgeEnabled({}, { PI_VIBE_ACP_BRIDGE: "false" }), false);
   assert.equal(bridgeEnabled({}, { PI_VIBE_ACP_BRIDGE: "off" }), false);
-  assert.equal(bridgeEnabled({ bridge: true }, { PI_VIBE_ACP_BRIDGE: "0" }), true);
-  assert.equal(bridgeEnabled({ bridge: false }, { PI_VIBE_ACP_BRIDGE: "1" }), false);
+  assert.equal(
+    bridgeEnabled({ bridge: true }, { PI_VIBE_ACP_BRIDGE: "0" }),
+    true,
+  );
+  assert.equal(
+    bridgeEnabled({ bridge: false }, { PI_VIBE_ACP_BRIDGE: "1" }),
+    false,
+  );
 });
 
 test("loopback bridge escalates long calls and settles them through bridge_poll_result", async () => {
   const tools = projectBridgeTools([
-    { name: "bash", description: "Shell", parameters: { type: "object", properties: { command: { type: "string" } } } },
+    {
+      name: "bash",
+      description: "Shell",
+      parameters: {
+        type: "object",
+        properties: { command: { type: "string" } },
+      },
+    },
   ]);
-  const bridge = await startPiMcpBridge({ tools, escalateAfterMs: 40, pollWaitMs: 2_000 });
+  const bridge = await startPiMcpBridge({
+    tools,
+    escalateAfterMs: 40,
+    pollWaitMs: 2_000,
+  });
   try {
     const mcp = await openMcp(bridge.descriptor);
     const parks: Array<{ callId: string; toolName: string }> = [];
@@ -156,16 +269,26 @@ test("loopback bridge escalates long calls and settles them through bridge_poll_
       jsonrpc: "2.0",
       id: 3,
       method: "tools/call",
-      params: { name: "bridge_poll_result", arguments: { callId: parks[0]!.callId } },
+      params: {
+        name: "bridge_poll_result",
+        arguments: { callId: parks[0]!.callId },
+      },
     });
-    assert.equal(bridge.completePark(parks[0]!.callId, {
-      text: "done!",
-      images: [{ type: "image", data: "aGk=", mimeType: "image/png" }],
-      isError: false,
-    }), true);
+    assert.equal(
+      bridge.completePark(parks[0]!.callId, {
+        text: "done!",
+        images: [{ type: "image", data: "aGk=", mimeType: "image/png" }],
+        isError: false,
+      }),
+      true,
+    );
     const polled = await pollPromise;
     assert.equal(polled.body.result.content[0].text, "done!");
-    assert.deepEqual(polled.body.result.content[1], { type: "image", data: "aGk=", mimeType: "image/png" });
+    assert.deepEqual(polled.body.result.content[1], {
+      type: "image",
+      data: "aGk=",
+      mimeType: "image/png",
+    });
     assert.notEqual(polled.body.result.isError, true);
   } finally {
     await bridge.close();
@@ -174,7 +297,14 @@ test("loopback bridge escalates long calls and settles them through bridge_poll_
 
 test("aborting a parked HTTP call cleans up without escalating", async () => {
   const tools = projectBridgeTools([
-    { name: "bash", description: "Shell", parameters: { type: "object", properties: { command: { type: "string" } } } },
+    {
+      name: "bash",
+      description: "Shell",
+      parameters: {
+        type: "object",
+        properties: { command: { type: "string" } },
+      },
+    },
   ]);
   const bridge = await startPiMcpBridge({ tools, escalateAfterMs: 60 });
   try {
@@ -190,7 +320,9 @@ test("aborting a parked HTTP call cleans up without escalating", async () => {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
       "mcp-session-id": mcp.sessionId,
-      ...Object.fromEntries(bridge.descriptor.headers.map((h) => [h.name, h.value])),
+      ...Object.fromEntries(
+        bridge.descriptor.headers.map((h) => [h.name, h.value]),
+      ),
     };
     const pending = fetch(bridge.descriptor.url, {
       method: "POST",
@@ -207,14 +339,19 @@ test("aborting a parked HTTP call cleans up without escalating", async () => {
     await waitFor(() => parks.length === 1, "park arrived");
     abort.abort();
     await pending;
-    await new Promise((resolve) => setTimeout(resolve, 90));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 90);
+    });
 
     // The aborted call must not have escalated into a pollable record.
     const poll = await mcp.post({
       jsonrpc: "2.0",
       id: 3,
       method: "tools/call",
-      params: { name: "bridge_poll_result", arguments: { callId: parks[0]!.callId } },
+      params: {
+        name: "bridge_poll_result",
+        arguments: { callId: parks[0]!.callId },
+      },
     });
     assert.equal(poll.body.result.isError, true);
     assert.match(poll.body.result.content[0].text, /no escalated bridge call/);
@@ -235,10 +372,14 @@ test("a mixed batch reports one error per malformed entry", async () => {
     assert.equal(response.status, 200);
     assert.ok(Array.isArray(response.body));
     assert.equal(response.body.length, 3);
-    const errors = response.body.filter((entry: any) => entry.error?.code === -32600);
+    const errors = response.body.filter(
+      (entry: any) => entry.error?.code === -32600,
+    );
     assert.equal(errors.length, 2);
     assert.ok(errors.every((entry: any) => entry.id === null));
-    assert.ok(response.body.some((entry: any) => entry.id === 2 && entry.result));
+    assert.ok(
+      response.body.some((entry: any) => entry.id === 2 && entry.result),
+    );
 
     const invalid = await mcp.post([
       { jsonrpc: "2.0", method: 42 },
@@ -246,7 +387,11 @@ test("a mixed batch reports one error per malformed entry", async () => {
     ]);
     assert.equal(invalid.status, 200);
     assert.equal(invalid.body.length, 2);
-    assert.ok(invalid.body.every((entry: any) => entry.error?.code === -32600 && entry.id === null));
+    assert.ok(
+      invalid.body.every(
+        (entry: any) => entry.error?.code === -32600 && entry.id === null,
+      ),
+    );
 
     const empty = await mcp.post([]);
     assert.equal(empty.status, 200);
@@ -259,23 +404,43 @@ test("a mixed batch reports one error per malformed entry", async () => {
 
 test("loopback bridge authenticates, lists tools, parks calls, and settles them", async () => {
   const tools = projectBridgeTools([
-    { name: "codemode", description: "Run code", parameters: { type: "object", properties: { code: { type: "string" } } } },
+    {
+      name: "codemode",
+      description: "Run code",
+      parameters: { type: "object", properties: { code: { type: "string" } } },
+    },
   ]);
   const bridge = await startPiMcpBridge({ tools, escalateAfterMs: 5_000 });
   try {
     const unauthorized = await fetch(bridge.descriptor.url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {},
+      }),
     });
     assert.equal(unauthorized.status, 401);
 
     const mcp = await openMcp(bridge.descriptor);
-    const listed = await mcp.post({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
-    const names = listed.body.result.tools.map((tool: { name: string }) => tool.name);
+    const listed = await mcp.post({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/list",
+      params: {},
+    });
+    const names = listed.body.result.tools.map(
+      (tool: { name: string }) => tool.name,
+    );
     assert.deepEqual(names.sort(), ["bridge_poll_result", "codemode"]);
 
-    const parks: Array<{ callId: string; toolName: string; args: Record<string, unknown> }> = [];
+    const parks: Array<{
+      callId: string;
+      toolName: string;
+      args: Record<string, unknown>;
+    }> = [];
     bridge.setParkHandler((park) => {
       parks.push(park);
       return true;
@@ -290,14 +455,21 @@ test("loopback bridge authenticates, lists tools, parks calls, and settles them"
     await waitFor(() => parks.length === 1, "bridge park");
     assert.equal(parks[0]!.toolName, "codemode");
     assert.deepEqual(parks[0]!.args, { code: "return 42" });
-    assert.equal(bridge.completePark(parks[0]!.callId, {
-      text: "42",
-      images: [{ type: "image", data: "aGz=", mimeType: "image/jpeg" }],
-      isError: false,
-    }), true);
+    assert.equal(
+      bridge.completePark(parks[0]!.callId, {
+        text: "42",
+        images: [{ type: "image", data: "aGz=", mimeType: "image/jpeg" }],
+        isError: false,
+      }),
+      true,
+    );
     const settled = await pending;
     assert.equal(settled.body.result.content[0].text, "42");
-    assert.deepEqual(settled.body.result.content[1], { type: "image", data: "aGz=", mimeType: "image/jpeg" });
+    assert.deepEqual(settled.body.result.content[1], {
+      type: "image",
+      data: "aGz=",
+      mimeType: "image/jpeg",
+    });
     assert.notEqual(settled.body.result.isError, true);
   } finally {
     await bridge.close();
@@ -313,7 +485,14 @@ test("bridged tool calls become real Pi tool calls and resume the same Vibe turn
     getCwd: () => dir,
     getSettings: () => ({ permission: "approve", bridge: true }),
     getActiveTools: () => [
-      { name: "codemode", description: "Run code", parameters: { type: "object", properties: { code: { type: "string" } } } },
+      {
+        name: "codemode",
+        description: "Run code",
+        parameters: {
+          type: "object",
+          properties: { code: { type: "string" } },
+        },
+      },
     ],
     args: [FAKE_AGENT, "--behavior", "mcp-tool", "--report", reportPath],
   });
@@ -323,16 +502,29 @@ test("bridged tool calls become real Pi tool calls and resume the same Vibe turn
     role: "system",
     content: "Use the tools.",
     toolsAdded: [
-      { name: "codemode", description: "Run code", parameters: { type: "object", properties: { code: { type: "string" } } } },
+      {
+        name: "codemode",
+        description: "Run code",
+        parameters: {
+          type: "object",
+          properties: { code: { type: "string" } },
+        },
+      },
     ],
     timestamp: Date.now(),
   };
-  const user: Message = { role: "user", content: "run it", timestamp: Date.now() };
+  const user: Message = {
+    role: "user",
+    content: "run it",
+    timestamp: Date.now(),
+  };
   const model = fakeModel();
 
   try {
     const first = doneMessage(
-      await collectEvents(runtime.provider.streamSimple!(model, transcript([system, user]), {})),
+      await collectEvents(
+        runtime.provider.streamSimple!(model, transcript([system, user]), {}),
+      ),
     );
     assert.equal(first.stopReason, "toolUse");
     const [call] = toolCallsOf(first);
@@ -350,7 +542,10 @@ test("bridged tool calls become real Pi tool calls and resume the same Vibe turn
     );
     assert.equal(second.stopReason, "stop");
     const text = second.content
-      .filter((block): block is { type: "text"; text: string } => block.type === "text")
+      .filter(
+        (block): block is { type: "text"; text: string } =>
+          block.type === "text",
+      )
       .map((block) => block.text)
       .join("");
     assert.match(text, /mcp-result:42/);
@@ -358,8 +553,14 @@ test("bridged tool calls become real Pi tool calls and resume the same Vibe turn
     await pool.reset();
     const report = JSON.parse(readFileSync(reportPath, "utf8"));
     assert.equal(report.newSession?.mcpServers?.[0]?.name, "pi");
-    assert.ok(report.mcpTools?.includes("codemode"), "the bridge advertised codemode");
-    assert.ok(report.mcpTools?.includes("bridge_poll_result"), "the bridge advertised the poll tool");
+    assert.ok(
+      report.mcpTools?.includes("codemode"),
+      "the bridge advertised codemode",
+    );
+    assert.ok(
+      report.mcpTools?.includes("bridge_poll_result"),
+      "the bridge advertised the poll tool",
+    );
   } finally {
     await pool.reset();
     rmSync(dir, { recursive: true, force: true });
@@ -372,7 +573,11 @@ test("bridged tool results carry real image blocks and no flattening disclosure"
   const pool = new VibeSessionPool();
   const disclosures: Array<{ key: string }> = [];
   const toolDefs = [
-    { name: "codemode", description: "Run code", parameters: { type: "object", properties: { code: { type: "string" } } } },
+    {
+      name: "codemode",
+      description: "Run code",
+      parameters: { type: "object", properties: { code: { type: "string" } } },
+    },
   ];
   const runtime = createVibeRuntime({
     pool,
@@ -380,7 +585,15 @@ test("bridged tool results carry real image blocks and no flattening disclosure"
     getSettings: () => ({ permission: "approve", bridge: true }),
     getActiveTools: () => toolDefs,
     recordDisclosure: (entry) => disclosures.push(entry),
-    args: [FAKE_AGENT, "--behavior", "mcp-tool", "--report", reportPath, "--image-capability", "true"],
+    args: [
+      FAKE_AGENT,
+      "--behavior",
+      "mcp-tool",
+      "--report",
+      reportPath,
+      "--image-capability",
+      "true",
+    ],
   });
   runtime.provider.setEnv({ VIBE_ACP_BIN: process.execPath });
   const system: Message = {
@@ -389,11 +602,21 @@ test("bridged tool results carry real image blocks and no flattening disclosure"
     toolsAdded: toolDefs,
     timestamp: Date.now(),
   };
-  const user: Message = { role: "user", content: "run it", timestamp: Date.now() };
+  const user: Message = {
+    role: "user",
+    content: "run it",
+    timestamp: Date.now(),
+  };
 
   try {
     const first = doneMessage(
-      await collectEvents(runtime.provider.streamSimple!(fakeModel("fake-one", true), transcript([system, user]), {})),
+      await collectEvents(
+        runtime.provider.streamSimple!(
+          fakeModel("fake-one", true),
+          transcript([system, user]),
+          {},
+        ),
+      ),
     );
     const [call] = toolCallsOf(first);
     assert.equal(first.stopReason, "toolUse");
@@ -427,8 +650,16 @@ test("bridged tool results carry real image blocks and no flattening disclosure"
       { type: "text", text: "pixels" },
       { type: "image", data: "aGk=", mimeType: "image/png" },
     ]);
-    assert.equal(disclosures.some((entry) => entry.key === "vibe-prompt-images-flattened"), false);
-    assert.equal(disclosures.some((entry) => entry.key.startsWith("vibe-tool-result-images-omitted")), false);
+    assert.equal(
+      disclosures.some((entry) => entry.key === "vibe-prompt-images-flattened"),
+      false,
+    );
+    assert.equal(
+      disclosures.some((entry) =>
+        entry.key.startsWith("vibe-tool-result-images-omitted"),
+      ),
+      false,
+    );
   } finally {
     await pool.reset();
     rmSync(dir, { recursive: true, force: true });
@@ -441,14 +672,26 @@ test("prewarm with getActiveTools is adopted on the first bridged turn", async (
   const reportPath = join(dir, "report.json");
   const pool = new VibeSessionPool();
   const toolDefs = [
-    { name: "codemode", description: "Run code", parameters: { type: "object", properties: { code: { type: "string" } } } },
+    {
+      name: "codemode",
+      description: "Run code",
+      parameters: { type: "object", properties: { code: { type: "string" } } },
+    },
   ];
   const runtime = createVibeRuntime({
     pool,
     getCwd: () => dir,
     getSettings: () => ({ permission: "approve", bridge: true }),
     getActiveTools: () => toolDefs,
-    args: [FAKE_AGENT, "--behavior", "mcp-tool", "--report", reportPath, "--spawn-log", spawnLog],
+    args: [
+      FAKE_AGENT,
+      "--behavior",
+      "mcp-tool",
+      "--report",
+      reportPath,
+      "--spawn-log",
+      spawnLog,
+    ],
   });
   runtime.provider.setEnv({ VIBE_ACP_BIN: process.execPath });
 
@@ -458,7 +701,11 @@ test("prewarm with getActiveTools is adopted on the first bridged turn", async (
     toolsAdded: toolDefs,
     timestamp: Date.now(),
   };
-  const user: Message = { role: "user", content: "run it", timestamp: Date.now() };
+  const user: Message = {
+    role: "user",
+    content: "run it",
+    timestamp: Date.now(),
+  };
   const model = fakeModel();
 
   try {
@@ -466,10 +713,16 @@ test("prewarm with getActiveTools is adopted on the first bridged turn", async (
     assert.equal(spawnCount(spawnLog), 1, "prewarm started one agent");
 
     const first = doneMessage(
-      await collectEvents(runtime.provider.streamSimple!(model, transcript([system, user]), {})),
+      await collectEvents(
+        runtime.provider.streamSimple!(model, transcript([system, user]), {}),
+      ),
     );
     assert.equal(first.stopReason, "toolUse");
-    assert.equal(spawnCount(spawnLog), 1, "bridged turn adopted the prewarmed agent");
+    assert.equal(
+      spawnCount(spawnLog),
+      1,
+      "bridged turn adopted the prewarmed agent",
+    );
     assert.equal(pool.getLastDecision(dir)?.reason, "adopted");
   } finally {
     await pool.reset();
@@ -482,14 +735,24 @@ test("updates emitted while a bridged call is parked are buffered and replayed o
   const reportPath = join(dir, "report.json");
   const pool = new VibeSessionPool();
   const toolDefs = [
-    { name: "codemode", description: "Run code", parameters: { type: "object", properties: { code: { type: "string" } } } },
+    {
+      name: "codemode",
+      description: "Run code",
+      parameters: { type: "object", properties: { code: { type: "string" } } },
+    },
   ];
   const runtime = createVibeRuntime({
     pool,
     getCwd: () => dir,
     getSettings: () => ({ permission: "approve", bridge: true }),
     getActiveTools: () => toolDefs,
-    args: [FAKE_AGENT, "--behavior", "mcp-tool-early-update", "--report", reportPath],
+    args: [
+      FAKE_AGENT,
+      "--behavior",
+      "mcp-tool-early-update",
+      "--report",
+      reportPath,
+    ],
   });
   runtime.provider.setEnv({ VIBE_ACP_BIN: process.execPath });
 
@@ -499,24 +762,35 @@ test("updates emitted while a bridged call is parked are buffered and replayed o
     toolsAdded: toolDefs,
     timestamp: Date.now(),
   };
-  const user: Message = { role: "user", content: "run it", timestamp: Date.now() };
+  const user: Message = {
+    role: "user",
+    content: "run it",
+    timestamp: Date.now(),
+  };
   const model = fakeModel();
 
   try {
     const first = doneMessage(
-      await collectEvents(runtime.provider.streamSimple!(model, transcript([system, user]), {})),
+      await collectEvents(
+        runtime.provider.streamSimple!(model, transcript([system, user]), {}),
+      ),
     );
     assert.equal(first.stopReason, "toolUse");
     const [call] = toolCallsOf(first);
 
     const firstText = first.content
-      .filter((block): block is { type: "text"; text: string } => block.type === "text")
+      .filter(
+        (block): block is { type: "text"; text: string } =>
+          block.type === "text",
+      )
       .map((block) => block.text)
       .join("");
     assert.doesNotMatch(firstText, /mid-park:/);
 
     // Wait past the fake agent's 200ms mid-park update while session.active is unset.
-    await new Promise((resolve) => setTimeout(resolve, 160));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 160);
+    });
 
     const second = doneMessage(
       await collectEvents(
@@ -529,7 +803,10 @@ test("updates emitted while a bridged call is parked are buffered and replayed o
     );
     assert.equal(second.stopReason, "stop");
     const text = second.content
-      .filter((block): block is { type: "text"; text: string } => block.type === "text")
+      .filter(
+        (block): block is { type: "text"; text: string } =>
+          block.type === "text",
+      )
       .map((block) => block.text)
       .join("");
     assert.match(text, /mid-park:mcp-result:42/);
@@ -542,7 +819,10 @@ test("updates emitted while a bridged call is parked are buffered and replayed o
 test("bridgeToolFromTitle matches only exact tools this bridge serves", () => {
   const names = ["codemode", "bridge_poll_result"];
   assert.equal(bridgeToolFromTitle("mcp_pi.codemode", names), "codemode");
-  assert.equal(bridgeToolFromTitle("pi_bridge_poll_result", names), "bridge_poll_result");
+  assert.equal(
+    bridgeToolFromTitle("pi_bridge_poll_result", names),
+    "bridge_poll_result",
+  );
   assert.equal(bridgeToolFromTitle("mcp_pi.bash", names), undefined);
   assert.equal(bridgeToolFromTitle("bash", names), undefined);
   assert.equal(bridgeToolFromTitle("mcp_other.codemode", names), undefined);
@@ -555,7 +835,11 @@ test("while parked, Vibe's approval for a bridge tool is granted and anything el
   const reportPath = join(dir, "report.json");
   const pool = new VibeSessionPool();
   const toolDefs = [
-    { name: "codemode", description: "Run code", parameters: { type: "object", properties: { code: { type: "string" } } } },
+    {
+      name: "codemode",
+      description: "Run code",
+      parameters: { type: "object", properties: { code: { type: "string" } } },
+    },
   ];
   const runtime = createVibeRuntime({
     pool,
@@ -563,24 +847,47 @@ test("while parked, Vibe's approval for a bridge tool is granted and anything el
     // `ask` with no dialog available: only the bridge rule can grant anything.
     getSettings: () => ({ permission: "ask", bridge: true }),
     getActiveTools: () => toolDefs,
-    args: [FAKE_AGENT, "--behavior", "mcp-tool-parked-permission", "--report", reportPath],
+    args: [
+      FAKE_AGENT,
+      "--behavior",
+      "mcp-tool-parked-permission",
+      "--report",
+      reportPath,
+    ],
   });
   runtime.provider.setEnv({ VIBE_ACP_BIN: process.execPath });
 
-  const system: Message = { role: "system", content: "Use the tools.", toolsAdded: toolDefs, timestamp: Date.now() };
-  const user: Message = { role: "user", content: "run it", timestamp: Date.now() };
+  const system: Message = {
+    role: "system",
+    content: "Use the tools.",
+    toolsAdded: toolDefs,
+    timestamp: Date.now(),
+  };
+  const user: Message = {
+    role: "user",
+    content: "run it",
+    timestamp: Date.now(),
+  };
   const model = fakeModel();
 
   try {
     const first = doneMessage(
-      await collectEvents(runtime.provider.streamSimple!(model, transcript([system, user]), {})),
+      await collectEvents(
+        runtime.provider.streamSimple!(model, transcript([system, user]), {}),
+      ),
     );
     assert.equal(first.stopReason, "toolUse");
     const [call] = toolCallsOf(first);
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 300);
+    });
     doneMessage(
       await collectEvents(
-        runtime.provider.streamSimple!(model, transcript([system, user, first, toolResult(call!.id, "42")]), {}),
+        runtime.provider.streamSimple!(
+          model,
+          transcript([system, user, first, toolResult(call!.id, "42")]),
+          {},
+        ),
       ),
     );
   } finally {
@@ -601,14 +908,22 @@ test("while parked, Vibe's approval for a bridge tool is granted and anything el
 test("bridge-only defaults on and can be disabled via setting or PI_VIBE_ACP_BRIDGE_ONLY", () => {
   assert.equal(bridgeOnlyEnabled({}, {}), true);
   assert.equal(bridgeOnlyEnabled({}, { PI_VIBE_ACP_BRIDGE_ONLY: "0" }), false);
-  assert.equal(bridgeOnlyEnabled({}, { PI_VIBE_ACP_BRIDGE_ONLY: "off" }), false);
+  assert.equal(
+    bridgeOnlyEnabled({}, { PI_VIBE_ACP_BRIDGE_ONLY: "off" }),
+    false,
+  );
   assert.equal(bridgeOnlyEnabled({}, { PI_VIBE_ACP_BRIDGE_ONLY: "1" }), true);
   assert.equal(bridgeOnlyEnabled({ bridgeOnly: true }, {}), true);
-  assert.equal(bridgeOnlyEnabled({ bridgeOnly: false }, { PI_VIBE_ACP_BRIDGE_ONLY: "1" }), false);
+  assert.equal(
+    bridgeOnlyEnabled({ bridgeOnly: false }, { PI_VIBE_ACP_BRIDGE_ONLY: "1" }),
+    false,
+  );
 });
 
 test("applyBridgeOnlyEnv selects the bundled agent and preserves existing agent paths", () => {
-  const env = applyBridgeOnlyEnv({ VIBE_AGENT_PATHS: JSON.stringify(["/opt/agents"]) });
+  const env = applyBridgeOnlyEnv({
+    VIBE_AGENT_PATHS: JSON.stringify(["/opt/agents"]),
+  });
   assert.equal(env.VIBE_DEFAULT_AGENT, "pi-bridge");
   const paths = JSON.parse(env.VIBE_AGENT_PATHS!);
   assert.equal(paths[0], "/opt/agents");
@@ -635,41 +950,67 @@ test("a different Vibe agent profile is a different launch", () => {
   );
 });
 
-test("provider defaults to bridge-only and runs the bundled agent without touching the user's Vibe config", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "pi-vibe-bridge-only-"));
-  const reportPath = join(dir, "report.json");
-  const pool = new VibeSessionPool();
-  const toolDefs = [
-    { name: "codemode", description: "Run code", parameters: { type: "object", properties: { code: { type: "string" } } } },
-  ];
-  const runtime = createVibeRuntime({
-    pool,
-    getCwd: () => dir,
-    getSettings: () => ({ permission: "approve" }),
-    getActiveTools: () => toolDefs,
-    args: [FAKE_AGENT, "--behavior", "mcp-tool", "--report", reportPath],
-  });
-  runtime.provider.setEnv({ VIBE_ACP_BIN: process.execPath });
-  const system: Message = { role: "system", content: "Use the tools.", toolsAdded: toolDefs, timestamp: Date.now() };
-  const user: Message = { role: "user", content: "run it", timestamp: Date.now() };
-  const model = fakeModel();
-  try {
-    const first = doneMessage(
-      await collectEvents(runtime.provider.streamSimple!(model, transcript([system, user]), {})),
-    );
-    assert.equal(first.stopReason, "toolUse");
-  } finally {
-    await pool.reset();
-  }
-  try {
-    const report = JSON.parse(readFileSync(reportPath, "utf8"));
-    assert.equal(report.env.VIBE_DEFAULT_AGENT, "pi-bridge");
-    const paths = JSON.parse(report.env.VIBE_AGENT_PATHS);
-    assert.ok(paths.some((entry: string) => existsSync(join(entry, "pi-bridge.toml"))));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+test(
+  "provider defaults to bridge-only and runs the bundled agent without touching the user's Vibe " +
+    "config",
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-vibe-bridge-only-"));
+    const reportPath = join(dir, "report.json");
+    const pool = new VibeSessionPool();
+    const toolDefs = [
+      {
+        name: "codemode",
+        description: "Run code",
+        parameters: {
+          type: "object",
+          properties: { code: { type: "string" } },
+        },
+      },
+    ];
+    const runtime = createVibeRuntime({
+      pool,
+      getCwd: () => dir,
+      getSettings: () => ({ permission: "approve" }),
+      getActiveTools: () => toolDefs,
+      args: [FAKE_AGENT, "--behavior", "mcp-tool", "--report", reportPath],
+    });
+    runtime.provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+    const system: Message = {
+      role: "system",
+      content: "Use the tools.",
+      toolsAdded: toolDefs,
+      timestamp: Date.now(),
+    };
+    const user: Message = {
+      role: "user",
+      content: "run it",
+      timestamp: Date.now(),
+    };
+    const model = fakeModel();
+    try {
+      const first = doneMessage(
+        await collectEvents(
+          runtime.provider.streamSimple!(model, transcript([system, user]), {}),
+        ),
+      );
+      assert.equal(first.stopReason, "toolUse");
+    } finally {
+      await pool.reset();
+    }
+    try {
+      const report = JSON.parse(readFileSync(reportPath, "utf8"));
+      assert.equal(report.env.VIBE_DEFAULT_AGENT, "pi-bridge");
+      const paths = JSON.parse(report.env.VIBE_AGENT_PATHS);
+      assert.ok(
+        paths.some((entry: string) =>
+          existsSync(join(entry, "pi-bridge.toml")),
+        ),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 test("PI_VIBE_ACP_BRIDGE_ONLY=0 keeps Vibe's native tools", async () => {
   const dir = mkdtempSync(join(tmpdir(), "pi-vibe-bridge-only-off-"));
@@ -685,12 +1026,18 @@ test("PI_VIBE_ACP_BRIDGE_ONLY=0 keeps Vibe's native tools", async () => {
     VIBE_ACP_BIN: process.execPath,
     PI_VIBE_ACP_BRIDGE_ONLY: "0",
   });
-  const system: Message = { role: "system", content: "No tools.", timestamp: Date.now() };
+  const system: Message = {
+    role: "system",
+    content: "No tools.",
+    timestamp: Date.now(),
+  };
   const user: Message = { role: "user", content: "hi", timestamp: Date.now() };
   const model = fakeModel();
   try {
     const msg = doneMessage(
-      await collectEvents(runtime.provider.streamSimple!(model, transcript([system, user]), {})),
+      await collectEvents(
+        runtime.provider.streamSimple!(model, transcript([system, user]), {}),
+      ),
     );
     assert.equal(msg.stopReason, "stop");
   } finally {
@@ -712,16 +1059,26 @@ test("bridge-only is ignored while the bridge is off", async () => {
   const runtime = createVibeRuntime({
     pool,
     getCwd: () => dir,
-    getSettings: () => ({ permission: "approve", bridge: false, bridgeOnly: true }),
+    getSettings: () => ({
+      permission: "approve",
+      bridge: false,
+      bridgeOnly: true,
+    }),
     args: [FAKE_AGENT, "--behavior", "normal", "--report", reportPath],
   });
   runtime.provider.setEnv({ VIBE_ACP_BIN: process.execPath });
-  const system: Message = { role: "system", content: "No tools.", timestamp: Date.now() };
+  const system: Message = {
+    role: "system",
+    content: "No tools.",
+    timestamp: Date.now(),
+  };
   const user: Message = { role: "user", content: "hi", timestamp: Date.now() };
   const model = fakeModel();
   try {
     const msg = doneMessage(
-      await collectEvents(runtime.provider.streamSimple!(model, transcript([system, user]), {})),
+      await collectEvents(
+        runtime.provider.streamSimple!(model, transcript([system, user]), {}),
+      ),
     );
     assert.equal(msg.stopReason, "stop");
   } finally {
@@ -738,7 +1095,11 @@ test("bridge-only is ignored while the bridge is off", async () => {
 
 test("truncating an oversized bridged result reports a disclosure", async () => {
   const tools = projectBridgeTools([
-    { name: "codemode", description: "Run code", parameters: { type: "object", properties: { code: { type: "string" } } } },
+    {
+      name: "codemode",
+      description: "Run code",
+      parameters: { type: "object", properties: { code: { type: "string" } } },
+    },
   ]);
   const truncated: Array<{ tool: string; chars: number; limit: number }> = [];
   const bridge = await startPiMcpBridge({
@@ -762,10 +1123,18 @@ test("truncating an oversized bridged result reports a disclosure", async () => 
     });
     await waitFor(() => parks.length === 1, "bridge park");
     const big = "x".repeat(70_000);
-    assert.equal(bridge.completePark(parks[0]!.callId, { text: big, isError: false }), true);
+    assert.equal(
+      bridge.completePark(parks[0]!.callId, { text: big, isError: false }),
+      true,
+    );
     const settled = await pending;
-    assert.match(settled.body.result.content[0].text, /bridge result truncated/);
-    assert.deepEqual(truncated, [{ tool: "codemode", chars: 70_000, limit: 64_000 }]);
+    assert.match(
+      settled.body.result.content[0].text,
+      /bridge result truncated/,
+    );
+    assert.deepEqual(truncated, [
+      { tool: "codemode", chars: 70_000, limit: 64_000 },
+    ]);
   } finally {
     await bridge.close();
   }

@@ -6,6 +6,8 @@ if (process.env.npm_config_omit !== "dev") {
     stdio: "inherit",
     shell: process.platform === "win32",
   });
-  if (result.error) throw result.error;
+  if (result.error) {
+    throw result.error;
+  }
   process.exitCode = result.status ?? 1;
 }

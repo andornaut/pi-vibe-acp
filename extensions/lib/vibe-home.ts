@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
   existsSync,
+  type FSWatcher,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -11,11 +13,10 @@ import {
   symlinkSync,
   watch,
   writeFileSync,
-  type FSWatcher,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+
 import { patchConfigAutoCompactThreshold } from "./compaction.js";
 import { readEnvVar } from "./env.js";
 
@@ -89,7 +90,11 @@ const COPIED_FILES = [
  * a change at the source, such as a new login or another worker's refresh, replaces the staged copy. The source wins
  * when both changed, and a file missing at the source is never recreated, so a logout stays a logout.
  */
-const TOKEN_FILES = ["oidc_tokens.json", "oidc_tokens.sealed.json", "mcp_oauth_tokens.json"] as const;
+const TOKEN_FILES = [
+  "oidc_tokens.json",
+  "oidc_tokens.sealed.json",
+  "mcp_oauth_tokens.json",
+] as const;
 
 /**
  * Vibe's lock around an OIDC refresh with the file store. Vibe places it beside the token file and opens it through
@@ -118,13 +123,19 @@ const SYMLINKED_FILES = [
 export function resolveVibeHome(env: NodeJS.ProcessEnv = process.env): string {
   const configured = readEnvVar(env, "VIBE_HOME")?.trim();
   const home = readEnvVar(env, "HOME")?.trim() || homedir();
-  if (configured) return resolve(expandHome(configured, home));
+  if (configured) {
+    return resolve(expandHome(configured, home));
+  }
   return join(home, ".vibe");
 }
 
 function expandHome(target: string, home: string): string {
-  if (target === "~") return home;
-  if (target.startsWith("~/") || target.startsWith("~\\")) return join(home, target.slice(2));
+  if (target === "~") {
+    return home;
+  }
+  if (target.startsWith("~/") || target.startsWith("~\\")) {
+    return join(home, target.slice(2));
+  }
   return target;
 }
 
@@ -149,7 +160,10 @@ function readIfFile(target: string): Buffer | undefined {
 }
 
 function replacePrivateFile(target: string, content: Buffer): void {
-  const temp = join(dirname(target), `.${basename(target)}.${process.pid}.${randomUUID()}.tmp`);
+  const temp = join(
+    dirname(target),
+    `.${basename(target)}.${process.pid}.${randomUUID()}.tmp`,
+  );
   try {
     writeFileSync(temp, content, { mode: 0o600 });
     tryChmod(temp, 0o600);
@@ -161,7 +175,9 @@ function replacePrivateFile(target: string, content: Buffer): void {
 }
 
 function linkRefreshLock(sourceHome: string, stagedPath: string): void {
-  if (process.platform === "win32") return;
+  if (process.platform === "win32") {
+    return;
+  }
   try {
     const lock = join(sourceHome, OIDC_REFRESH_LOCK);
     writeFileSync(lock, "", { flag: "a", mode: 0o600 });
@@ -181,7 +197,9 @@ function syncTokens(
     try {
       const sourceFile = join(sourceHome, name);
       const source = readIfFile(sourceFile);
-      if (!source) return;
+      if (!source) {
+        return;
+      }
       const last = synced.get(name);
       const stagedFile = join(stagedPath, name);
       if (!last || !source.equals(last)) {
@@ -190,7 +208,9 @@ function syncTokens(
         return;
       }
       const staged = readIfFile(stagedFile);
-      if (!staged || staged.equals(last)) return;
+      if (!staged || staged.equals(last)) {
+        return;
+      }
       replacePrivateFile(sourceFile, staged);
       synced.set(name, staged);
     } catch {
@@ -203,8 +223,11 @@ function syncTokens(
   for (const home of [sourceHome, stagedPath]) {
     try {
       const watcher = watch(home, { persistent: false }, (_event, name) => {
-        if (name === null) syncAll();
-        else if ((TOKEN_FILES as readonly string[]).includes(name)) sync(name);
+        if (name === null) {
+          syncAll();
+        } else if ((TOKEN_FILES as readonly string[]).includes(name)) {
+          sync(name);
+        }
       });
       watcher.on("error", () => watcher.close());
       watchers.push(watcher);
@@ -216,7 +239,9 @@ function syncTokens(
   syncAll();
   return {
     stop() {
-      for (const watcher of watchers) watcher.close();
+      for (const watcher of watchers) {
+        watcher.close();
+      }
       syncAll();
     },
   };
@@ -227,7 +252,9 @@ function syncTokens(
  *
  * The caller owns `dispose()` and should invoke it when the child process exits.
  */
-export function stageVibeHome(options: StageVibeHomeOptions = {}): StagedVibeHome {
+export function stageVibeHome(
+  options: StageVibeHomeOptions = {},
+): StagedVibeHome {
   const sourceHome = options.sourceHome
     ? resolve(options.sourceHome)
     : resolveVibeHome(options.env ?? process.env);
@@ -239,18 +266,24 @@ export function stageVibeHome(options: StageVibeHomeOptions = {}): StagedVibeHom
     if (existsSync(sourceHome)) {
       for (const name of COPIED_FILES) {
         const src = join(sourceHome, name);
-        if (!isReadableFile(src)) continue;
+        if (!isReadableFile(src)) {
+          continue;
+        }
         const dst = join(stagedPath, name);
         copyFileSync(src, dst);
         tryChmod(dst, 0o600);
-        if ((TOKEN_FILES as readonly string[]).includes(name)) syncedTokens.set(name, readFileSync(dst));
+        if ((TOKEN_FILES as readonly string[]).includes(name)) {
+          syncedTokens.set(name, readFileSync(dst));
+        }
       }
 
       linkRefreshLock(sourceHome, stagedPath);
 
       for (const name of SYMLINKED_FILES) {
         const src = join(sourceHome, name);
-        if (!existsSync(src)) continue;
+        if (!existsSync(src)) {
+          continue;
+        }
         try {
           symlinkSync(src, join(stagedPath, name));
         } catch {
@@ -278,7 +311,9 @@ export function stageVibeHome(options: StageVibeHomeOptions = {}): StagedVibeHom
 
     if (options.model && options.autoCompactThreshold) {
       const configPath = join(stagedPath, "config.toml");
-      const current = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
+      const current = existsSync(configPath)
+        ? readFileSync(configPath, "utf8")
+        : "";
       const patched = patchConfigAutoCompactThreshold(
         current,
         options.model,
@@ -301,7 +336,9 @@ export function stageVibeHome(options: StageVibeHomeOptions = {}): StagedVibeHom
     path: stagedPath,
     sourceHome,
     dispose() {
-      if (disposed) return;
+      if (disposed) {
+        return;
+      }
       disposed = true;
       tokens.stop();
       try {
@@ -318,7 +355,9 @@ export function stageVibeHome(options: StageVibeHomeOptions = {}): StagedVibeHom
  * isolation flags appropriate to the launch mode while preserving auth,
  * OS keyring access, and caller-supplied `VIBE_DEFAULT_AGENT` / `VIBE_AGENT_PATHS`.
  */
-export function buildStagedVibeEnv(options: BuildStagedVibeEnvOptions): NodeJS.ProcessEnv {
+export function buildStagedVibeEnv(
+  options: BuildStagedVibeEnvOptions,
+): NodeJS.ProcessEnv {
   const merged: NodeJS.ProcessEnv = { ...process.env, ...options.baseEnv };
   // Drop any case-variant of VIBE_HOME before setting the staged path.
   for (const key of Object.keys(merged)) {

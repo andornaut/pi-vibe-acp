@@ -22,7 +22,9 @@ export interface ProviderToolSource {
 }
 
 export const POLL_TOOL_NAME = "bridge_poll_result";
-export const RESERVED_BRIDGE_TOOL_NAMES: ReadonlySet<string> = new Set([POLL_TOOL_NAME]);
+export const RESERVED_BRIDGE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  POLL_TOOL_NAME,
+]);
 
 const MAX_BRIDGED_TOOLS = 100;
 
@@ -36,7 +38,13 @@ function toSafeBridgeName(name: string): string {
 
 function isBridgableToolName(name: string): boolean {
   const lowered = name.toLowerCase();
-  if (lowered === "vibe" || lowered.startsWith("vibe_") || lowered.startsWith("vibe-")) return false;
+  if (
+    lowered === "vibe" ||
+    lowered.startsWith("vibe_") ||
+    lowered.startsWith("vibe-")
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -55,19 +63,31 @@ function jsonClone(value: unknown): Record<string, unknown> | undefined {
 const EMPTY_INPUT_SCHEMA = { type: "object", properties: {} } as const;
 
 function isObjectSchema(value: Record<string, unknown>): boolean {
-  return value.type === "object" && typeof value.properties === "object" && value.properties !== null;
+  return (
+    value.type === "object" &&
+    typeof value.properties === "object" &&
+    value.properties !== null
+  );
 }
 
-export function normalizeBridgeInputSchema(value: unknown): Record<string, unknown> {
+export function normalizeBridgeInputSchema(
+  value: unknown,
+): Record<string, unknown> {
   const cloned = jsonClone(value);
-  if (!cloned) return { ...EMPTY_INPUT_SCHEMA };
+  if (!cloned) {
+    return { ...EMPTY_INPUT_SCHEMA };
+  }
   const normalized = unwrapRootComposition(cloned, 0);
-  if (normalized) return normalized;
+  if (normalized) {
+    return normalized;
+  }
   if (cloned.type === "object") {
     return {
       ...cloned,
       properties:
-        typeof cloned.properties === "object" && cloned.properties !== null && !Array.isArray(cloned.properties)
+        typeof cloned.properties === "object" &&
+        cloned.properties !== null &&
+        !Array.isArray(cloned.properties)
           ? cloned.properties
           : {},
     };
@@ -79,23 +99,39 @@ function unwrapRootComposition(
   schema: Record<string, unknown>,
   depth: number,
 ): Record<string, unknown> | undefined {
-  if (depth > 8) return undefined;
-  if (isObjectSchema(schema)) return schema;
+  if (depth > 8) {
+    return undefined;
+  }
+  if (isObjectSchema(schema)) {
+    return schema;
+  }
   const merge = (branches: unknown[]): Record<string, unknown> | undefined => {
     const properties: Record<string, unknown> = {};
     const required = new Set<string>();
     for (const branch of branches) {
       const record = jsonClone(branch);
-      if (!record || !isObjectSchema(record)) return undefined;
-      for (const key of Object.keys(record)) {
-        if (key !== "type" && key !== "properties" && key !== "required") return undefined;
+      if (!record || !isObjectSchema(record)) {
+        return undefined;
       }
-      for (const key of Object.keys(record.properties as Record<string, unknown>)) {
-        if (Object.hasOwn(properties, key)) return undefined;
+      for (const key of Object.keys(record)) {
+        if (key !== "type" && key !== "properties" && key !== "required") {
+          return undefined;
+        }
+      }
+      for (const key of Object.keys(
+        record.properties as Record<string, unknown>,
+      )) {
+        if (Object.hasOwn(properties, key)) {
+          return undefined;
+        }
       }
       Object.assign(properties, record.properties as Record<string, unknown>);
       if (Array.isArray(record.required)) {
-        for (const key of record.required) if (typeof key === "string") required.add(key);
+        for (const key of record.required) {
+          if (typeof key === "string") {
+            required.add(key);
+          }
+        }
       }
     }
     return {
@@ -106,20 +142,30 @@ function unwrapRootComposition(
   };
   if (Array.isArray(schema.allOf)) {
     const merged = merge(schema.allOf);
-    if (merged) return merged;
+    if (merged) {
+      return merged;
+    }
   }
   for (const key of ["oneOf", "anyOf"] as const) {
     const branches = schema[key];
-    if (!Array.isArray(branches)) continue;
+    if (!Array.isArray(branches)) {
+      continue;
+    }
     const concrete = branches.filter((branch) => {
       const record = jsonClone(branch);
       return !(record && record.type === "null");
     });
-    if (concrete.length !== 1) continue;
+    if (concrete.length !== 1) {
+      continue;
+    }
     const only = jsonClone(concrete[0]);
-    if (!only) continue;
+    if (!only) {
+      continue;
+    }
     const unwrapped = unwrapRootComposition(only, depth + 1);
-    if (unwrapped) return unwrapped;
+    if (unwrapped) {
+      return unwrapped;
+    }
   }
   return undefined;
 }
@@ -129,10 +175,13 @@ function freeReservedName(
   seenNames: ReadonlySet<string>,
   reserved: ReadonlySet<string>,
 ): string {
-  const taken = (candidate: string) => seenNames.has(candidate) || reserved.has(candidate);
+  const taken = (candidate: string) =>
+    seenNames.has(candidate) || reserved.has(candidate);
   let candidate = `${base}_pi`;
   let suffix = 2;
-  while (taken(candidate)) candidate = `${base}_pi${suffix++}`;
+  while (taken(candidate)) {
+    candidate = `${base}_pi${suffix++}`;
+  }
   return candidate;
 }
 
@@ -140,20 +189,32 @@ function freeReservedName(
  * Project Pi tools into bridge definitions. Sorted by advertised name so a
  * permutation of the same set does not change the fingerprint or prompt cache.
  */
-export function projectBridgeTools(sources: readonly ProviderToolSource[]): BridgeToolDef[] {
+export function projectBridgeTools(
+  sources: readonly ProviderToolSource[],
+): BridgeToolDef[] {
   const defs: BridgeToolDef[] = [];
   const seenNames = new Set<string>();
   const seenPiNames = new Set<string>();
   for (const source of sources) {
-    if (defs.length >= MAX_BRIDGED_TOOLS) break;
-    if (typeof source.name !== "string" || !isBridgableToolName(source.name)) continue;
-    if (seenPiNames.has(source.name)) continue;
+    if (defs.length >= MAX_BRIDGED_TOOLS) {
+      break;
+    }
+    if (typeof source.name !== "string" || !isBridgableToolName(source.name)) {
+      continue;
+    }
+    if (seenPiNames.has(source.name)) {
+      continue;
+    }
     const safe = toSafeBridgeName(source.name);
-    if (seenNames.has(safe)) continue;
+    if (seenNames.has(safe)) {
+      continue;
+    }
     const name = RESERVED_BRIDGE_TOOL_NAMES.has(safe)
       ? freeReservedName(safe, seenNames, RESERVED_BRIDGE_TOOL_NAMES)
       : safe;
-    if (RESERVED_BRIDGE_TOOL_NAMES.has(name)) continue;
+    if (RESERVED_BRIDGE_TOOL_NAMES.has(name)) {
+      continue;
+    }
     const inputSchema = normalizeBridgeInputSchema(source.parameters);
     seenPiNames.add(source.name);
     seenNames.add(name);
@@ -167,12 +228,21 @@ export function projectBridgeTools(sources: readonly ProviderToolSource[]): Brid
       inputSchema,
     });
   }
-  return defs.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+  return defs.sort((left, right) =>
+    left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+  );
 }
 
-export function bridgeToolsFingerprint(tools: readonly BridgeToolDef[]): string {
+export function bridgeToolsFingerprint(
+  tools: readonly BridgeToolDef[],
+): string {
   const canonical = JSON.stringify(
-    tools.map((tool) => [tool.name, tool.piName, tool.description, tool.inputSchema]),
+    tools.map((tool) => [
+      tool.name,
+      tool.piName,
+      tool.description,
+      tool.inputSchema,
+    ]),
   );
   let hash = 5381;
   for (let i = 0; i < canonical.length; i++) {

@@ -22,7 +22,11 @@ export interface TurnErrorContext {
 }
 
 /** The message for any failure. */
-function describeFailure(error: unknown, authMethodCount: number, context: TurnErrorContext): string {
+function describeFailure(
+  error: unknown,
+  authMethodCount: number,
+  context: TurnErrorContext,
+): string {
   if (error instanceof AcpTimeoutError) {
     switch (error.method) {
       case AGENT_METHODS.initialize:
@@ -44,9 +48,9 @@ function describeFailure(error: unknown, authMethodCount: number, context: TurnE
     const silent = context.silentMs;
     const quiet =
       silent !== undefined && silent > 0
-        ? ` (no update from the agent for ${formatSilence(silent)}` +
-          (context.stage ? ` after ${context.stage}` : "") +
-          ")"
+        ? ` (no update from the agent for ${formatSilence(silent)}${
+            context.stage ? ` after ${context.stage}` : ""
+          })`
         : "";
     return (
       `${error.message}${quiet}. Nothing is coming from vibe-acp: stop the turn and retry. ` +
@@ -61,13 +65,16 @@ function describeFailure(error: unknown, authMethodCount: number, context: TurnE
     );
   }
   if (/auth|api key|sign in|credential|401/i.test(message)) {
-    return (
-      `${message}. Vibe is not signed in: run "vibe --setup" once, or export MISTRAL_API_KEY.` +
-      (authMethodCount > 0 ? ` (agent advertised auth methods: ${authMethodCount})` : "")
-    );
+    return `${message}. Vibe is not signed in: run "vibe --setup" once, or export MISTRAL_API_KEY.${
+      authMethodCount > 0
+        ? ` (agent advertised auth methods: ${authMethodCount})`
+        : ""
+    }`;
   }
   // Pi decides from the text alone, and "connection lost" is wording it retries.
-  if (error instanceof AcpConnectionLostError) return `Connection lost: ${message}`;
+  if (error instanceof AcpConnectionLostError) {
+    return `Connection lost: ${message}`;
+  }
   return message;
 }
 
@@ -82,14 +89,18 @@ export function explainTurnError(
   authMethodCount: number,
   context: TurnErrorContext = {},
 ): Error {
-  if (error instanceof VibeAcpError) return error;
+  if (error instanceof VibeAcpError) {
+    return error;
+  }
   return new VibeAcpError(describeFailure(error, authMethodCount, context));
 }
 
 /** Format silence as `12s` or `3m20s`. */
 function formatSilence(ms: number): string {
   const totalSeconds = Math.max(1, Math.round(ms / 1_000));
-  if (totalSeconds < 60) return `${totalSeconds}s`;
+  if (totalSeconds < 60) {
+    return `${totalSeconds}s`;
+  }
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   return seconds ? `${minutes}m${seconds}s` : `${minutes}m`;

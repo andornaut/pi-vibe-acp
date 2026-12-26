@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
-import { linkSync, mkdirSync, readFileSync, readlinkSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmdirSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -45,14 +54,20 @@ import { join, resolve } from "node:path";
  */
 function vibeHome(): string {
   const configured = process.env.VIBE_HOME?.trim();
-  if (configured) return resolve(expandHome(configured));
+  if (configured) {
+    return resolve(expandHome(configured));
+  }
   return join(homedir(), ".vibe");
 }
 
 /** Vibe expands a leading `~` itself, and resolves a relative value against the cwd. */
 function expandHome(path: string): string {
-  if (path === "~") return homedir();
-  if (path.startsWith("~/") || path.startsWith("~\\")) return join(homedir(), path.slice(2));
+  if (path === "~") {
+    return homedir();
+  }
+  if (path.startsWith("~/") || path.startsWith("~\\")) {
+    return join(homedir(), path.slice(2));
+  }
   return path;
 }
 
@@ -88,7 +103,10 @@ export type SessionClaim =
 
 /** Where the claims for one Vibe session live. Exported for tests and support. */
 export function sessionLockDir(vibeSessionId: string): string {
-  const digest = createHash("sha256").update(vibeSessionId).digest("hex").slice(0, 32);
+  const digest = createHash("sha256")
+    .update(vibeSessionId)
+    .digest("hex")
+    .slice(0, 32);
   return join(lockRoot(), digest);
 }
 
@@ -127,7 +145,10 @@ export function claimSessionLock(vibeSessionId: string): SessionClaim {
   const mine = join(dir, claimName(me));
   // Publishing first, finding nobody else second: a process that sees another
   // live claimant has not claimed anything, whoever wrote first.
-  let published = publish(mine, `${JSON.stringify({ ...me, at: Date.now() })}\n`);
+  let published = publish(
+    mine,
+    `${JSON.stringify({ ...me, at: Date.now() })}\n`,
+  );
   if (published === "missing") {
     // A sweep in another process removed the directory between our mkdir and
     // this link. Recreate it and publish again rather than reporting a failure
@@ -139,7 +160,9 @@ export function claimSessionLock(vibeSessionId: string): SessionClaim {
     }
     published = publish(mine, `${JSON.stringify({ ...me, at: Date.now() })}\n`);
   }
-  if (published === "error" || published === "missing") return { ok: false, reason: "unavailable" };
+  if (published === "error" || published === "missing") {
+    return { ok: false, reason: "unavailable" };
+  }
 
   let names: string[];
   try {
@@ -152,7 +175,9 @@ export function claimSessionLock(vibeSessionId: string): SessionClaim {
   }
   let foreign: LockOwner | undefined;
   for (const name of names) {
-    if (!name.endsWith(CLAIM_SUFFIX)) continue;
+    if (!name.endsWith(CLAIM_SUFFIX)) {
+      continue;
+    }
     const path = join(dir, name);
     const owner = readLock(path);
     if (owner === null) {
@@ -160,11 +185,15 @@ export function claimSessionLock(vibeSessionId: string): SessionClaim {
       discardMine(dir, mine, me);
       return { ok: false, reason: "unavailable" };
     }
-    if (owner === undefined) continue;
+    if (owner === undefined) {
+      continue;
+    }
     // Our own file is recognised by the record, not the name: a name could
     // coincide with another host's on a shared home, and this must never treat
     // their claim as its own.
-    if (sameOwner(owner, me)) continue;
+    if (sameOwner(owner, me)) {
+      continue;
+    }
     if (isLive(owner)) {
       foreign = foreign ?? owner;
       continue;
@@ -175,7 +204,11 @@ export function claimSessionLock(vibeSessionId: string): SessionClaim {
   }
   if (foreign !== undefined) {
     discardMine(dir, mine, me);
-    return { ok: false, reason: "held", owner: { pid: foreign.pid, remote: isRemote(foreign) } };
+    return {
+      ok: false,
+      reason: "held",
+      owner: { pid: foreign.pid, remote: isRemote(foreign) },
+    };
   }
   return { ok: true };
 }
@@ -238,19 +271,27 @@ export function sweepStaleSessionLocks(): number {
         // A process killed between writing its temp file and linking it leaves
         // nothing but litter; only a live writer's temp file is worth keeping.
         const pid = Number(TEMP_OWNER.exec(file)?.[1] ?? 0);
-        if (pid > 0 && !isRunning(pid) && remove(join(dir, file))) emptied += 1;
+        if (pid > 0 && !isRunning(pid) && remove(join(dir, file))) {
+          emptied += 1;
+        }
         continue;
       }
-      if (!file.endsWith(CLAIM_SUFFIX)) continue;
+      if (!file.endsWith(CLAIM_SUFFIX)) {
+        continue;
+      }
       const path = join(dir, file);
       const owner = readLock(path);
-      if (!owner || isLive(owner)) continue;
+      if (!owner || isLive(owner)) {
+        continue;
+      }
       if (remove(path)) {
         removed += 1;
         emptied += 1;
       }
     }
-    if (emptied === 0) continue;
+    if (emptied === 0) {
+      continue;
+    }
     try {
       // Only a directory this sweep emptied is removed, and only when nothing is
       // left: another process may have created it for a claim it is publishing.
@@ -270,13 +311,27 @@ function claimName(owner: LockOwner): string {
 }
 
 function sameOwner(a: LockOwner, b: LockOwner): boolean {
-  if (a.pid !== b.pid) return false;
-  if (a.start !== undefined && b.start !== undefined && a.start !== b.start) return false;
-  if (a.boot !== undefined && b.boot !== undefined && a.boot !== b.boot) return false;
+  if (a.pid !== b.pid) {
+    return false;
+  }
+  if (a.start !== undefined && b.start !== undefined && a.start !== b.start) {
+    return false;
+  }
+  if (a.boot !== undefined && b.boot !== undefined && a.boot !== b.boot) {
+    return false;
+  }
   // Same pid in another namespace is another process, and its claim is not ours
   // to release.
-  if (a.ns !== undefined && b.ns !== undefined && a.ns !== b.ns) return false;
-  if (a.machine !== undefined && b.machine !== undefined && a.machine !== b.machine) return false;
+  if (a.ns !== undefined && b.ns !== undefined && a.ns !== b.ns) {
+    return false;
+  }
+  if (
+    a.machine !== undefined &&
+    b.machine !== undefined &&
+    a.machine !== b.machine
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -300,7 +355,9 @@ function selfToken(): LockOwner {
 /** Whether a claim was published by a host other than this one. */
 function isRemote(owner: LockOwner): boolean {
   const mine = readMachineId();
-  return owner.machine !== undefined && mine !== undefined && owner.machine !== mine;
+  return (
+    owner.machine !== undefined && mine !== undefined && owner.machine !== mine
+  );
 }
 
 /**
@@ -310,7 +367,10 @@ function isRemote(owner: LockOwner): boolean {
  * record: the link either exists complete or does not exist. A reader can
  * therefore distinguish a vanished claim from one it cannot judge.
  */
-function publish(path: string, content: string): "created" | "exists" | "missing" | "error" {
+function publish(
+  path: string,
+  content: string,
+): "created" | "exists" | "missing" | "error" {
   tempCounter += 1;
   const temp = `${path}.${process.pid}.${tempCounter}.tmp`;
   try {
@@ -319,7 +379,9 @@ function publish(path: string, content: string): "created" | "exists" | "missing
     return "created";
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "EEXIST") return "exists";
+    if (code === "EEXIST") {
+      return "exists";
+    }
     return code === "ENOENT" ? "missing" : "error";
   } finally {
     try {
@@ -333,8 +395,12 @@ function publish(path: string, content: string): "created" | "exists" | "missing
 /** Remove this process's own claim, and its directory once nothing else is in it. */
 function discardMine(dir: string, mine: string, me: LockOwner): void {
   const owner = readLock(mine);
-  if (owner === null) return;
-  if (owner && !sameOwner(owner, me)) return;
+  if (owner === null) {
+    return;
+  }
+  if (owner && !sameOwner(owner, me)) {
+    return;
+  }
   discard(mine);
   try {
     rmdirSync(dir);
@@ -347,7 +413,11 @@ function discardMine(dir: string, mine: string, me: LockOwner): void {
 function readLock(path: string): LockOwner | null | undefined {
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<LockOwner>;
-    if (typeof parsed.pid !== "number" || !Number.isInteger(parsed.pid) || parsed.pid <= 0) {
+    if (
+      typeof parsed.pid !== "number" ||
+      !Number.isInteger(parsed.pid) ||
+      parsed.pid <= 0
+    ) {
       return null;
     }
     return {
@@ -355,33 +425,57 @@ function readLock(path: string): LockOwner | null | undefined {
       ...(typeof parsed.boot === "string" ? { boot: parsed.boot } : {}),
       ...(typeof parsed.start === "string" ? { start: parsed.start } : {}),
       ...(typeof parsed.ns === "string" ? { ns: parsed.ns } : {}),
-      ...(typeof parsed.machine === "string" ? { machine: parsed.machine } : {}),
+      ...(typeof parsed.machine === "string"
+        ? { machine: parsed.machine }
+        : {}),
     };
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : null;
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? undefined
+      : null;
   }
 }
 
 function isLive(owner: LockOwner): boolean {
   const me = selfToken();
-  if (sameOwner(owner, me)) return true;
+  if (sameOwner(owner, me)) {
+    return true;
+  }
   // A claim from another machine sharing this home may belong to a process
   // running right now, and its pid, boot id and start time say nothing here.
   // Keeping it refuses a resume; taking it over would grant a second writer, so
   // a claim left behind on that machine costs a manual cleanup instead.
-  if (isRemote(owner)) return true;
+  if (isRemote(owner)) {
+    return true;
+  }
   // A different boot cannot be running a process from this one, whatever the pid
   // now refers to.
-  if (owner.boot !== undefined && me.boot !== undefined && owner.boot !== me.boot) return false;
+  if (
+    owner.boot !== undefined &&
+    me.boot !== undefined &&
+    owner.boot !== me.boot
+  ) {
+    return false;
+  }
   // A pid in another namespace names a process this one cannot inspect. Treating
   // it as gone would hand the conversation to a second writer, so the claim
   // stands until its owner releases it or the sweeper's own namespace can see it.
-  if (owner.ns !== undefined && me.ns !== undefined && owner.ns !== me.ns) return true;
-  if (!isRunning(owner.pid)) return false;
+  if (owner.ns !== undefined && me.ns !== undefined && owner.ns !== me.ns) {
+    return true;
+  }
+  if (!isRunning(owner.pid)) {
+    return false;
+  }
   const current = readStartToken(owner.pid);
   // Alive pid, different start time: the pid was recycled by an unrelated
   // process, so the claim belongs to nobody.
-  if (owner.start !== undefined && current !== undefined && owner.start !== current) return false;
+  if (
+    owner.start !== undefined &&
+    current !== undefined &&
+    owner.start !== current
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -390,7 +484,9 @@ function isRunning(pid: number): boolean {
     process.kill(pid, 0);
   } catch (error) {
     // EPERM means it exists and belongs to another user.
-    if ((error as NodeJS.ErrnoException).code !== "EPERM") return false;
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") {
+      return false;
+    }
   }
   // A child nobody reaped still answers `kill(pid, 0)`, but it will never write
   // again, so its claim is dead whatever the signal table says.
@@ -433,7 +529,9 @@ function readPidNamespace(): string | undefined {
 }
 
 /** `state` is field 3 of `/proc/<pid>/stat`, first after the parenthesised `comm`. */
-function readProcStat(pid: number): { state: string; fields: string[] } | undefined {
+function readProcStat(
+  pid: number,
+): { state: string; fields: string[] } | undefined {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     // `comm` is parenthesised and may contain spaces and parentheses of its own.
@@ -446,7 +544,10 @@ function readProcStat(pid: number): { state: string; fields: string[] } | undefi
 
 function readBootId(): string | undefined {
   try {
-    return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || undefined;
+    return (
+      readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() ||
+      undefined
+    );
   } catch {
     return undefined;
   }
@@ -461,7 +562,9 @@ function readBootId(): string | undefined {
  */
 let cachedMachine: string | null = null;
 function readMachineId(): string | undefined {
-  if (cachedMachine !== null) return cachedMachine || undefined;
+  if (cachedMachine !== null) {
+    return cachedMachine || undefined;
+  }
   let found = "";
   for (const path of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
     try {
@@ -469,7 +572,9 @@ function readMachineId(): string | undefined {
     } catch {
       continue;
     }
-    if (found) break;
+    if (found) {
+      break;
+    }
   }
   cachedMachine = found;
   return found || undefined;

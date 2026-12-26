@@ -19,11 +19,17 @@
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
+
 import type { AcpContentBlock } from "./protocol.js";
 
 /** Protocol revisions this server can answer. */
-const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"] as const;
-const LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[SUPPORTED_PROTOCOL_VERSIONS.length - 1]!;
+const SUPPORTED_PROTOCOL_VERSIONS = [
+  "2024-11-05",
+  "2025-03-26",
+  "2025-06-18",
+] as const;
+const LATEST_PROTOCOL_VERSION =
+  SUPPORTED_PROTOCOL_VERSIONS[SUPPORTED_PROTOCOL_VERSIONS.length - 1]!;
 
 export const SESSION_HEADER = "mcp-session-id";
 
@@ -79,24 +85,36 @@ export interface CallToolResult {
   isError?: boolean;
 }
 
-type ToolListHandler = () => { tools: ToolDefinition[] } | Promise<{ tools: ToolDefinition[] }>;
-type ToolCallHandler = (request: CallToolRequest, signal: AbortSignal) => CallToolResult | Promise<CallToolResult>;
+type ToolListHandler = () =>
+  { tools: ToolDefinition[] } | Promise<{ tools: ToolDefinition[] }>;
+type ToolCallHandler = (
+  request: CallToolRequest,
+  signal: AbortSignal,
+) => CallToolResult | Promise<CallToolResult>;
 
 interface JsonRpcError {
   code: number;
   message: string;
 }
 
-function errorResponse(id: JsonRpcId["id"], error: JsonRpcError): Record<string, unknown> {
+function errorResponse(
+  id: JsonRpcId["id"],
+  error: JsonRpcError,
+): Record<string, unknown> {
   return { jsonrpc: "2.0", id, error };
 }
 
-function resultResponse(id: JsonRpcId["id"], result: unknown): Record<string, unknown> {
+function resultResponse(
+  id: JsonRpcId["id"],
+  result: unknown,
+): Record<string, unknown> {
   return { jsonrpc: "2.0", id, result };
 }
 
 function isRequest(value: unknown): value is JsonRpcRequest {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
   const record = value as Record<string, unknown>;
   return record.jsonrpc === "2.0" && typeof record.method === "string";
 }
@@ -108,7 +126,12 @@ function hasId(message: JsonRpcRequest): boolean {
 
 /** JSON-RPC ids are strings or numbers; anything else cannot be echoed safely. */
 function isValidRequestId(id: unknown): boolean {
-  return id === undefined || id === null || typeof id === "string" || typeof id === "number";
+  return (
+    id === undefined ||
+    id === null ||
+    typeof id === "string" ||
+    typeof id === "number"
+  );
 }
 
 /**
@@ -117,7 +140,12 @@ function isValidRequestId(id: unknown): boolean {
  * parks bridged calls by that id, so an id-less call is rejected instead of
  * silently executed with the reply suppressed.
  */
-const REQUEST_ONLY_METHODS = new Set(["initialize", "ping", "tools/list", "tools/call"]);
+const REQUEST_ONLY_METHODS = new Set([
+  "initialize",
+  "ping",
+  "tools/list",
+  "tools/call",
+]);
 
 function readBody(req: IncomingMessage): Promise<unknown> {
   return new Promise((resolve) => {
@@ -125,7 +153,10 @@ function readBody(req: IncomingMessage): Promise<unknown> {
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
       const text = Buffer.concat(chunks).toString("utf8").trim();
-      if (!text) return resolve(undefined);
+      if (!text) {
+        resolve(undefined);
+        return;
+      }
       try {
         resolve(JSON.parse(text));
       } catch {
@@ -168,7 +199,9 @@ export class McpServer {
 
   /** Binds this server to its transport; the transport performs the I/O. */
   async connect(transport: StreamableHTTPServerTransport): Promise<void> {
-    if (this.closed) throw new Error("server is closed");
+    if (this.closed) {
+      throw new Error("server is closed");
+    }
     transport.attach(this);
   }
 
@@ -177,11 +210,16 @@ export class McpServer {
   }
 
   /** Dispatch one JSON-RPC request. Notifications answer `undefined`. */
-  async handle(message: JsonRpcRequest, signal: AbortSignal): Promise<Record<string, unknown> | undefined> {
+  async handle(
+    message: JsonRpcRequest,
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown> | undefined> {
     // A closed session must not run tools: the batch that was already being
     // dispatched when DELETE arrived is still holding resolved messages.
-    if (this.closed) throw new Error("server is closed");
-    const id = hasId(message) ? message.id ?? null : undefined;
+    if (this.closed) {
+      throw new Error("server is closed");
+    }
+    const id = hasId(message) ? (message.id ?? null) : undefined;
     if (REQUEST_ONLY_METHODS.has(message.method) && id === undefined) {
       return errorResponse(null, {
         code: INVALID_REQUEST,
@@ -190,7 +228,10 @@ export class McpServer {
     }
     const reply = (result: unknown): Record<string, unknown> | undefined =>
       id === undefined ? undefined : resultResponse(id, result);
-    const fail = (code: number, text: string): Record<string, unknown> | undefined =>
+    const fail = (
+      code: number,
+      text: string,
+    ): Record<string, unknown> | undefined =>
       id === undefined ? undefined : errorResponse(id, { code, message: text });
 
     switch (message.method) {
@@ -210,26 +251,37 @@ export class McpServer {
       case "ping":
         return reply({});
       case "tools/list": {
-        if (!this.toolListHandler) return reply({ tools: [] });
+        if (!this.toolListHandler) {
+          return reply({ tools: [] });
+        }
         const listed = await this.toolListHandler();
         return reply({ tools: listed.tools });
       }
       case "tools/call": {
         const params = message.params;
         const name = params?.name;
-        if (typeof name !== "string" || !name) return fail(INVALID_PARAMS, "tools/call requires a tool name");
-        if (!this.toolCallHandler) return fail(METHOD_NOT_FOUND, `unknown tool: ${name}`);
+        if (typeof name !== "string" || !name) {
+          return fail(INVALID_PARAMS, "tools/call requires a tool name");
+        }
+        if (!this.toolCallHandler) {
+          return fail(METHOD_NOT_FOUND, `unknown tool: ${name}`);
+        }
         const args = params?.arguments;
-        const result = await this.toolCallHandler({
-          id: message.id,
-          params: {
-            name,
-            arguments:
-              typeof args === "object" && args !== null && !Array.isArray(args)
-                ? (args as Record<string, unknown>)
-                : {},
+        const result = await this.toolCallHandler(
+          {
+            id: message.id,
+            params: {
+              name,
+              arguments:
+                typeof args === "object" &&
+                args !== null &&
+                !Array.isArray(args)
+                  ? (args as Record<string, unknown>)
+                  : {},
+            },
           },
-        }, signal);
+          signal,
+        );
         return reply(result);
       }
       default:
@@ -276,9 +328,13 @@ export class StreamableHTTPServerTransport {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
+    if (this.closed) {
+      return;
+    }
     this.closed = true;
-    for (const request of this.pendingRequests) request.abort();
+    for (const request of this.pendingRequests) {
+      request.abort();
+    }
     // Callbacks run while `sessionId` is still set: the bridge removes the
     // session from its map by that id, and clearing it first left a closed
     // session occupying a cap slot.
@@ -288,7 +344,11 @@ export class StreamableHTTPServerTransport {
     this.sessionId = undefined;
   }
 
-  async handleRequest(req: IncomingMessage, res: ServerResponse, parsedBody?: unknown): Promise<void> {
+  async handleRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    parsedBody?: unknown,
+  ): Promise<void> {
     if (this.closed) {
       res.writeHead(404).end();
       return;
@@ -306,7 +366,12 @@ export class StreamableHTTPServerTransport {
 
     const body = parsedBody !== undefined ? parsedBody : await readBody(req);
     if (body === undefined) {
-      this.respond(req, res, [errorResponse(null, { code: PARSE_ERROR, message: "invalid JSON body" })]);
+      this.respond(req, res, [
+        errorResponse(null, {
+          code: PARSE_ERROR,
+          message: "invalid JSON body",
+        }),
+      ]);
       return;
     }
     const raw = Array.isArray(body) ? body : [body];
@@ -324,32 +389,49 @@ export class StreamableHTTPServerTransport {
     const messages: JsonRpcRequest[] = [];
     const responses: Record<string, unknown>[] = [];
     for (const entry of raw) {
-      if (isRequest(entry)) messages.push(entry);
-      else {
-        responses.push(errorResponse(null, {
-          code: INVALID_REQUEST,
-          message: "not a JSON-RPC request",
-        }));
+      if (isRequest(entry)) {
+        messages.push(entry);
+      } else {
+        responses.push(
+          errorResponse(null, {
+            code: INVALID_REQUEST,
+            message: "not a JSON-RPC request",
+          }),
+        );
       }
     }
     if (messages.length === 0) {
       // An empty array is one invalid batch, not an empty set of responses.
       if (responses.length === 0) {
-        responses.push(errorResponse(null, { code: INVALID_REQUEST, message: "not a JSON-RPC request" }));
+        responses.push(
+          errorResponse(null, {
+            code: INVALID_REQUEST,
+            message: "not a JSON-RPC request",
+          }),
+        );
       }
       this.respond(req, res, responses);
       return;
     }
 
-    const initializing = messages.some((message) => message.method === "initialize");
+    const initializing = messages.some(
+      (message) => message.method === "initialize",
+    );
     if (initializing && this.sessionId === undefined) {
       const generated = this.sessionIdGenerator?.();
-      if (generated) this.sessionId = generated;
+      if (generated) {
+        this.sessionId = generated;
+      }
     }
 
-    let responseBytes = responses.reduce((total, response) => total + JSON.stringify(response).length, 0);
+    let responseBytes = responses.reduce(
+      (total, response) => total + JSON.stringify(response).length,
+      0,
+    );
     let overBudget = responseBytes >= MAX_BATCH_RESPONSE_BYTES;
-    if (this.closed || res.destroyed) return;
+    if (this.closed || res.destroyed) {
+      return;
+    }
     const request = new AbortController();
     const disconnect = () => request.abort();
     this.pendingRequests.add(request);
@@ -358,9 +440,18 @@ export class StreamableHTTPServerTransport {
       for (const message of messages) {
         // Session state is re-checked per item: a batch can be closed partway
         // through, and the remaining messages must not dispatch work.
-        if (request.signal.aborted) break;
+        if (request.signal.aborted) {
+          break;
+        }
         if (!this.server) {
-          if (hasId(message)) responses.push(errorResponse(message.id ?? null, { code: INTERNAL_ERROR, message: "server not attached" }));
+          if (hasId(message)) {
+            responses.push(
+              errorResponse(message.id ?? null, {
+                code: INTERNAL_ERROR,
+                message: "server not attached",
+              }),
+            );
+          }
           continue;
         }
         if (!isValidRequestId(message.id)) {
@@ -384,20 +475,24 @@ export class StreamableHTTPServerTransport {
           continue;
         }
         try {
+          // eslint-disable-next-line no-await-in-loop -- Batch items run in order.
           const response = await this.server.handle(message, request.signal);
           if (response) {
             responses.push(response);
             responseBytes += JSON.stringify(response).length;
             // Checked after the item that spent the budget, so the reply that
             // crossed the line is still delivered whole rather than truncated.
-            if (responseBytes >= MAX_BATCH_RESPONSE_BYTES) overBudget = true;
+            if (responseBytes >= MAX_BATCH_RESPONSE_BYTES) {
+              overBudget = true;
+            }
           }
         } catch (error) {
           if (hasId(message)) {
             responses.push(
               errorResponse(message.id ?? null, {
                 code: INTERNAL_ERROR,
-                message: error instanceof Error ? error.message : "internal error",
+                message:
+                  error instanceof Error ? error.message : "internal error",
               }),
             );
           }
@@ -407,16 +502,22 @@ export class StreamableHTTPServerTransport {
       res.off("close", disconnect);
       this.pendingRequests.delete(request);
     }
-    if (res.destroyed) return;
+    if (res.destroyed) {
+      return;
+    }
 
     if (responses.length === 0) {
       // Notifications only: the spec wants an empty 202.
       res.writeHead(202, this.sessionHeaders()).end();
-      if (initializing) this.onsessioninitialized?.(this.sessionId ?? "");
+      if (initializing) {
+        this.onsessioninitialized?.(this.sessionId ?? "");
+      }
       return;
     }
     this.respond(req, res, responses);
-    if (initializing) this.onsessioninitialized?.(this.sessionId ?? "");
+    if (initializing) {
+      this.onsessioninitialized?.(this.sessionId ?? "");
+    }
   }
 
   private sessionHeaders(): Record<string, string> {
@@ -428,14 +529,23 @@ export class StreamableHTTPServerTransport {
    * stream. Clients commonly send `Accept: application/json, text/event-stream`,
    * while a strict SSE-only client must not receive JSON.
    */
-  private respond(req: IncomingMessage, res: ServerResponse, responses: Record<string, unknown>[]): void {
-    if (res.headersSent) return;
+  private respond(
+    req: IncomingMessage,
+    res: ServerResponse,
+    responses: Record<string, unknown>[],
+  ): void {
+    if (res.headersSent) {
+      return;
+    }
     const accept = String(req.headers.accept ?? "");
-    const acceptsJson = accept.includes("application/json") || accept === "" || accept === "*/*";
+    const acceptsJson =
+      accept.includes("application/json") || accept === "" || accept === "*/*";
     const headers = this.sessionHeaders();
     if (acceptsJson) {
       res.writeHead(200, { "Content-Type": "application/json", ...headers });
-      res.end(JSON.stringify(responses.length === 1 ? responses[0] : responses));
+      res.end(
+        JSON.stringify(responses.length === 1 ? responses[0] : responses),
+      );
       return;
     }
     res.writeHead(200, {

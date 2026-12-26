@@ -15,9 +15,11 @@
  */
 
 import { randomBytes } from "node:crypto";
+
 import type { JsonObject, ToolResultMessage } from "@earendil-works/pi-ai";
-import { CLIENT_METHODS } from "./protocol.js";
+
 import type { DeferredClientRequest } from "./acp-client.js";
+import { CLIENT_METHODS } from "./protocol.js";
 
 /** Fields shared by every action parked on Pi, regardless of transport. */
 export interface ParkedCallBase {
@@ -84,7 +86,9 @@ export class TerminalRegistry {
     // holding every command's output for the life of the session.
     if (!this.records.has(terminalId) && this.records.size >= MAX_TERMINALS) {
       const oldest = this.records.keys().next();
-      if (!oldest.done) this.records.delete(oldest.value);
+      if (!oldest.done) {
+        this.records.delete(oldest.value);
+      }
     }
     this.records.set(terminalId, record);
   }
@@ -112,7 +116,7 @@ export function planClientRequest(input: {
   deferred: DeferredClientRequest;
   terminals: TerminalRegistry;
 }): BridgeDecision {
-  const { method, params, deferred, terminals } = input;
+  const { deferred, method, params, terminals } = input;
 
   if (method === CLIENT_METHODS.fsWriteTextFile) {
     const path = typeof params.path === "string" ? params.path : "";
@@ -158,18 +162,32 @@ export function planClientRequest(input: {
     const terminalId = stringParam(params.terminalId);
     const record = terminals.read(terminalId);
     if (!record) {
-      return { kind: "immediate", result: undefined, error: `${method} unknown terminal "${terminalId}"` };
+      return {
+        kind: "immediate",
+        result: undefined,
+        error: `${method} unknown terminal "${terminalId}"`,
+      };
     }
-    return { kind: "immediate", result: { exitCode: record.exitCode, signal: record.signal } };
+    return {
+      kind: "immediate",
+      result: { exitCode: record.exitCode, signal: record.signal },
+    };
   }
 
   if (method === CLIENT_METHODS.terminalOutput) {
     const terminalId = stringParam(params.terminalId);
     const record = terminals.read(terminalId);
     if (!record) {
-      return { kind: "immediate", result: undefined, error: `${method} unknown terminal "${terminalId}"` };
+      return {
+        kind: "immediate",
+        result: undefined,
+        error: `${method} unknown terminal "${terminalId}"`,
+      };
     }
-    return { kind: "immediate", result: { output: record.output, truncated: record.truncated } };
+    return {
+      kind: "immediate",
+      result: { output: record.output, truncated: record.truncated },
+    };
   }
 
   if (method === CLIENT_METHODS.terminalKill) {
@@ -211,7 +229,9 @@ export function settleClientResult(input: {
   if (call.method === CLIENT_METHODS.terminalCreate) {
     const outcome = readTerminalOutcome(result);
     if (result.isError && outcome.exitCode === null) {
-      call.deferred.fail(toolResultText(result) || "command did not report an exit code");
+      call.deferred.fail(
+        toolResultText(result) || "command did not report an exit code",
+      );
       return;
     }
     if (call.terminalId) {
@@ -245,17 +265,14 @@ export function readTerminalOutcome(result: ToolResultMessage): {
   // Pi's bash tool caps output and replaces the tail with a marker naming the
   // saved file. Passing that on as ordinary output would tell the agent it has
   // the whole result when it does not.
-  const truncation = /\n\n\[Showing lines \d+-\d+ of \d+ \([^)]*\)\.[^\]]*\]\s*$/.exec(raw);
+  const truncation =
+    /\n\n\[Showing lines \d+-\d+ of \d+ \([^)]*\)\.[^\]]*\]\s*$/.exec(raw);
   const text = truncation ? raw.slice(0, truncation.index) : raw;
   // Pi separates the marker with a blank line only when there is output, so an
   // empty failing command starts with it.
   const marker = /(?:^|\n\n)Command exited with code (-?\d+)\s*$/.exec(text);
   const output = marker ? text.slice(0, marker.index) : text;
-  const exitCode = marker
-    ? Number(marker[1])
-    : result.isError
-      ? null
-      : 0;
+  const exitCode = marker ? Number(marker[1]) : result.isError ? null : 0;
   return { output, truncated: truncation !== null, exitCode, signal: null };
 }
 
@@ -269,29 +286,44 @@ export function toolResultText(result: ToolResultMessage): string {
 /** Build the shell line Pi's `bash` tool will run for one ACP terminal. */
 export function buildCommand(params: Record<string, unknown>): string {
   const command = stringParam(params.command);
-  const args = Array.isArray(params.args) ? params.args.map((arg) => String(arg)) : [];
+  const args = Array.isArray(params.args)
+    ? params.args.map((arg) => String(arg))
+    : [];
   const env = Array.isArray(params.env)
     ? params.env
         .map((entry) => entry as { name?: unknown; value?: unknown })
-        .filter((entry) => typeof entry.name === "string" && entry.name.length > 0)
+        .filter(
+          (entry) => typeof entry.name === "string" && entry.name.length > 0,
+        )
         .map((entry) => `${String(entry.name)}=${String(entry.value ?? "")}`)
     : [];
 
   const parts: string[] = [];
-  const cwd = typeof params.cwd === "string" && params.cwd ? params.cwd : undefined;
-  if (cwd) parts.push(`cd ${shellQuote(cwd)} &&`);
+  const cwd =
+    typeof params.cwd === "string" && params.cwd ? params.cwd : undefined;
+  if (cwd) {
+    parts.push(`cd ${shellQuote(cwd)} &&`);
+  }
   // `env` applies the variables to the command itself, so the caller's shell
   // profile cannot drop or reorder them.
-  if (env.length > 0) parts.push("env", ...env.map((entry) => shellQuote(entry)));
+  if (env.length > 0) {
+    parts.push("env", ...env.map((entry) => shellQuote(entry)));
+  }
   parts.push(shellQuote(command));
-  for (const arg of args) parts.push(shellQuote(arg));
+  for (const arg of args) {
+    parts.push(shellQuote(arg));
+  }
   return parts.join(" ");
 }
 
 function shellQuote(value: string): string {
-  if (value === "") return "''";
+  if (value === "") {
+    return "''";
+  }
   // Safe unquoted: no metacharacters, no leading tilde or dash surprises for args.
-  if (/^[\w@%+=:,./-]+$/.test(value)) return value;
+  if (/^[\w@%+=:,./-]+$/.test(value)) {
+    return value;
+  }
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 

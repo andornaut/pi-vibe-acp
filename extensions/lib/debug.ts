@@ -9,11 +9,19 @@ import { appendFileSync } from "node:fs";
  * timings, warm-session reuse or rebuild, silence — makes a report reproducible
  * instead of anecdotal. Off unless the variable is set, and never throws.
  */
-export function debugLog(event: string, data: Record<string, unknown> = {}): void {
+export function debugLog(
+  event: string,
+  data: Record<string, unknown> = {},
+): void {
   const target = process.env.PI_VIBE_ACP_DEBUG?.trim();
-  if (!target) return;
+  if (!target) {
+    return;
+  }
   try {
-    appendFileSync(target, `${JSON.stringify({ at: new Date().toISOString(), event, ...data })}\n`);
+    appendFileSync(
+      target,
+      `${JSON.stringify({ at: new Date().toISOString(), event, ...data })}\n`,
+    );
   } catch {
     // A debug log must never break a turn.
   }

@@ -1,4 +1,5 @@
 import "./vibe-home.js";
+
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -6,8 +7,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  realpathSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -16,29 +17,58 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { buildStagedVibeEnv, resolveVibeHome, stageVibeHome } from "../extensions/lib/vibe-home.js";
+
+import {
+  buildStagedVibeEnv,
+  resolveVibeHome,
+  stageVibeHome,
+} from "../extensions/lib/vibe-home.js";
 
 test("resolveVibeHome honors VIBE_HOME, expands ~, and treats empty as unset", () => {
   const defaultHome = join(homedir(), ".vibe");
   assert.equal(resolveVibeHome({ HOME: homedir() }), defaultHome);
-  assert.equal(resolveVibeHome({ HOME: homedir(), VIBE_HOME: "" }), defaultHome);
-  assert.equal(resolveVibeHome({ HOME: homedir(), VIBE_HOME: "   " }), defaultHome);
-  assert.equal(resolveVibeHome({ HOME: homedir(), VIBE_HOME: "~/.vibe" }), defaultHome);
-  assert.equal(resolveVibeHome({ HOME: "/custom/home", VIBE_HOME: "~/alt" }), resolve("/custom/home/alt"));
-  assert.equal(resolveVibeHome({ VIBE_HOME: "/opt/vibe-home" }), resolve("/opt/vibe-home"));
+  assert.equal(
+    resolveVibeHome({ HOME: homedir(), VIBE_HOME: "" }),
+    defaultHome,
+  );
+  assert.equal(
+    resolveVibeHome({ HOME: homedir(), VIBE_HOME: "   " }),
+    defaultHome,
+  );
+  assert.equal(
+    resolveVibeHome({ HOME: homedir(), VIBE_HOME: "~/.vibe" }),
+    defaultHome,
+  );
+  assert.equal(
+    resolveVibeHome({ HOME: "/custom/home", VIBE_HOME: "~/alt" }),
+    resolve("/custom/home/alt"),
+  );
+  assert.equal(
+    resolveVibeHome({ VIBE_HOME: "/opt/vibe-home" }),
+    resolve("/opt/vibe-home"),
+  );
 });
 
 test("stageVibeHome copies mutable/O_NOFOLLOW files, symlinks .env and session logs, and disposes safely", () => {
   const source = mkdtempSync(join(tmpdir(), "pi-vibe-source-home-"));
   try {
-    writeFileSync(join(source, "config.toml"), 'active_model = "devstral-small"\n');
+    writeFileSync(
+      join(source, "config.toml"),
+      'active_model = "devstral-small"\n',
+    );
     writeFileSync(join(source, ".env"), "MISTRAL_API_KEY=test-placeholder\n");
     writeFileSync(join(source, "auth_mechanism.json"), '{"kind":"api_key"}\n');
     writeFileSync(join(source, "oidc_tokens.json"), '{"access_token":"tok"}\n');
-    writeFileSync(join(source, "oidc_tokens.sealed.json"), '{"version":1,"entries":{"sealed":"blob"}}\n');
+    writeFileSync(
+      join(source, "oidc_tokens.sealed.json"),
+      '{"version":1,"entries":{"sealed":"blob"}}\n',
+    );
     writeFileSync(join(source, "trusted_folders.toml"), "trusted = []\n");
     mkdirSync(join(source, "logs", "session", "sess-1"), { recursive: true });
-    writeFileSync(join(source, "logs", "session", "sess-1", "meta.json"), '{"id":"sess-1"}\n');
+    writeFileSync(
+      join(source, "logs", "session", "sess-1", "meta.json"),
+      '{"id":"sess-1"}\n',
+    );
 
     const staged = stageVibeHome({ sourceHome: source, shareSessions: true });
     try {
@@ -47,29 +77,64 @@ test("stageVibeHome copies mutable/O_NOFOLLOW files, symlinks .env and session l
 
       // config.toml and oidc_tokens.json must be regular files (not symlinks).
       assert.equal(lstatSync(join(staged.path, "config.toml")).isFile(), true);
-      assert.equal(lstatSync(join(staged.path, "config.toml")).isSymbolicLink(), false);
-      assert.equal(lstatSync(join(staged.path, "oidc_tokens.json")).isFile(), true);
-      assert.equal(lstatSync(join(staged.path, "oidc_tokens.json")).isSymbolicLink(), false);
-      assert.equal(lstatSync(join(staged.path, "oidc_tokens.sealed.json")).isFile(), true);
-      assert.equal(lstatSync(join(staged.path, "oidc_tokens.sealed.json")).isSymbolicLink(), false);
+      assert.equal(
+        lstatSync(join(staged.path, "config.toml")).isSymbolicLink(),
+        false,
+      );
+      assert.equal(
+        lstatSync(join(staged.path, "oidc_tokens.json")).isFile(),
+        true,
+      );
+      assert.equal(
+        lstatSync(join(staged.path, "oidc_tokens.json")).isSymbolicLink(),
+        false,
+      );
+      assert.equal(
+        lstatSync(join(staged.path, "oidc_tokens.sealed.json")).isFile(),
+        true,
+      );
+      assert.equal(
+        lstatSync(
+          join(staged.path, "oidc_tokens.sealed.json"),
+        ).isSymbolicLink(),
+        false,
+      );
       assert.equal(
         readFileSync(join(staged.path, "oidc_tokens.sealed.json"), "utf8"),
         '{"version":1,"entries":{"sealed":"blob"}}\n',
       );
 
       // Mutating staged config.toml must leave source config.toml untouched.
-      writeFileSync(join(staged.path, "config.toml"), 'active_model = "other-model"\n');
-      assert.equal(readFileSync(join(source, "config.toml"), "utf8"), 'active_model = "devstral-small"\n');
+      writeFileSync(
+        join(staged.path, "config.toml"),
+        'active_model = "other-model"\n',
+      );
+      assert.equal(
+        readFileSync(join(source, "config.toml"), "utf8"),
+        'active_model = "devstral-small"\n',
+      );
 
       // .env and trusted_folders.toml are symlinked rather than copied.
       assert.equal(lstatSync(join(staged.path, ".env")).isSymbolicLink(), true);
-      assert.equal(lstatSync(join(staged.path, "auth_mechanism.json")).isSymbolicLink(), true);
-      assert.equal(lstatSync(join(staged.path, "trusted_folders.toml")).isSymbolicLink(), true);
+      assert.equal(
+        lstatSync(join(staged.path, "auth_mechanism.json")).isSymbolicLink(),
+        true,
+      );
+      assert.equal(
+        lstatSync(join(staged.path, "trusted_folders.toml")).isSymbolicLink(),
+        true,
+      );
 
       // logs/session is linked so session/load sees existing session logs.
-      assert.equal(lstatSync(join(staged.path, "logs", "session")).isSymbolicLink(), true);
       assert.equal(
-        readFileSync(join(staged.path, "logs", "session", "sess-1", "meta.json"), "utf8"),
+        lstatSync(join(staged.path, "logs", "session")).isSymbolicLink(),
+        true,
+      );
+      assert.equal(
+        readFileSync(
+          join(staged.path, "logs", "session", "sess-1", "meta.json"),
+          "utf8",
+        ),
         '{"id":"sess-1"}\n',
       );
     } finally {
@@ -78,9 +143,15 @@ test("stageVibeHome copies mutable/O_NOFOLLOW files, symlinks .env and session l
 
     // Disposing removes the staged directory without touching any source files or session logs.
     assert.equal(existsSync(staged.path), false);
-    assert.equal(readFileSync(join(source, ".env"), "utf8"), "MISTRAL_API_KEY=test-placeholder\n");
     assert.equal(
-      readFileSync(join(source, "logs", "session", "sess-1", "meta.json"), "utf8"),
+      readFileSync(join(source, ".env"), "utf8"),
+      "MISTRAL_API_KEY=test-placeholder\n",
+    );
+    assert.equal(
+      readFileSync(
+        join(source, "logs", "session", "sess-1", "meta.json"),
+        "utf8",
+      ),
       '{"id":"sess-1"}\n',
     );
   } finally {
@@ -93,18 +164,33 @@ test("stageVibeHome writes back rotated token files on dispose without clobberin
   try {
     const originalOidc = '{"access_token":"old","refresh_token":"r1"}\n';
     const originalMcp = '{"mcp":{"access_token":"old"}}\n';
-    writeFileSync(join(source, "config.toml"), 'active_model = "devstral-small"\n');
+    writeFileSync(
+      join(source, "config.toml"),
+      'active_model = "devstral-small"\n',
+    );
     writeFileSync(join(source, "oidc_tokens.json"), originalOidc);
     writeFileSync(join(source, "mcp_oauth_tokens.json"), originalMcp);
 
     const staged = stageVibeHome({ sourceHome: source, shareSessions: false });
     // Vibe refreshes OIDC tokens and rotates MCP tokens in its staged store.
-    writeFileSync(join(staged.path, "oidc_tokens.json"), '{"access_token":"new","refresh_token":"r2"}\n');
-    writeFileSync(join(staged.path, "mcp_oauth_tokens.json"), '{"mcp":{"access_token":"staged"}}\n');
+    writeFileSync(
+      join(staged.path, "oidc_tokens.json"),
+      '{"access_token":"new","refresh_token":"r2"}\n',
+    );
+    writeFileSync(
+      join(staged.path, "mcp_oauth_tokens.json"),
+      '{"mcp":{"access_token":"staged"}}\n',
+    );
     // Meanwhile the source MCP token file changed elsewhere (login or another process).
-    writeFileSync(join(source, "mcp_oauth_tokens.json"), '{"mcp":{"access_token":"external"}}\n');
+    writeFileSync(
+      join(source, "mcp_oauth_tokens.json"),
+      '{"mcp":{"access_token":"external"}}\n',
+    );
     // Model changes in the staged config must never be written back.
-    writeFileSync(join(staged.path, "config.toml"), 'active_model = "other-model"\n');
+    writeFileSync(
+      join(staged.path, "config.toml"),
+      'active_model = "other-model"\n',
+    );
 
     staged.dispose();
 
@@ -117,10 +203,16 @@ test("stageVibeHome writes back rotated token files on dispose without clobberin
       '{"mcp":{"access_token":"external"}}\n',
       "a newer source token file was clobbered",
     );
-    assert.equal(readFileSync(join(source, "config.toml"), "utf8"), 'active_model = "devstral-small"\n');
+    assert.equal(
+      readFileSync(join(source, "config.toml"), "utf8"),
+      'active_model = "devstral-small"\n',
+    );
     assert.equal(existsSync(staged.path), false);
     if (process.platform !== "win32") {
-      assert.equal(statSync(join(source, "oidc_tokens.json")).mode & 0o777, 0o600);
+      assert.equal(
+        statSync(join(source, "oidc_tokens.json")).mode & 0o777,
+        0o600,
+      );
     }
   } finally {
     rmSync(source, { recursive: true, force: true });
@@ -146,7 +238,10 @@ test("stageVibeHome copies and writes back rotated Windows sealed OIDC tokens", 
 
     staged.dispose();
 
-    assert.equal(readFileSync(join(source, "oidc_tokens.sealed.json"), "utf8"), rotated);
+    assert.equal(
+      readFileSync(join(source, "oidc_tokens.sealed.json"), "utf8"),
+      rotated,
+    );
     assert.equal(existsSync(staged.path), false);
 
     // A newer sealed store written at the source meanwhile must not be clobbered.
@@ -162,7 +257,10 @@ test("stageVibeHome copies and writes back rotated Windows sealed OIDC tokens", 
     );
     writeFileSync(join(source, "oidc_tokens.sealed.json"), external);
     second.dispose();
-    assert.equal(readFileSync(join(source, "oidc_tokens.sealed.json"), "utf8"), external);
+    assert.equal(
+      readFileSync(join(source, "oidc_tokens.sealed.json"), "utf8"),
+      external,
+    );
   } finally {
     rmSync(source, { recursive: true, force: true });
   }
@@ -184,7 +282,9 @@ test("stageVibeHome stages every credential-like file in the source home", () =>
     // If Vibe adds another credential file, add it to this fixture; the test
     // then fails unless stageVibeHome copies or symlinks it.
     const credentialLike = readdirSync(source).filter((name) =>
-      /^(?:\.env|auth_mechanism\.json|.*(?:oidc|oauth|token|credential|secret).*)$/i.test(name),
+      /^(?:\.env|auth_mechanism\.json|.*(?:oidc|oauth|token|credential|secret).*)$/i.test(
+        name,
+      ),
     );
     assert.deepEqual(credentialLike.sort(), [...credentialFiles].sort());
 
@@ -235,7 +335,10 @@ test("buildStagedVibeEnv pins isolation flags per mode and preserves caller agen
   assert.equal(probeEnv.VIBE_ENABLE_CONNECTORS, "false");
 
   const bridgeOnlyEnv = buildStagedVibeEnv({
-    baseEnv: { VIBE_DEFAULT_AGENT: "pi-bridge", VIBE_AGENT_PATHS: '["/agents"]' },
+    baseEnv: {
+      VIBE_DEFAULT_AGENT: "pi-bridge",
+      VIBE_AGENT_PATHS: '["/agents"]',
+    },
     stagedHome: "/tmp/staged-provider",
     mode: "provider",
     bridge: true,
@@ -251,8 +354,12 @@ test("buildStagedVibeEnv pins isolation flags per mode and preserves caller agen
 });
 
 async function untilEqual(file: string, expected: string): Promise<void> {
-  const read = (): string | undefined => (existsSync(file) ? readFileSync(file, "utf8") : undefined);
-  for (let i = 0; i < 100 && read() !== expected; i++) await sleep(20);
+  const read = (): string | undefined =>
+    existsSync(file) ? readFileSync(file, "utf8") : undefined;
+  for (let i = 0; i < 100 && read() !== expected; i++) {
+    // eslint-disable-next-line no-await-in-loop -- Polling waits between checks.
+    await sleep(20);
+  }
   assert.equal(read(), expected);
 }
 
@@ -299,14 +406,20 @@ test("a staged home neither restores a sign-in removed at the source nor removes
   const original = join(source, "oidc_tokens.json");
   try {
     writeFileSync(original, "r1");
-    const loggedOut = stageVibeHome({ sourceHome: source, shareSessions: false });
+    const loggedOut = stageVibeHome({
+      sourceHome: source,
+      shareSessions: false,
+    });
     rmSync(original);
     writeFileSync(join(loggedOut.path, "oidc_tokens.json"), "r2");
     loggedOut.dispose();
     assert.equal(existsSync(original), false);
 
     writeFileSync(original, "r1");
-    const rejected = stageVibeHome({ sourceHome: source, shareSessions: false });
+    const rejected = stageVibeHome({
+      sourceHome: source,
+      shareSessions: false,
+    });
     rmSync(join(rejected.path, "oidc_tokens.json"));
     rejected.dispose();
     assert.equal(readFileSync(original, "utf8"), "r1");
@@ -315,15 +428,22 @@ test("a staged home neither restores a sign-in removed at the source nor removes
   }
 });
 
-test("staged homes share the source's OIDC refresh lock", { skip: process.platform === "win32" }, () => {
-  const source = mkdtempSync(join(tmpdir(), "pi-vibe-refresh-lock-"));
-  const name = ".oidc_tokens.json.refresh.lock";
-  const staged = stageVibeHome({ sourceHome: source, shareSessions: false });
-  try {
-    assert.equal(realpathSync(join(staged.path, name)), realpathSync(join(source, name)));
-  } finally {
-    staged.dispose();
-    assert.equal(existsSync(join(source, name)), true);
-    rmSync(source, { recursive: true, force: true });
-  }
-});
+test(
+  "staged homes share the source's OIDC refresh lock",
+  { skip: process.platform === "win32" },
+  () => {
+    const source = mkdtempSync(join(tmpdir(), "pi-vibe-refresh-lock-"));
+    const name = ".oidc_tokens.json.refresh.lock";
+    const staged = stageVibeHome({ sourceHome: source, shareSessions: false });
+    try {
+      assert.equal(
+        realpathSync(join(staged.path, name)),
+        realpathSync(join(source, name)),
+      );
+    } finally {
+      staged.dispose();
+      assert.equal(existsSync(join(source, name)), true);
+      rmSync(source, { recursive: true, force: true });
+    }
+  },
+);

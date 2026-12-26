@@ -1,32 +1,37 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+
 import { StringEnum } from "@earendil-works/pi-ai";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  ExtensionUIContext,
+} from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import {
-  bridgeEnabled,
-  bridgeOnlyEnabled,
-  createVibeRuntime,
-  VIBE_PROVIDER_ID,
-  type CreateVibeProviderOptions,
-  type VibeProviderRuntimeSettings,
-} from "./lib/provider.js";
-import { setBundledAgentDir } from "./lib/agent-dir.js";
-import { DISCLOSURE_ENTRY_TYPE } from "./lib/disclosures.js";
-import { refreshVibeModelsInRegistry } from "./lib/provider-models.js";
-import { formatUsageVersionLine } from "./lib/usage-version.js";
+
 import {
   describeScope,
   formatAccountStatusLines,
   openUrlInBrowser,
   runVibeLogin,
 } from "./lib/account.js";
+import { setBundledAgentDir } from "./lib/agent-dir.js";
+import { DISCLOSURE_ENTRY_TYPE } from "./lib/disclosures.js";
+import {
+  bridgeEnabled,
+  bridgeOnlyEnabled,
+  type CreateVibeProviderOptions,
+  createVibeRuntime,
+  VIBE_PROVIDER_ID,
+  type VibeProviderRuntimeSettings,
+} from "./lib/provider.js";
+import { refreshVibeModelsInRegistry } from "./lib/provider-models.js";
 import {
   describeSessionDecision,
   parsePersistedVibeSession,
-  VibeSessionPool,
   type PersistedVibeSessionRecord,
+  VibeSessionPool,
 } from "./lib/provider-session.js";
 import {
   formatDuration,
@@ -35,6 +40,7 @@ import {
   statusSummary,
   type VibeToolDetails,
 } from "./lib/render.js";
+import { formatUsageVersionLine } from "./lib/usage-version.js";
 import {
   flushVibeTeardowns,
   readVibeDoctor,
@@ -49,7 +55,12 @@ import {
 
 const DEFAULT_TIMEOUT_SECONDS = 900;
 const VIBE_SESSION_ENTRY = "vibe-acp-session";
-const VIBE_MODES = ["ask", "accept-edits", "smart-approve", "auto-approve"] as const;
+const VIBE_MODES = [
+  "ask",
+  "accept-edits",
+  "smart-approve",
+  "auto-approve",
+] as const;
 
 const vibeParameters = Type.Object({
   prompt: Type.String({
@@ -59,7 +70,8 @@ const vibeParameters = Type.Object({
   }),
   cwd: Type.Optional(
     Type.String({
-      description: "Working directory for the Vibe session. Defaults to the current directory.",
+      description:
+        "Working directory for the Vibe session. Defaults to the current directory.",
     }),
   ),
   mode: Type.Optional(
@@ -70,10 +82,15 @@ const vibeParameters = Type.Object({
     }),
   ),
   model: Type.Optional(
-    Type.String({ description: "Vibe model alias, spelled exactly as `vibe-acp` reports it." }),
+    Type.String({
+      description:
+        "Vibe model alias, spelled exactly as `vibe-acp` reports it.",
+    }),
   ),
   thinking: Type.Optional(
-    Type.String({ description: "Reasoning level: off, low, medium, high, xhigh, or max." }),
+    Type.String({
+      description: "Reasoning level: off, low, medium, high, xhigh, or max.",
+    }),
   ),
   permission: Type.Optional(
     StringEnum(VIBE_PERMISSIONS, {
@@ -85,7 +102,9 @@ const vibeParameters = Type.Object({
   ),
   timeoutSeconds: Type.Optional(
     Type.Number({
-      description: `Inactivity timeout in seconds (5-3600, default ${DEFAULT_TIMEOUT_SECONDS}); resets on agent activity up to the wall-clock ceiling (8h by default, PI_VIBE_ACP_MAX_PROMPT_MS).`,
+      description:
+        `Inactivity timeout in seconds (5-3600, default ${DEFAULT_TIMEOUT_SECONDS}); resets on agent ` +
+        `activity up to the wall-clock ceiling (8h by default, PI_VIBE_ACP_MAX_PROMPT_MS).`,
       minimum: 5,
       maximum: 3600,
     }),
@@ -108,7 +127,9 @@ export default function (pi: ExtensionAPI) {
     idleReapMs: readIdleReapMs(),
     onPersist: (record) => {
       // Custom entries stay out of LLM context and survive Pi session reloads.
-      if (typeof pi.appendEntry === "function") pi.appendEntry(VIBE_SESSION_ENTRY, record);
+      if (typeof pi.appendEntry === "function") {
+        pi.appendEntry(VIBE_SESSION_ENTRY, record);
+      }
     },
   });
   const providerSettings: VibeProviderRuntimeSettings = {};
@@ -142,12 +163,16 @@ export default function (pi: ExtensionAPI) {
     ui: {
       hasUI: () => activeHasUI,
       confirm: (title, message, opts) =>
-        activeUi ? activeUi.confirm(title, message, opts) : Promise.resolve(false),
+        activeUi
+          ? activeUi.confirm(title, message, opts)
+          : Promise.resolve(false),
       setStatus: (key, text) => activeUi?.setStatus(key, text),
       notify: (message) => activeUi?.notify(message, "warning"),
     },
     recordDisclosure: (entry) => {
-      if (typeof pi.appendEntry === "function") pi.appendEntry(DISCLOSURE_ENTRY_TYPE, entry);
+      if (typeof pi.appendEntry === "function") {
+        pi.appendEntry(DISCLOSURE_ENTRY_TYPE, entry);
+      }
     },
   };
 
@@ -159,11 +184,17 @@ export default function (pi: ExtensionAPI) {
    * moves that cost out of the first prompt. Failures are silent: a warm agent
    * is an optimization.
    */
-  const { provider, prewarm: prewarmModel } = createVibeRuntime(providerDeps);
-  const prewarm = (model: Parameters<typeof prewarmModel>[0] | undefined): void => {
-    if (!model) return;
+  const { prewarm: prewarmModel, provider } = createVibeRuntime(providerDeps);
+  const prewarm = (
+    model: Parameters<typeof prewarmModel>[0] | undefined,
+  ): void => {
+    if (!model) {
+      return;
+    }
     // Escape hatch for measuring and for agents that dislike a warm process.
-    if (process.env.PI_VIBE_ACP_NO_PREWARM?.trim() === "1") return;
+    if (process.env.PI_VIBE_ACP_NO_PREWARM?.trim() === "1") {
+      return;
+    }
     void prewarmModel(model).catch(() => undefined);
   };
 
@@ -177,12 +208,19 @@ export default function (pi: ExtensionAPI) {
    * discarded. Reading the whole session, not just the active branch, is what
    * makes that visible after a restart, when no pool memory is left.
    */
-  const furthestSync = (ctx: ExtensionContext, vibeSessionId: string): number => {
+  const furthestSync = (
+    ctx: ExtensionContext,
+    vibeSessionId: string,
+  ): number => {
     let furthest = 0;
     for (const entry of ctx.sessionManager?.getEntries?.() ?? []) {
-      if (entry?.type !== "custom" || entry.customType !== VIBE_SESSION_ENTRY) continue;
+      if (entry?.type !== "custom" || entry.customType !== VIBE_SESSION_ENTRY) {
+        continue;
+      }
       const record = parsePersistedVibeSession(entry.data);
-      if (!record || record.sessionId !== vibeSessionId) continue;
+      if (!record || record.sessionId !== vibeSessionId) {
+        continue;
+      }
       furthest = Math.max(furthest, record.sync.syncedInputCount);
     }
     return furthest;
@@ -193,9 +231,19 @@ export default function (pi: ExtensionAPI) {
     const entries = ctx.sessionManager?.getBranch?.() ?? [];
     for (let index = entries.length - 1; index >= 0; index -= 1) {
       const entry = entries[index];
-      if (entry?.type !== "custom" || entry.customType !== VIBE_SESSION_ENTRY) continue;
-      const data = entry.data as Partial<PersistedVibeSessionRecord> | undefined;
-      if (data && data.version === 1 && "cleared" in data && data.cleared === true) return;
+      if (entry?.type !== "custom" || entry.customType !== VIBE_SESSION_ENTRY) {
+        continue;
+      }
+      const data = entry.data as
+        Partial<PersistedVibeSessionRecord> | undefined;
+      if (
+        data &&
+        data.version === 1 &&
+        "cleared" in data &&
+        data.cleared === true
+      ) {
+        return;
+      }
       const persisted = parsePersistedVibeSession(entry.data);
       if (persisted && persisted.cwd === activeCwd) {
         const furthest = furthestSync(ctx, persisted.sessionId);
@@ -227,7 +275,10 @@ export default function (pi: ExtensionAPI) {
     // adopt its parent's record when the branch is opened again.
     if (event?.reason === "fork") {
       if (typeof pi.appendEntry === "function") {
-        pi.appendEntry(VIBE_SESSION_ENTRY, { version: 1, cleared: true } satisfies PersistedVibeSessionRecord);
+        pi.appendEntry(VIBE_SESSION_ENTRY, {
+          version: 1,
+          cleared: true,
+        } satisfies PersistedVibeSessionRecord);
       }
     } else {
       adoptPersisted(ctx);
@@ -237,7 +288,8 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_tree", async (_event, ctx) => {
     const moved =
-      ctx.cwd !== activeCwd || ctx.sessionManager?.getSessionId?.() !== activeSessionId;
+      ctx.cwd !== activeCwd ||
+      ctx.sessionManager?.getSessionId?.() !== activeSessionId;
     activeCwd = ctx.cwd;
     activeSessionId = ctx.sessionManager?.getSessionId?.();
     activeUi = ctx.ui;
@@ -246,8 +298,12 @@ export default function (pi: ExtensionAPI) {
     // next turn compares the new transcript with its sync point and rebuilds only
     // if the branch diverged, so an ordinary navigation costs nothing. A
     // different Pi session (or workspace) must not inherit this conversation.
-    if (moved) await pool.reset(activeCwd, activeSessionId);
-    if (!pool.getStatus(activeCwd, activeSessionId)) adoptPersisted(ctx);
+    if (moved) {
+      await pool.reset(activeCwd, activeSessionId);
+    }
+    if (!pool.getStatus(activeCwd, activeSessionId)) {
+      adoptPersisted(ctx);
+    }
     prewarm(ctx.model);
   });
 
@@ -283,7 +339,10 @@ export default function (pi: ExtensionAPI) {
   // the cache it meant to preserve. Vibe models do not declare a cache lifetime,
   // but an explicit modelOverrides entry could enable warming; stop it here.
   pi.on("cache_warming_decision", (_event, ctx) => {
-    if (ctx.model?.provider === VIBE_PROVIDER_ID) return { action: "stop" };
+    if (ctx.model?.provider === VIBE_PROVIDER_ID) {
+      return { action: "stop" };
+    }
+    return undefined;
   });
 
   pi.registerProvider(provider);
@@ -298,9 +357,12 @@ export default function (pi: ExtensionAPI) {
     promptSnippet:
       "Hand a self-contained task to Mistral Vibe's agent (ACP), which runs in its own tool loop",
     promptGuidelines: [
-      "Use vibe when the user asks for Mistral Vibe specifically, or when a task should run in Vibe's own agent loop instead of this session's tools.",
+      "Use vibe when the user asks for Mistral Vibe specifically, or when a task should run in Vibe's " +
+        "own agent loop instead of this session's tools.",
       "Give vibe a self-contained prompt: it cannot see this conversation, and it edits the working tree itself.",
-      "Permission only governs requests sent to Pi, not actions Vibe approves itself. The default is a dialog per action pattern, or deny without a UI; use permission \"approve\" only when the user asks for it, and do not assume deny is a read-only sandbox.",
+      "Permission only governs requests sent to Pi, not actions Vibe approves itself. The default is " +
+        'a dialog per action pattern, or deny without a UI; use permission "approve" only when the user ' +
+        "asks for it, and do not assume deny is a read-only sandbox.",
       "Read vibe's token counts from its details, not as this session's usage; those tokens are billed to Vibe.",
     ],
     parameters: vibeParameters,
@@ -327,7 +389,9 @@ export default function (pi: ExtensionAPI) {
       }
 
       const dialogLifetime = new AbortController();
-      const dialogSignal = signal ? AbortSignal.any([signal, dialogLifetime.signal]) : dialogLifetime.signal;
+      const dialogSignal = signal
+        ? AbortSignal.any([signal, dialogLifetime.signal])
+        : dialogLifetime.signal;
       let result: VibeRunResult;
       try {
         result = await runVibeTask({
@@ -344,7 +408,13 @@ export default function (pi: ExtensionAPI) {
           onProgress: (progress) => {
             onUpdate?.({
               content: [
-                { type: "text", text: progress.text || thinkingTail(progress) || "Vibe is starting…" },
+                {
+                  type: "text",
+                  text:
+                    progress.text ||
+                    thinkingTail(progress) ||
+                    "Vibe is starting…",
+                },
               ],
               details: {
                 ...base,
@@ -360,11 +430,14 @@ export default function (pi: ExtensionAPI) {
           },
           confirm:
             permission === "ask" && ctx.hasUI
-              ? ({ title, message }) => ctx.ui.confirm(title, message, { signal: dialogSignal })
+              ? ({ message, title }) =>
+                  ctx.ui.confirm(title, message, { signal: dialogSignal })
               : undefined,
         });
       } catch (error) {
-        if (error instanceof VibeAcpError) throw new Error(error.message, { cause: error });
+        if (error instanceof VibeAcpError) {
+          throw new Error(error.message, { cause: error });
+        }
         throw error;
       } finally {
         dialogLifetime.abort();
@@ -397,59 +470,95 @@ export default function (pi: ExtensionAPI) {
       const input = args as VibeParams;
       let line = theme.fg("toolTitle", theme.bold("vibe "));
       line += theme.fg("dim", previewText(input.prompt ?? "", 64));
-      if (input.cwd) line += theme.fg("muted", ` in ${input.cwd}`);
+      if (input.cwd) {
+        line += theme.fg("muted", ` in ${input.cwd}`);
+      }
       const hints = [input.model, input.mode, input.permission].filter(Boolean);
-      if (hints.length) line += theme.fg("muted", ` (${hints.join(", ")})`);
+      if (hints.length) {
+        line += theme.fg("muted", ` (${hints.join(", ")})`);
+      }
       return new Text(line, 0, 0);
     },
 
     renderResult(result, { expanded, isPartial }, theme, context) {
       const details = result.details as VibeToolDetails | undefined;
       if (isPartial) {
-        const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
+        const text =
+          (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
         const lines = [theme.fg("warning", statusSummary(details, true))];
         // Expanded, show the reasoning as it arrives: that is the only sign of
         // life during a long think, and it is what `thoughts` was counting.
-        const reasoning = expanded ? previewText(details?.thinking ?? "", 600) : "";
-        if (reasoning) lines.push(theme.fg("dim", `  ${reasoning}`));
+        const reasoning = expanded
+          ? previewText(details?.thinking ?? "", 600)
+          : "";
+        if (reasoning) {
+          lines.push(theme.fg("dim", `  ${reasoning}`));
+        }
         text.setText(lines.join("\n"));
         return text;
       }
 
       const lines: string[] = [];
       const status = context.isError ? "failed" : statusSummary(details, false);
-      lines.push(theme.fg(context.isError ? "error" : "success", `${context.isError ? "✗" : "✓"} ${status}`));
+      lines.push(
+        theme.fg(
+          context.isError ? "error" : "success",
+          `${context.isError ? "✗" : "✓"} ${status}`,
+        ),
+      );
 
       if (details?.toolCalls.length) {
-        const shown = expanded ? details.toolCalls : details.toolCalls.slice(0, 3);
-        for (const title of shown) lines.push(theme.fg("dim", `  · ${previewText(title, 100)}`));
+        const shown = expanded
+          ? details.toolCalls
+          : details.toolCalls.slice(0, 3);
+        for (const title of shown) {
+          lines.push(theme.fg("dim", `  · ${previewText(title, 100)}`));
+        }
         if (shown.length < details.toolCalls.length) {
-          lines.push(theme.fg("dim", `  · +${details.toolCalls.length - shown.length} more`));
+          lines.push(
+            theme.fg(
+              "dim",
+              `  · +${details.toolCalls.length - shown.length} more`,
+            ),
+          );
         }
       }
 
       const text = context.isError
-        ? stripAnsi(result.content.map((item) => item.type === "text" ? item.text : "").filter(Boolean).join("\n"))
-        : details?.text ?? "";
+        ? stripAnsi(
+            result.content
+              .map((item) => (item.type === "text" ? item.text : ""))
+              .filter(Boolean)
+              .join("\n"),
+          )
+        : (details?.text ?? "");
       if (expanded && details?.thinking) {
         const reasoning = details.thinking.trim();
-        const body = reasoning.length > 1_500 ? `…${reasoning.slice(-1_500)}` : reasoning;
+        const body =
+          reasoning.length > 1_500 ? `…${reasoning.slice(-1_500)}` : reasoning;
         lines.push(theme.fg("dim", body));
       }
       if (text) {
         const limit = expanded ? 4_000 : 400;
-        const body = text.length > limit ? `${text.slice(0, limit).trimEnd()}…` : text;
+        const body =
+          text.length > limit ? `${text.slice(0, limit).trimEnd()}…` : text;
         lines.push(theme.fg("toolOutput", body));
       }
-      if (details?.truncated) lines.push(theme.fg("warning", "(output truncated at 60k characters)"));
-      if (details?.cancelled) lines.push(theme.fg("warning", "(cancelled)"));
+      if (details?.truncated) {
+        lines.push(theme.fg("warning", "(output truncated at 60k characters)"));
+      }
+      if (details?.cancelled) {
+        lines.push(theme.fg("warning", "(cancelled)"));
+      }
 
       return new Text(lines.join("\n"), 0, 0);
     },
   });
 
   pi.registerCommand("vibe", {
-    description: "Inspect Vibe ACP status/budget, sign in (/vibe login), refresh models (/vibe status refresh), or configure provider mode, permission, bridge, bridge-only, or session reset",
+    description:
+      "Inspect Vibe ACP status/budget, sign in (/vibe login), refresh models (/vibe status refresh), " +
+      "or configure provider mode, permission, bridge, bridge-only, or session reset",
     handler: async (args, ctx) => {
       activeCwd = ctx.cwd;
       activeSessionId = ctx.sessionManager?.getSessionId?.();
@@ -480,7 +589,10 @@ export default function (pi: ExtensionAPI) {
           // Drop all warm workers so none keep pre-login credentials or scope.
           await pool.reset();
           if (typeof pi.appendEntry === "function") {
-            pi.appendEntry(VIBE_SESSION_ENTRY, { version: 1, cleared: true } satisfies PersistedVibeSessionRecord);
+            pi.appendEntry(VIBE_SESSION_ENTRY, {
+              version: 1,
+              cleared: true,
+            } satisfies PersistedVibeSessionRecord);
           }
           let refreshedNote = "";
           try {
@@ -499,7 +611,8 @@ export default function (pi: ExtensionAPI) {
           ];
           ctx.ui.notify(lines.join("\n"), "info");
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
+          const message =
+            error instanceof Error ? error.message : String(error);
           ctx.ui.notify(`vibe login: ${message}`, "error");
         } finally {
           ctx.ui.setStatus("vibe", undefined);
@@ -510,7 +623,10 @@ export default function (pi: ExtensionAPI) {
       if (subcommand === "reset") {
         await pool.reset(ctx.cwd, activeSessionId);
         if (typeof pi.appendEntry === "function") {
-          pi.appendEntry(VIBE_SESSION_ENTRY, { version: 1, cleared: true } satisfies PersistedVibeSessionRecord);
+          pi.appendEntry(VIBE_SESSION_ENTRY, {
+            version: 1,
+            cleared: true,
+          } satisfies PersistedVibeSessionRecord);
         }
         ctx.ui.notify("vibe: warm ACP session reset for this session", "info");
         return;
@@ -523,11 +639,16 @@ export default function (pi: ExtensionAPI) {
             "default (Vibe's config)",
             ...VIBE_MODES,
           ]);
-          if (!picked) return;
+          if (!picked) {
+            return;
+          }
           next = picked.startsWith("default") ? "default" : picked;
         }
         if (!next) {
-          ctx.ui.notify(`vibe mode: ${providerSettings.mode ?? "default (Vibe's config)"}`, "info");
+          ctx.ui.notify(
+            `vibe mode: ${providerSettings.mode ?? "default (Vibe's config)"}`,
+            "info",
+          );
           return;
         }
         if (next === "default") {
@@ -536,7 +657,10 @@ export default function (pi: ExtensionAPI) {
           return;
         }
         if (!VIBE_MODES.includes(next as (typeof VIBE_MODES)[number])) {
-          ctx.ui.notify(`vibe: unknown mode "${next}" (expected: ${VIBE_MODES.join(", ")}, or default)`, "error");
+          ctx.ui.notify(
+            `vibe: unknown mode "${next}" (expected: ${VIBE_MODES.join(", ")}, or default)`,
+            "error",
+          );
           return;
         }
         providerSettings.mode = next;
@@ -551,20 +675,33 @@ export default function (pi: ExtensionAPI) {
             "on (Pi tools exposed as bridge MCP tools)",
             "off (Vibe's own tools only)",
           ]);
-          if (!picked) return;
+          if (!picked) {
+            return;
+          }
           next = picked.startsWith("on") ? "on" : "off";
         }
         if (!next) {
-          const current = bridgeEnabled(providerSettings, process.env) ? "on" : "off";
-          ctx.ui.notify(`vibe bridge: ${current} (Pi tools over loopback MCP)`, "info");
+          const current = bridgeEnabled(providerSettings, process.env)
+            ? "on"
+            : "off";
+          ctx.ui.notify(
+            `vibe bridge: ${current} (Pi tools over loopback MCP)`,
+            "info",
+          );
           return;
         }
         if (next !== "on" && next !== "off") {
-          ctx.ui.notify(`vibe: unknown bridge state "${next}" (expected on or off)`, "error");
+          ctx.ui.notify(
+            `vibe: unknown bridge state "${next}" (expected on or off)`,
+            "error",
+          );
           return;
         }
         providerSettings.bridge = next === "on";
-        ctx.ui.notify(`vibe bridge: ${next} (rebuilds the warm session on the next turn)`, "info");
+        ctx.ui.notify(
+          `vibe bridge: ${next} (rebuilds the warm session on the next turn)`,
+          "info",
+        );
         return;
       }
 
@@ -575,7 +712,9 @@ export default function (pi: ExtensionAPI) {
             "on (default; disable Vibe's native tools; use only bridged Pi tools)",
             "off (keep Vibe's native tools as a fallback)",
           ]);
-          if (!picked) return;
+          if (!picked) {
+            return;
+          }
           next = picked.startsWith("on") ? "on" : "off";
         }
         const bridgeActive = bridgeEnabled(providerSettings, process.env);
@@ -583,22 +722,29 @@ export default function (pi: ExtensionAPI) {
           const requested = bridgeOnlyEnabled(providerSettings, process.env);
           const effective = bridgeActive && requested;
           ctx.ui.notify(
-            `vibe bridge-only: ${effective ? "on" : "off"}` +
-              (requested && !bridgeActive ? " (bridge is off, so this has no effect)" : "") +
-              " (default on; rebuilds the warm session on the next turn)",
+            `vibe bridge-only: ${effective ? "on" : "off"}${
+              requested && !bridgeActive
+                ? " (bridge is off, so this has no effect)"
+                : ""
+            } (default on; rebuilds the warm session on the next turn)`,
             "info",
           );
           return;
         }
         if (next !== "on" && next !== "off") {
-          ctx.ui.notify(`vibe: unknown bridge-only state "${next}" (expected on or off)`, "error");
+          ctx.ui.notify(
+            `vibe: unknown bridge-only state "${next}" (expected on or off)`,
+            "error",
+          );
           return;
         }
         providerSettings.bridgeOnly = next === "on";
         ctx.ui.notify(
-          `vibe bridge-only: ${next}` +
-            (next === "on" && !bridgeActive ? " (requires bridge on; run /vibe bridge on)" : "") +
-            " (rebuilds the warm session on the next turn)",
+          `vibe bridge-only: ${next}${
+            next === "on" && !bridgeActive
+              ? " (requires bridge on; run /vibe bridge on)"
+              : ""
+          } (rebuilds the warm session on the next turn)`,
           "info",
         );
         return;
@@ -607,23 +753,32 @@ export default function (pi: ExtensionAPI) {
       if (subcommand === "permission") {
         let next = value;
         if (!next && ctx.hasUI) {
-          const picked = await ctx.ui.select("Vibe provider permission policy", [
-            "default (deny in bridge-only mode or without a UI, else ask)",
-            ...VIBE_PERMISSIONS,
-          ]);
-          if (!picked) return;
+          const picked = await ctx.ui.select(
+            "Vibe provider permission policy",
+            [
+              "default (deny in bridge-only mode or without a UI, else ask)",
+              ...VIBE_PERMISSIONS,
+            ],
+          );
+          if (!picked) {
+            return;
+          }
           next = picked.startsWith("default") ? "default" : picked;
         }
         if (!next) {
           ctx.ui.notify(
-            `vibe permission: ${providerSettings.permission ?? "default (deny in bridge-only mode or without a UI, else ask)"}`,
+            `vibe permission: ` +
+              `${providerSettings.permission ?? "default (deny in bridge-only mode or without a UI, else ask)"}`,
             "info",
           );
           return;
         }
         if (next === "default") {
           providerSettings.permission = undefined;
-          ctx.ui.notify("vibe permission: reset to default (deny in bridge-only mode or without a UI, else ask)", "info");
+          ctx.ui.notify(
+            "vibe permission: reset to default (deny in bridge-only mode or without a UI, else ask)",
+            "info",
+          );
           return;
         }
         if (!VIBE_PERMISSIONS.includes(next as VibePermission)) {
@@ -643,7 +798,8 @@ export default function (pi: ExtensionAPI) {
 
       if (subcommand && subcommand !== "status") {
         ctx.ui.notify(
-          `vibe: unknown subcommand "${subcommand}" (expected: status [refresh], login, reset, mode, permission, bridge, or bridge-only)`,
+          `vibe: unknown subcommand "${subcommand}" (expected: status [refresh], login, reset, mode, ` +
+            `permission, bridge, or bridge-only)`,
           "error",
         );
         return;
@@ -652,14 +808,18 @@ export default function (pi: ExtensionAPI) {
       try {
         let refreshedModelsCount: number | undefined;
         if (wantsRefresh) {
-          refreshedModelsCount = await refreshVibeModelsInRegistry(ctx.modelRegistry);
+          refreshedModelsCount = await refreshVibeModelsInRegistry(
+            ctx.modelRegistry,
+          );
         }
         // A warm worker already holds the identity and options; spawning a
         // second vibe-acp just to print them costs seconds and 160-280 MB.
         let doctor = pool.getDoctor(ctx.cwd, activeSessionId);
         let attestation = doctor?.attestation;
         if (doctor) {
-          attestation = (await pool.refreshAttestation(ctx.cwd, activeSessionId)) ?? attestation;
+          attestation =
+            (await pool.refreshAttestation(ctx.cwd, activeSessionId)) ??
+            attestation;
         } else {
           doctor = await readVibeDoctor({
             cwd: ctx.cwd,
@@ -670,30 +830,46 @@ export default function (pi: ExtensionAPI) {
         }
         const warm = pool.getStatus(ctx.cwd, activeSessionId);
         const decision = pool.getLastDecision(ctx.cwd, activeSessionId);
+        const bridgeOnly =
+          bridgeEnabled(providerSettings, process.env) &&
+          bridgeOnlyEnabled(providerSettings, process.env);
+        const applied =
+          warm &&
+          [warm.applied.model, warm.applied.mode, warm.applied.thinking]
+            .filter(Boolean)
+            .join(" / ");
         const lines = [
           ...formatAccountStatusLines(attestation),
           `agent: ${doctor.agent?.name ?? "unknown"} ${doctor.agent?.version ?? ""}`.trim(),
           formatUsageVersionLine(doctor.agent?.version),
           `protocol: v${doctor.protocolVersion}`,
           `auth: ${doctor.authMethods.length ? doctor.authMethods.join(", ") : "none advertised"}`,
-          `provider mode: ${providerSettings.mode ?? "default"} · permission: ${providerSettings.permission ?? "default"} · bridge: ${bridgeEnabled(providerSettings, process.env) ? "on" : "off"} · bridge-only: ${bridgeEnabled(providerSettings, process.env) && bridgeOnlyEnabled(providerSettings, process.env) ? "on" : "off"}`,
+          `provider mode: ${providerSettings.mode ?? "default"} · permission: ` +
+            `${providerSettings.permission ?? "default"} · bridge: ` +
+            `${bridgeEnabled(providerSettings, process.env) ? "on" : "off"} · bridge-only: ` +
+            `${bridgeOnly ? "on" : "off"}`,
           warm
-            ? `warm session: ${warm.sessionId} (${[warm.applied.model, warm.applied.mode, warm.applied.thinking].filter(Boolean).join(" / ") || "active"})`
+            ? `warm session: ${warm.sessionId} (${applied || "active"})`
             : "warm session: none",
         ];
         const modelCallUsage = formatUsage(warm?.cumulativeUsage);
-        if (modelCallUsage) lines.push(`warm session model-call usage: ${modelCallUsage}`);
+        if (modelCallUsage) {
+          lines.push(`warm session model-call usage: ${modelCallUsage}`);
+        }
         // Why the last turn paid for a handshake or skipped one. The status bar
         // that showed this is overwritten by the next update.
-        if (decision) lines.push(`last turn: ${describeSessionDecision(decision)}`);
+        if (decision) {
+          lines.push(`last turn: ${describeSessionDecision(decision)}`);
+        }
         if (refreshedModelsCount !== undefined) {
           lines.push(`models refreshed: ${refreshedModelsCount}`);
         }
         for (const option of doctor.configOptions) {
           const values = option.options?.map((choice) => choice.value) ?? [];
           lines.push(
-            `option ${option.id}: ${String(option.currentValue ?? "")}` +
-              (values.length ? ` (${values.length} choices)` : ""),
+            `option ${option.id}: ${String(option.currentValue ?? "")}${
+              values.length ? ` (${values.length} choices)` : ""
+            }`,
           );
         }
         ctx.ui.notify(lines.join("\n"), "info");
@@ -708,27 +884,42 @@ export default function (pi: ExtensionAPI) {
 /** Model-facing text: the reply, plus only the notes that change its meaning. */
 export function modelFacingText(result: VibeRunResult): string {
   const notes: string[] = [];
-  if (result.truncated) notes.push("output truncated at 60k characters");
-  if (result.usageVersion && !result.usageVersion.verified) {
-    notes.push(`usage version unverified (vibe-acp ${result.usageVersion.agentVersion ?? "unknown"})`);
+  if (result.truncated) {
+    notes.push("output truncated at 60k characters");
   }
-  if (result.cancelled) notes.push("cancelled");
-  else if (result.stopReason && result.stopReason !== "end_turn") {
+  if (result.usageVersion && !result.usageVersion.verified) {
+    notes.push(
+      `usage version unverified (vibe-acp ${result.usageVersion.agentVersion ?? "unknown"})`,
+    );
+  }
+  if (result.cancelled) {
+    notes.push("cancelled");
+  } else if (result.stopReason && result.stopReason !== "end_turn") {
     notes.push(`stopped: ${result.stopReason}`);
   }
   // A swapped model or mode changes what the reply means; the model must see it.
   for (const change of result.adjusted ?? []) {
-    notes.push(`vibe kept ${change.option} "${change.applied}" (requested "${change.requested}")`);
+    notes.push(
+      `vibe kept ${change.option} "${change.applied}" (requested "${change.requested}")`,
+    );
   }
   const usage = formatUsage(result.usage);
   const duration = formatDuration(result.durationMs);
-  const applied = [result.applied.model, result.applied.mode, result.applied.thinking].filter(Boolean);
-  const summary = [applied.join(" "), usage, duration].filter(Boolean).join(" · ");
-  if (summary) notes.push(`vibe: ${summary}`);
+  const applied = [
+    result.applied.model,
+    result.applied.mode,
+    result.applied.thinking,
+  ].filter(Boolean);
+  const summary = [applied.join(" "), usage, duration]
+    .filter(Boolean)
+    .join(" · ");
+  if (summary) {
+    notes.push(`vibe: ${summary}`);
+  }
 
   const body = result.text.trim();
   if (!body) {
-    return `Vibe returned no message text (${result.stopReason}).` + tail(notes);
+    return `Vibe returned no message text (${result.stopReason}).${tail(notes)}`;
   }
   return body + tail(notes);
 }
@@ -740,13 +931,17 @@ function tail(notes: string[]): string {
 /** Last line of reasoning, shown while Vibe has not written a reply yet. */
 function thinkingTail(progress: VibeProgress): string {
   const reasoning = progress.thinking?.trim() ?? "";
-  if (!reasoning) return "";
+  if (!reasoning) {
+    return "";
+  }
   return `thinking: ${previewText(reasoning, 160)}`;
 }
 
 function resolveCwd(requested: string | undefined, fallback: string): string {
   const raw = requested?.trim();
-  if (!raw) return fallback;
+  if (!raw) {
+    return fallback;
+  }
   // Built-in tools accept a leading @; custom tools must strip it themselves.
   const cleaned = raw.startsWith("@") ? raw.slice(1) : raw;
   return resolve(fallback, cleaned);
@@ -758,12 +953,16 @@ function resolveCwd(requested: string | undefined, fallback: string): string {
  */
 function readIdleReapMs(): number | undefined {
   const raw = process.env.PI_VIBE_ACP_IDLE_REAP_MS?.trim();
-  if (!raw) return undefined;
+  if (!raw) {
+    return undefined;
+  }
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
 function clampSeconds(seconds: number | undefined): number {
-  if (seconds === undefined || !Number.isFinite(seconds)) return DEFAULT_TIMEOUT_SECONDS;
+  if (seconds === undefined || !Number.isFinite(seconds)) {
+    return DEFAULT_TIMEOUT_SECONDS;
+  }
   return Math.min(3600, Math.max(5, Math.round(seconds)));
 }

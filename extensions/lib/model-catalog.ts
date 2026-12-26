@@ -56,50 +56,77 @@ function parseCatalog<T>(
     return UNKNOWN;
   }
 
-  if (hasMultipleAccountEntries(document)) return UNKNOWN;
+  if (hasMultipleAccountEntries(document)) {
+    return UNKNOWN;
+  }
   const containers = catalogContainers(document);
   // Without the active account's cache key, merging several principals could
   // attribute one account's capabilities to another. Direct option metadata
   // remains usable; catalog metadata does not.
-  if (containers.length !== 1) return UNKNOWN;
+  if (containers.length !== 1) {
+    return UNKNOWN;
+  }
 
   const byId = new Map<string, T | null>();
   const byAlias = new Map<string, T | null>();
   for (const entry of catalogEntries(containers[0])) {
     const id = nonEmptyString(entry.id);
-    if (id === undefined) continue;
+    if (id === undefined) {
+      continue;
+    }
     const value = read(entry);
-    if (value === undefined) continue;
+    if (value === undefined) {
+      continue;
+    }
     claim(byId, id, value);
-    for (const alias of aliases(entry.aliases)) claim(byAlias, alias, value);
+    for (const alias of aliases(entry.aliases)) {
+      claim(byAlias, alias, value);
+    }
   }
 
   return (modelId) => {
     const exact = byId.get(modelId);
-    if (exact !== undefined) return exact ?? undefined;
+    if (exact !== undefined) {
+      return exact ?? undefined;
+    }
     return byAlias.get(modelId) ?? undefined;
   };
 }
 
 function hasMultipleAccountEntries(document: unknown): boolean {
-  if (!document || typeof document !== "object" || Array.isArray(document)) return false;
+  if (!document || typeof document !== "object" || Array.isArray(document)) {
+    return false;
+  }
   let accounts = 0;
   for (const value of Object.values(document)) {
-    if (value && typeof value === "object" && !Array.isArray(value) && "payload" in value) {
+    if (
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      "payload" in value
+    ) {
       accounts += 1;
-      if (accounts > 1) return true;
+      if (accounts > 1) {
+        return true;
+      }
     }
   }
   return false;
 }
 
 function catalogContainers(document: unknown): Array<Record<string, unknown>> {
-  if (!document || typeof document !== "object" || Array.isArray(document)) return [];
+  if (!document || typeof document !== "object" || Array.isArray(document)) {
+    return [];
+  }
   const containers: Array<Record<string, unknown>> = [];
   const direct = document as Record<string, unknown>;
-  if (Array.isArray(direct.models)) containers.push(direct);
+  if (Array.isArray(direct.models)) {
+    containers.push(direct);
+  }
   for (const value of Object.values(document)) {
-    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      continue;
+    }
     const payload = (value as Record<string, unknown>).payload;
     if (
       payload &&
@@ -113,10 +140,14 @@ function catalogContainers(document: unknown): Array<Record<string, unknown>> {
   return containers;
 }
 
-function catalogEntries(container: Record<string, unknown>): Array<Record<string, unknown>> {
+function catalogEntries(
+  container: Record<string, unknown>,
+): Array<Record<string, unknown>> {
   const entries: Array<Record<string, unknown>> = [];
   const models = container.models;
-  if (!Array.isArray(models)) return entries;
+  if (!Array.isArray(models)) {
+    return entries;
+  }
   for (const model of models) {
     if (model && typeof model === "object" && !Array.isArray(model)) {
       entries.push(model as Record<string, unknown>);
@@ -126,18 +157,30 @@ function catalogEntries(container: Record<string, unknown>): Array<Record<string
 }
 
 function readVision(capabilities: unknown): boolean | undefined {
-  if (!capabilities || typeof capabilities !== "object" || Array.isArray(capabilities)) return undefined;
+  if (
+    !capabilities ||
+    typeof capabilities !== "object" ||
+    Array.isArray(capabilities)
+  ) {
+    return undefined;
+  }
   const vision = (capabilities as Record<string, unknown>).vision;
   return typeof vision === "boolean" ? vision : undefined;
 }
 
 function readWindow(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
+    ? value
+    : undefined;
 }
 
 function aliases(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((alias): alias is string => nonEmptyString(alias) !== undefined);
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter(
+    (alias): alias is string => nonEmptyString(alias) !== undefined,
+  );
 }
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -146,6 +189,9 @@ function nonEmptyString(value: unknown): string | undefined {
 
 function claim<T>(map: Map<string, T | null>, key: string, value: T): void {
   const previous = map.get(key);
-  if (previous === undefined) map.set(key, value);
-  else if (previous !== value) map.set(key, null);
+  if (previous === undefined) {
+    map.set(key, value);
+  } else if (previous !== value) {
+    map.set(key, null);
+  }
 }

@@ -6,7 +6,12 @@
  * occasionally badly-behaved) agent, and writes a JSON report on exit so tests
  * can assert what the client actually sent it.
  */
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -22,7 +27,10 @@ const reportPath = flag("--report");
 // a warm agent instead of paying the handshake again.
 const spawnLog = flag("--spawn-log");
 if (spawnLog) {
-  appendFileSync(spawnLog, `${JSON.stringify({ pid: process.pid, behavior })}\n`);
+  appendFileSync(
+    spawnLog,
+    `${JSON.stringify({ pid: process.pid, behavior })}\n`,
+  );
 }
 // Delay the handshake response, to make an in-flight prewarm observable.
 const initDelay = Number(flag("--init-delay") ?? 0);
@@ -65,7 +73,9 @@ const availableCommands = (flag("--commands") ?? "")
 // Dynamic JSON file returning { authStatus, identity, account } for attestation tests.
 const accountFile = flag("--account-file");
 const readAccountFixture = () => {
-  if (!accountFile || !existsSync(accountFile)) return null;
+  if (!accountFile || !existsSync(accountFile)) {
+    return null;
+  }
   try {
     return JSON.parse(readFileSync(accountFile, "utf8"));
   } catch {
@@ -77,7 +87,8 @@ const readAccountFixture = () => {
 // per process on disk. A shared constant here would make the test files, which
 // run as separate processes, fight over the same claim.
 let createdSessions = 0;
-const nextSessionId = () => `fake-session-${process.pid}-${(createdSessions += 1)}`;
+const nextSessionId = () =>
+  `fake-session-${process.pid}-${(createdSessions += 1)}`;
 
 const report = {
   behavior,
@@ -158,14 +169,24 @@ let options = configOptions();
 let discoverySessionCount = 0;
 const modelId = flag("--model-id");
 if (modelId) {
-  options = options.map((option) => option.id === "model"
-    ? { ...option, currentValue: modelId, options: [{ value: modelId, name: modelId }] }
-    : option);
+  options = options.map((option) =>
+    option.id === "model"
+      ? {
+          ...option,
+          currentValue: modelId,
+          options: [{ value: modelId, name: modelId }],
+        }
+      : option,
+  );
 }
 if (thinkingLevelsFlag || thinkingCurrent) {
   options = options.map((option) => {
-    if (option.id !== "thinking") return option;
-    const values = thinkingLevelsFlag ? thinkingLevelsFlag.split(",") : option.options.map((o) => o.value);
+    if (option.id !== "thinking") {
+      return option;
+    }
+    const values = thinkingLevelsFlag
+      ? thinkingLevelsFlag.split(",")
+      : option.options.map((o) => o.value);
     return {
       ...option,
       currentValue: thinkingCurrent ?? option.currentValue,
@@ -177,15 +198,19 @@ if (modelChoicesFlag) {
   try {
     const overrides = JSON.parse(modelChoicesFlag);
     if (Array.isArray(overrides)) {
-      options = options.map((option) => option.id === "model"
-        ? {
-            ...option,
-            options: option.options.map((choice, index) => ({
-              ...choice,
-              ...(overrides[index] && typeof overrides[index] === "object" ? overrides[index] : {}),
-            })),
-          }
-        : option);
+      options = options.map((option) =>
+        option.id === "model"
+          ? {
+              ...option,
+              options: option.options.map((choice, index) => ({
+                ...choice,
+                ...(overrides[index] && typeof overrides[index] === "object"
+                  ? overrides[index]
+                  : {}),
+              })),
+            }
+          : option,
+      );
     }
   } catch {
     // An invalid optional fixture leaves the default model choices intact.
@@ -195,7 +220,9 @@ if (modelOptionsMode === "missing") {
   options = options.filter((option) => option.id !== "model");
 }
 if (modelOptionsMode === "empty") {
-  options = options.map((option) => option.id === "model" ? { ...option, options: [] } : option);
+  options = options.map((option) =>
+    option.id === "model" ? { ...option, options: [] } : option,
+  );
 }
 let pendingPromptId = null;
 let pendingPromptSession = null;
@@ -217,20 +244,28 @@ let clientRequestSequence = 7_000;
 function clientRequest(method, params) {
   const id = ++clientRequestSequence;
   outboundRequests.set(id, method);
-  const promise = new Promise((resolve) => pendingClientRequests.set(id, resolve));
+  const promise = new Promise((resolve) => {
+    pendingClientRequests.set(id, resolve);
+  });
   send({ jsonrpc: "2.0", id, method, params });
   return promise;
 }
 
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const respond = (id, result) => send({ jsonrpc: "2.0", id, result });
-const respondError = (id, code, message) => send({ jsonrpc: "2.0", id, error: { code, message } });
+const respondError = (id, code, message) =>
+  send({ jsonrpc: "2.0", id, error: { code, message } });
 
 function sendAvailableCommands(sessionId) {
-  if (availableCommands.length === 0) return;
+  if (availableCommands.length === 0) {
+    return;
+  }
   update(sessionId, {
     sessionUpdate: "available_commands_update",
-    availableCommands: availableCommands.map((name) => ({ name, description: name })),
+    availableCommands: availableCommands.map((name) => ({
+      name,
+      description: name,
+    })),
   });
 }
 
@@ -245,10 +280,26 @@ function update(sessionId, payload) {
 function requestPermission(sessionId, promptId) {
   const id = 900 + ++permissionSequence;
   pendingPermission = { id, promptId, sessionId };
-  const once = { optionId: "allow_once", name: "Allow once", kind: "allow_once" };
-  const always = { optionId: "allow_always", name: "Always allow", kind: "allow_always" };
-  const permanent = { optionId: "allow_always_permanent", name: "Always allow", kind: "allow_always" };
-  const reject = { optionId: "reject_once", name: "Reject", kind: "reject_once" };
+  const once = {
+    optionId: "allow_once",
+    name: "Allow once",
+    kind: "allow_once",
+  };
+  const always = {
+    optionId: "allow_always",
+    name: "Always allow",
+    kind: "allow_always",
+  };
+  const permanent = {
+    optionId: "allow_always_permanent",
+    name: "Always allow",
+    kind: "allow_always",
+  };
+  const reject = {
+    optionId: "reject_once",
+    name: "Reject",
+    kind: "reject_once",
+  };
   // What Vibe 3.1.5 actually sends for a path outside the working directory:
   // the concrete pattern lives in the option metadata, not in the tool call.
   const requirement = {
@@ -292,7 +343,9 @@ function requestPermission(sessionId, promptId) {
     params: {
       sessionId,
       // Vibe 3.1.5 sends only a reference; the title arrives in session/update.
-      toolCall: { toolCallId: behavior === "ask-unknown-tool" ? "unknown-tool" : "tool-1" },
+      toolCall: {
+        toolCallId: behavior === "ask-unknown-tool" ? "unknown-tool" : "tool-1",
+      },
       options,
     },
   });
@@ -316,7 +369,12 @@ function finishTurnNow(promptId, sessionId) {
     // covers this turn alone, so a single turn's spend is a fraction of them.
     update(sessionId, {
       sessionUpdate: "usage_update",
-      _meta: { promptTokens: 1200, completionTokens: 34, cachedTokens: 0, totalTokens: 1234 },
+      _meta: {
+        promptTokens: 1200,
+        completionTokens: 34,
+        cachedTokens: 0,
+        totalTokens: 1234,
+      },
     });
     pendingPromptId = null;
     respond(promptId, {
@@ -339,7 +397,12 @@ function finishTurnNow(promptId, sessionId) {
     sessionUpdate: "usage_update",
     used: 1200,
     size: 128000,
-    _meta: { promptTokens: 1200, completionTokens: 34, cachedTokens: 0, totalTokens: 1234 },
+    _meta: {
+      promptTokens: 1200,
+      completionTokens: 34,
+      cachedTokens: 0,
+      totalTokens: 1234,
+    },
   });
   pendingPromptId = null;
   respond(promptId, {
@@ -358,7 +421,9 @@ function applyConfigOption(id, configId, value) {
     return;
   }
   options = options.map((candidate) =>
-    candidate.id === configId ? { ...candidate, currentValue: value } : candidate,
+    candidate.id === configId
+      ? { ...candidate, currentValue: value }
+      : candidate,
   );
   respond(id, { configOptions: options });
 }
@@ -384,31 +449,66 @@ function handlePrompt(message) {
     process.exit(3);
   }
 
-  if (behavior === "mcp-tool" || behavior === "mcp-tool-early-update" || behavior === "mcp-tool-parked-permission") {
+  if (
+    behavior === "mcp-tool" ||
+    behavior === "mcp-tool-early-update" ||
+    behavior === "mcp-tool-parked-permission"
+  ) {
     const server = activeMcpServers[0];
     const sessionIdForUpdate = sessionId;
     void (async () => {
       try {
-        if (!server) throw new Error("no MCP server passed to session/new");
+        if (!server) {
+          throw new Error("no MCP server passed to session/new");
+        }
         const baseHeaders = {
           "Content-Type": "application/json",
           Accept: "application/json, text/event-stream",
-          ...Object.fromEntries((server.headers ?? []).map((h) => [h.name, h.value])),
+          ...Object.fromEntries(
+            (server.headers ?? []).map((h) => [h.name, h.value]),
+          ),
         };
         let sessionId;
         const post = async (body) => {
-          const headers = sessionId ? { ...baseHeaders, "mcp-session-id": sessionId } : baseHeaders;
-          const res = await fetch(server.url, { method: "POST", headers, body: JSON.stringify(body) });
+          const headers = sessionId
+            ? { ...baseHeaders, "mcp-session-id": sessionId }
+            : baseHeaders;
+          const res = await fetch(server.url, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(body),
+          });
           const sid = res.headers.get("mcp-session-id");
-          if (sid) sessionId = sid;
-          if (res.status === 202) return null;
+          if (sid) {
+            // eslint-disable-next-line require-atomic-updates -- Requests are sent one at a time.
+            sessionId = sid;
+          }
+          if (res.status === 202) {
+            return null;
+          }
           const json = await res.json();
-          if (json?.error) throw new Error(`MCP error: ${JSON.stringify(json.error)}`);
+          if (json?.error) {
+            throw new Error(`MCP error: ${JSON.stringify(json.error)}`);
+          }
           return json?.result;
         };
-        await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "1" } } });
+        await post({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "fake", version: "1" },
+          },
+        });
         await post({ jsonrpc: "2.0", method: "notifications/initialized" });
-        const listed = await post({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+        const listed = await post({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/list",
+          params: {},
+        });
         report.mcpTools = (listed?.tools ?? []).map((tool) => tool.name);
         let earlyTimer;
         if (behavior === "mcp-tool-early-update") {
@@ -425,17 +525,32 @@ function handlePrompt(message) {
           // a name that only looks like a bridge tool.
           setTimeout(async () => {
             const ask = async (toolCallId, title) => {
-              update(sessionIdForUpdate, { sessionUpdate: "tool_call", toolCallId, title, status: "pending" });
+              update(sessionIdForUpdate, {
+                sessionUpdate: "tool_call",
+                toolCallId,
+                title,
+                status: "pending",
+              });
               const answer = await clientRequest("session/request_permission", {
                 sessionId: sessionIdForUpdate,
                 toolCall: { toolCallId },
                 options: [
-                  { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
-                  { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+                  {
+                    optionId: "allow_once",
+                    name: "Allow once",
+                    kind: "allow_once",
+                  },
+                  {
+                    optionId: "reject_once",
+                    name: "Reject",
+                    kind: "reject_once",
+                  },
                 ],
               });
               const outcome = answer.result?.outcome;
-              return outcome?.outcome === "selected" ? `selected:${outcome.optionId}` : "cancelled";
+              return outcome?.outcome === "selected"
+                ? `selected:${outcome.optionId}`
+                : "cancelled";
             };
             report.parkedPermissions = {
               bridge: await ask("poll-1", "mcp_pi.bridge_poll_result"),
@@ -451,19 +566,32 @@ function handlePrompt(message) {
           params: { name: "codemode", arguments: { code: "return 42" } },
         });
         report.mcpResults.push(called?.content ?? []);
-        if (earlyTimer) clearTimeout(earlyTimer);
-        const text = (called?.content ?? []).map((item) => item.text ?? "").join("");
+        if (earlyTimer) {
+          clearTimeout(earlyTimer);
+        }
+        const text = (called?.content ?? [])
+          .map((item) => item.text ?? "")
+          .join("");
         update(sessionIdForUpdate, {
           sessionUpdate: "agent_message_chunk",
           content: { type: "text", text: `mcp-result:${text}` },
         });
-        respond(message.id, { stopReason: "end_turn", usage: { inputTokens: 15, outputTokens: 5, totalTokens: 20 } });
+        respond(message.id, {
+          stopReason: "end_turn",
+          usage: { inputTokens: 15, outputTokens: 5, totalTokens: 20 },
+        });
       } catch (error) {
         update(sessionIdForUpdate, {
           sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: `mcp-error:${error instanceof Error ? error.message : String(error)}` },
+          content: {
+            type: "text",
+            text: `mcp-error:${error instanceof Error ? error.message : String(error)}`,
+          },
         });
-        respond(message.id, { stopReason: "end_turn", usage: { inputTokens: 15, outputTokens: 5, totalTokens: 20 } });
+        respond(message.id, {
+          stopReason: "end_turn",
+          usage: { inputTokens: 15, outputTokens: 5, totalTokens: 20 },
+        });
       }
     })();
     return;
@@ -490,12 +618,27 @@ function handlePrompt(message) {
       report.clientToolResults.push({ method: "terminal/create", ...create });
       const terminalId = create.result?.terminalId ?? null;
 
-      const wait = await clientRequest("terminal/wait_for_exit", { sessionId, terminalId });
-      report.clientToolResults.push({ method: "terminal/wait_for_exit", ...wait });
-      const output = await clientRequest("terminal/output", { sessionId, terminalId });
+      const wait = await clientRequest("terminal/wait_for_exit", {
+        sessionId,
+        terminalId,
+      });
+      report.clientToolResults.push({
+        method: "terminal/wait_for_exit",
+        ...wait,
+      });
+      const output = await clientRequest("terminal/output", {
+        sessionId,
+        terminalId,
+      });
       report.clientToolResults.push({ method: "terminal/output", ...output });
-      const released = await clientRequest("terminal/release", { sessionId, terminalId });
-      report.clientToolResults.push({ method: "terminal/release", ...released });
+      const released = await clientRequest("terminal/release", {
+        sessionId,
+        terminalId,
+      });
+      report.clientToolResults.push({
+        method: "terminal/release",
+        ...released,
+      });
 
       update(sessionId, {
         sessionUpdate: "agent_message_chunk",
@@ -548,11 +691,11 @@ function handlePrompt(message) {
   }
 
   if (
-    behavior === "provider-multi"
-    || behavior === "provider-estimated-fit"
-    || behavior === "provider-context"
-    || behavior === "provider-no-context"
-    || behavior === "provider-split-usage"
+    behavior === "provider-multi" ||
+    behavior === "provider-estimated-fit" ||
+    behavior === "provider-context" ||
+    behavior === "provider-no-context" ||
+    behavior === "provider-split-usage"
   ) {
     update(sessionId, {
       sessionUpdate: "agent_thought_chunk",
@@ -570,7 +713,8 @@ function handlePrompt(message) {
       content: { type: "text", text: `reply ${turnCount}: ${promptText}` },
     });
     // Session-cumulative usage grows each turn so tests can verify delta accounting.
-    const large = behavior === "provider-context" || behavior === "provider-no-context";
+    const large =
+      behavior === "provider-context" || behavior === "provider-no-context";
     const perTurnInput = large ? 1_302_686 : 100;
     const perTurnOutput = large ? 8_160 : 25;
     const perTurnCached = large ? 1_288_576 : 10;
@@ -579,26 +723,41 @@ function handlePrompt(message) {
     const cachedReadTokens = perTurnCached * turnCount;
     const totalTokens = inputTokens + outputTokens;
     if (behavior === "provider-context") {
-      update(sessionId, { sessionUpdate: "usage_update", used: 180_000, size: 256_000 });
+      update(sessionId, {
+        sessionUpdate: "usage_update",
+        used: 180_000,
+        size: 256_000,
+      });
     }
     update(sessionId, {
       sessionUpdate: "usage_update",
-      used: behavior === "provider-context" ? 32_000 : large || behavior === "provider-estimated-fit" ? 0 : 100 * turnCount,
+      used:
+        behavior === "provider-context"
+          ? 32_000
+          : large || behavior === "provider-estimated-fit"
+            ? 0
+            : 100 * turnCount,
       size: 256_000,
-      _meta: { promptTokens: inputTokens, completionTokens: outputTokens, cachedTokens: cachedReadTokens, totalTokens },
+      _meta: {
+        promptTokens: inputTokens,
+        completionTokens: outputTokens,
+        cachedTokens: cachedReadTokens,
+        totalTokens,
+      },
     });
     respond(message.id, {
       stopReason: "end_turn",
       // `provider-split-usage` sends this turn alone; the older behaviors echo
       // the session totals, which is what vibe-acp ≤ 3.1.x did.
-      usage: behavior === "provider-split-usage"
-        ? {
-          inputTokens: perTurnInput,
-          outputTokens: perTurnOutput,
-          cachedReadTokens: perTurnCached,
-          totalTokens: perTurnInput + perTurnOutput,
-        }
-        : { inputTokens, outputTokens, cachedReadTokens, totalTokens },
+      usage:
+        behavior === "provider-split-usage"
+          ? {
+              inputTokens: perTurnInput,
+              outputTokens: perTurnOutput,
+              cachedReadTokens: perTurnCached,
+              totalTokens: perTurnInput + perTurnOutput,
+            }
+          : { inputTokens, outputTokens, cachedReadTokens, totalTokens },
     });
     return;
   }
@@ -654,7 +813,9 @@ function handlePrompt(message) {
   if (behavior === "provider-overlap") {
     // Answers after a short delay so two turns issued at once really overlap if
     // the client lets them; `overlaps` records that the client did not serialize.
-    if (pendingPromptId !== null) report.overlaps += 1;
+    if (pendingPromptId !== null) {
+      report.overlaps += 1;
+    }
     pendingPromptId = message.id;
     pendingPromptSession = sessionId;
     const replyText = `reply ${turnCount}: ${promptText}`;
@@ -706,7 +867,11 @@ function handlePrompt(message) {
   if (behavior === "prompt-error") {
     // The agent rejects the request itself: a JSON-RPC error, not a lost
     // connection, so asking again changes nothing.
-    respondError(message.id, -32602, "this model does not support the requested mode");
+    respondError(
+      message.id,
+      -32602,
+      "this model does not support the requested mode",
+    );
     return;
   }
 
@@ -716,12 +881,20 @@ function handlePrompt(message) {
     return;
   }
 
-  if (behavior === "keepalive-updates" || behavior === "keepalive-sessionless") {
+  if (
+    behavior === "keepalive-updates" ||
+    behavior === "keepalive-sessionless"
+  ) {
     let count = 0;
     const iv = setInterval(() => {
       count += 1;
       if (behavior === "keepalive-sessionless") {
-        send({ jsonrpc: "2.0", id: 3000 + count, method: "unrelated/ping", params: {} });
+        send({
+          jsonrpc: "2.0",
+          id: 3000 + count,
+          method: "unrelated/ping",
+          params: {},
+        });
       } else {
         update(sessionId, {
           sessionUpdate: "agent_message_chunk",
@@ -833,7 +1006,9 @@ function handlePromptResponse(message) {
     : "cancelled";
   report.permissionOutcomes.push(decision);
 
-  if (!pendingPermission) return;
+  if (!pendingPermission) {
+    return;
+  }
   const { promptId, sessionId } = pendingPermission;
   pendingPermission = null;
   finishTurn(promptId, sessionId);
@@ -854,11 +1029,17 @@ function handle(message) {
     if (outboundRequests.has(message.id)) {
       const method = outboundRequests.get(message.id);
       outboundRequests.delete(message.id);
-      report.unexpectedClientMethods.push({ method, error: message.error ?? null });
+      report.unexpectedClientMethods.push({
+        method,
+        error: message.error ?? null,
+      });
       // Observable marker so a test can wait for the refusal without sleeping.
       if (reportPath) {
         try {
-          writeFileSync(`${reportPath}.refused`, JSON.stringify({ method, error: message.error }));
+          writeFileSync(
+            `${reportPath}.refused`,
+            JSON.stringify({ method, error: message.error }),
+          );
         } catch {
           // Ignore: the report at exit still carries the record.
         }
@@ -871,18 +1052,26 @@ function handle(message) {
   }
 
   switch (message.method) {
-    case "initialize":
+    case "initialize": {
       report.initialize = message.params;
       report.clientCapabilities = message.params?.clientCapabilities ?? null;
-      if (behavior === "hang-init") return;
+      if (behavior === "hang-init") {
+        return;
+      }
       const initResult = {
         protocolVersion: 1,
-        agentInfo: { name: "@mistralai/mistral-vibe", title: "Mistral Vibe", version: agentVersion },
+        agentInfo: {
+          name: "@mistralai/mistral-vibe",
+          title: "Mistral Vibe",
+          version: agentVersion,
+        },
         agentCapabilities: {
           loadSession: true,
           ...(imageCapability ? { promptCapabilities: { image: true } } : {}),
           // "no-close" models an agent that never advertised session/close.
-          ...(behavior === "no-close" ? {} : { sessionCapabilities: { close: {} } }),
+          ...(behavior === "no-close"
+            ? {}
+            : { sessionCapabilities: { close: {} } }),
         },
         authMethods:
           behavior === "no-browser-auth"
@@ -890,8 +1079,15 @@ function handle(message) {
             : [
                 { id: "browser-auth", name: "Sign in" },
                 ...(behavior !== "browser-auth-only" &&
-                message.params?.clientCapabilities?._meta?.["browser-auth-delegated"] === true
-                  ? [{ id: "browser-auth-delegated", name: "Sign in (delegated)" }]
+                message.params?.clientCapabilities?._meta?.[
+                  "browser-auth-delegated"
+                ] === true
+                  ? [
+                      {
+                        id: "browser-auth-delegated",
+                        name: "Sign in (delegated)",
+                      },
+                    ]
                   : []),
               ],
       };
@@ -910,19 +1106,29 @@ function handle(message) {
         });
       }
       return;
+    }
 
     case "session/new": {
       report.newSession = message.params;
       activeMcpServers = message.params?.mcpServers ?? [];
       const sizing = behavior.startsWith("discovery-window");
-      const sessionId = sizing ? `size-probe-${++discoverySessionCount}` : nextSessionId();
+      const sessionId = sizing
+        ? `size-probe-${++discoverySessionCount}`
+        : nextSessionId();
       const secondary = discoverySessionCount > 1;
       if (sizing && !secondary) {
-        update(sessionId, { sessionUpdate: "usage_update", used: 0, size: 400_000 });
+        update(sessionId, {
+          sessionUpdate: "usage_update",
+          used: 0,
+          size: 400_000,
+        });
       }
       report.newSessionIds.push(sessionId);
       if (writeModelCatalogFlag && process.env.VIBE_HOME) {
-        writeFileSync(join(process.env.VIBE_HOME, "model_catalog_cache.json"), writeModelCatalogFlag);
+        writeFileSync(
+          join(process.env.VIBE_HOME, "model_catalog_cache.json"),
+          writeModelCatalogFlag,
+        );
       }
       respond(message.id, {
         sessionId,
@@ -936,14 +1142,28 @@ function handle(message) {
         },
         // "modes-only" models an agent that never turned mode into a config
         // option; ACP keeps the dedicated session/set_mode for exactly this.
-        configOptions: behavior === "modes-only" ? options.filter((o) => o.id !== "mode")
-          : behavior === "discovery-window-mismatch" && secondary ? configOptions() : options,
+        configOptions:
+          behavior === "modes-only"
+            ? options.filter((o) => o.id !== "mode")
+            : behavior === "discovery-window-mismatch" && secondary
+              ? configOptions()
+              : options,
       });
-      if (!sizing) sendAvailableCommands(sessionId);
+      if (!sizing) {
+        sendAvailableCommands(sessionId);
+      }
       if (sizing && secondary) {
         setTimeout(() => {
-          update(sessionId, { sessionUpdate: "usage_update", used: 0, size: behavior === "discovery-window-invalid" ? -1 : 202_144 });
-          update("another-session", { sessionUpdate: "usage_update", used: 0, size: 999_999 });
+          update(sessionId, {
+            sessionUpdate: "usage_update",
+            used: 0,
+            size: behavior === "discovery-window-invalid" ? -1 : 202_144,
+          });
+          update("another-session", {
+            sessionUpdate: "usage_update",
+            used: 0,
+            size: 999_999,
+          });
         }, 10);
       }
       return;
@@ -954,23 +1174,38 @@ function handle(message) {
       activeMcpServers = message.params?.mcpServers ?? [];
       const sessionId = message.params?.sessionId ?? "fake-session";
       if (behavior === "load-fails") {
-        if (reportPath) writeFileSync(`${reportPath}.load-attempted`, JSON.stringify(message.params));
+        if (reportPath) {
+          writeFileSync(
+            `${reportPath}.load-attempted`,
+            JSON.stringify(message.params),
+          );
+        }
         respondError(message.id, -32000, "persisted session unavailable");
         return;
       }
-      if (behavior.startsWith("provider")) turnCount = 1;
+      if (behavior.startsWith("provider")) {
+        turnCount = 1;
+      }
       // "load-stale-model" models the agent reporting the values the session
       // stored rather than the ones the persisted config file holds.
-      const loadedOptions = behavior === "load-stale-model"
-        ? options.map((option) =>
-            option.id === "model" ? { ...option, currentValue: "fake-two" } : option,
-          )
-        : options;
+      const loadedOptions =
+        behavior === "load-stale-model"
+          ? options.map((option) =>
+              option.id === "model"
+                ? { ...option, currentValue: "fake-two" }
+                : option,
+            )
+          : options;
       update(sessionId, {
         sessionUpdate: "usage_update",
         used: 50,
         size: 1_000,
-        _meta: { promptTokens: 100, completionTokens: 25, cachedTokens: 10, totalTokens: 125 },
+        _meta: {
+          promptTokens: 100,
+          completionTokens: 25,
+          cachedTokens: 10,
+          totalTokens: 125,
+        },
       });
       respond(message.id, {
         modes: {
@@ -995,12 +1230,16 @@ function handle(message) {
     }
 
     case "session/set_config_option": {
-      const { configId, value, type } = message.params ?? {};
+      const { configId, type, value } = message.params ?? {};
       // ACP: `type` describes the value's shape. "boolean" for booleans, "id"
       // for id values, and an unsupported type must be rejected with -32602.
       const expectedType = typeof value === "boolean" ? "boolean" : "id";
       if (type !== undefined && type !== expectedType) {
-        respondError(message.id, -32602, `unsupported value type ${JSON.stringify(type)}`);
+        respondError(
+          message.id,
+          -32602,
+          `unsupported value type ${JSON.stringify(type)}`,
+        );
         return;
       }
       const option = options.find((candidate) => candidate.id === configId);
@@ -1009,10 +1248,18 @@ function handle(message) {
         respondError(message.id, -32602, `unsupported ${configId}=${value}`);
         return;
       }
-      if (configGate && (!configGateValue || String(value) === configGateValue)) {
-        writeFileSync(`${configGate}.requested`, JSON.stringify({ configId, value }));
+      if (
+        configGate &&
+        (!configGateValue || String(value) === configGateValue)
+      ) {
+        writeFileSync(
+          `${configGate}.requested`,
+          JSON.stringify({ configId, value }),
+        );
         const timer = setInterval(() => {
-          if (!existsSync(configGate)) return;
+          if (!existsSync(configGate)) {
+            return;
+          }
           clearInterval(timer);
           applyConfigOption(message.id, configId, value);
         }, 10);
@@ -1024,7 +1271,7 @@ function handle(message) {
     }
 
     case "authenticate": {
-      const { methodId, _meta } = message.params ?? {};
+      const { _meta, methodId } = message.params ?? {};
       if (methodId === "browser-auth-delegated") {
         const action = _meta?.action ?? "start";
         if (action === "start") {
@@ -1032,7 +1279,8 @@ function handle(message) {
             _meta: {
               "browser-auth-delegated": {
                 attemptId: "fake-attempt-1",
-                signInUrl: "https://console.mistral.ai/sign-in?attempt=fake-attempt-1",
+                signInUrl:
+                  "https://console.mistral.ai/sign-in?attempt=fake-attempt-1",
                 expiresAt: "2027-01-01T00:00:00Z",
               },
             },
@@ -1054,11 +1302,17 @@ function handle(message) {
           });
           return;
         }
-        respondError(message.id, -32602, `Unsupported delegated action: ${action}`);
+        respondError(
+          message.id,
+          -32602,
+          `Unsupported delegated action: ${action}`,
+        );
         return;
       }
       if (methodId === "browser-auth") {
-        respond(message.id, { _meta: { "browser-auth": { status: "completed" } } });
+        respond(message.id, {
+          _meta: { "browser-auth": { status: "completed" } },
+        });
         return;
       }
       respondError(message.id, -32602, `Unsupported auth method: ${methodId}`);
@@ -1102,7 +1356,9 @@ function handle(message) {
     case "session/cancel":
       report.cancelReceived = true;
       // A wedged agent that ignores cancellation; the client must not hang on it.
-      if (behavior === "ignore-cancel" || behavior === "keepalive-abort") return;
+      if (behavior === "ignore-cancel" || behavior === "keepalive-abort") {
+        return;
+      }
       if (slowTimer) {
         clearTimeout(slowTimer);
         slowTimer = null;
@@ -1115,7 +1371,10 @@ function handle(message) {
           stopReason: "cancelled",
           usage: { inputTokens: 11, outputTokens: 2, totalTokens: 13 },
         });
-        update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "" } });
+        update(sessionId, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "" },
+        });
       }
       return;
 
@@ -1128,7 +1387,9 @@ function handle(message) {
       if (closeGate) {
         writeFileSync(`${closeGate}.requested`, "");
         const timer = setInterval(() => {
-          if (!existsSync(closeGate)) return;
+          if (!existsSync(closeGate)) {
+            return;
+          }
           clearInterval(timer);
           report.closeSession = true;
           respond(message.id, {});
@@ -1142,7 +1403,11 @@ function handle(message) {
 
     default:
       if (message.id !== undefined) {
-        respondError(message.id, -32601, `unsupported method ${message.method}`);
+        respondError(
+          message.id,
+          -32601,
+          `unsupported method ${message.method}`,
+        );
       }
   }
 
@@ -1151,7 +1416,9 @@ function handle(message) {
 
 const reader = createInterface({ input: process.stdin });
 reader.on("line", (line) => {
-  if (!line.trim()) return;
+  if (!line.trim()) {
+    return;
+  }
   let message;
   try {
     message = JSON.parse(line);
@@ -1167,8 +1434,12 @@ let closing = false;
 let closeDeadline = null;
 
 function maybeExit() {
-  if (!closing) return;
-  if (outboundRequests.size !== 0) return;
+  if (!closing) {
+    return;
+  }
+  if (outboundRequests.size !== 0) {
+    return;
+  }
   if (exitDelay > 0) {
     setTimeout(() => process.exit(0), exitDelay);
     return;
@@ -1184,11 +1455,16 @@ reader.on("close", () => {
 });
 
 process.on("exit", () => {
-  if (!reportPath) return;
+  if (!reportPath) {
+    return;
+  }
   try {
     // `{pid}` lets one test keep a report per spawned agent, so two warm
     // sessions in a workspace can be told apart after they exit.
-    writeFileSync(reportPath.replace("{pid}", String(process.pid)), JSON.stringify(report, null, 2));
+    writeFileSync(
+      reportPath.replace("{pid}", String(process.pid)),
+      JSON.stringify(report, null, 2),
+    );
   } catch {
     // A dead temp dir during teardown is not worth failing the process over.
   }

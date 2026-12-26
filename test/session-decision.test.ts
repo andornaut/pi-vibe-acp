@@ -1,8 +1,17 @@
+import "./vibe-home.js";
+
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+
 import type {
   AssistantMessage,
   AssistantMessageEvent,
@@ -10,16 +19,16 @@ import type {
   TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
 import extension from "../extensions/index.js";
+import type { VibeProviderHandle } from "../extensions/lib/provider.js";
 import { modelFromDiscovery } from "../extensions/lib/provider-models.js";
 import {
   describeSessionDecision,
-  VibeSessionPool,
   type VibeProviderTurnOptions,
+  VibeSessionPool,
 } from "../extensions/lib/provider-session.js";
 import { FAKE_AGENT } from "./helpers.js";
-import "./vibe-home.js";
-import type { VibeProviderHandle } from "../extensions/lib/provider.js";
 
 const REPORT = "report.json";
 /** Planted in an agent failure: output shown to a user must never carry it. */
@@ -73,7 +82,13 @@ function turnOptions(
     model: "fake-one",
     permission: "deny",
     command: process.execPath,
-    args: [FAKE_AGENT, "--behavior", "provider-multi", "--report", join(dir, REPORT)],
+    args: [
+      FAKE_AGENT,
+      "--behavior",
+      "provider-multi",
+      "--report",
+      join(dir, REPORT),
+    ],
     ...extra,
   };
 }
@@ -92,277 +107,385 @@ async function runTurn(
   return { text: result.text, answer };
 }
 
-test("the first turn reports a cold start and the next reports reuse", withTempDir(async (dir) => {
-  const pool = new VibeSessionPool();
-  try {
-    const system = systemMessage("Stay brief.");
-    const first: Message[] = [system, userMessage("First question")];
-    const turn1 = await runTurn(pool, turnOptions(dir, first));
+test(
+  "the first turn reports a cold start and the next reports reuse",
+  withTempDir(async (dir) => {
+    const pool = new VibeSessionPool();
+    try {
+      const system = systemMessage("Stay brief.");
+      const first: Message[] = [system, userMessage("First question")];
+      const turn1 = await runTurn(pool, turnOptions(dir, first));
 
-    const cold = pool.getLastDecision(dir);
-    assert.equal(cold?.reason, "cold-start");
-    assert.equal(cold?.reused, false);
-    assert.equal(cold?.sessionId, pool.getStatus(dir)?.sessionId);
-    assert.match(cold?.detail ?? "", /no warm session for this workspace/);
+      const cold = pool.getLastDecision(dir);
+      assert.equal(cold?.reason, "cold-start");
+      assert.equal(cold?.reused, false);
+      assert.equal(cold?.sessionId, pool.getStatus(dir)?.sessionId);
+      assert.match(cold?.detail ?? "", /no warm session for this workspace/);
 
-    const second: Message[] = [...first, turn1.answer, userMessage("Second question")];
-    await runTurn(pool, turnOptions(dir, second));
+      const second: Message[] = [
+        ...first,
+        turn1.answer,
+        userMessage("Second question"),
+      ];
+      await runTurn(pool, turnOptions(dir, second));
 
-    const warm = pool.getLastDecision(dir);
-    assert.equal(warm?.reason, "reused");
-    assert.equal(warm?.reused, true);
-    assert.match(warm?.detail ?? "", /only the delta was sent/);
-    // A reuse costs no handshake, so it must not read as a rebuild.
-    assert.doesNotMatch(describeSessionDecision(warm!), /rebuilt/);
-  } finally {
-    await pool.reset();
-  }
-}));
+      const warm = pool.getLastDecision(dir);
+      assert.equal(warm?.reason, "reused");
+      assert.equal(warm?.reused, true);
+      assert.match(warm?.detail ?? "", /only the delta was sent/);
+      // A reuse costs no handshake, so it must not read as a rebuild.
+      assert.doesNotMatch(describeSessionDecision(warm!), /rebuilt/);
+    } finally {
+      await pool.reset();
+    }
+  }),
+);
 
-test("a failed rebuild replaces the previous decision without exposing the launch error", withTempDir(async (dir) => {
-  const pool = new VibeSessionPool();
-  try {
-    await runTurn(pool, turnOptions(dir, [userMessage("First question")]));
-    const prior = pool.getLastDecision(dir);
-    const missingCommand = join(dir, SENTINEL);
+test(
+  "a failed rebuild replaces the previous decision without exposing the launch error",
+  withTempDir(async (dir) => {
+    const pool = new VibeSessionPool();
+    try {
+      await runTurn(pool, turnOptions(dir, [userMessage("First question")]));
+      const prior = pool.getLastDecision(dir);
+      const missingCommand = join(dir, SENTINEL);
 
-    await assert.rejects(pool.runTurn(turnOptions(dir, [userMessage("Different conversation")], {
-      command: missingCommand,
-      capabilities: { fs: { writeTextFile: true } },
-    })));
+      await assert.rejects(
+        pool.runTurn(
+          turnOptions(dir, [userMessage("Different conversation")], {
+            command: missingCommand,
+            capabilities: { fs: { writeTextFile: true } },
+          }),
+        ),
+      );
 
-    const failed = pool.getLastDecision(dir);
-    assert.notDeepEqual(failed, prior);
-    assert.equal(failed?.reason, "open-failed");
-    assert.equal(failed?.sessionId, undefined);
-    assert.match(describeSessionDecision(failed!), /^open failed · could not open a new ACP session/);
-    assert.ok(!JSON.stringify(failed).includes(SENTINEL));
-  } finally {
-    await pool.reset();
-  }
-}));
+      const failed = pool.getLastDecision(dir);
+      assert.notDeepEqual(failed, prior);
+      assert.equal(failed?.reason, "open-failed");
+      assert.equal(failed?.sessionId, undefined);
+      assert.match(
+        describeSessionDecision(failed!),
+        /^open failed · could not open a new ACP session/,
+      );
+      assert.ok(!JSON.stringify(failed).includes(SENTINEL));
+    } finally {
+      await pool.reset();
+    }
+  }),
+);
 
-test("a prewarmed agent is adopted, not reported as a reuse or a rebuild", withTempDir(async (dir) => {
-  const pool = new VibeSessionPool();
-  try {
-    const system = systemMessage("Stay brief.");
-    await pool.prewarm(turnOptions(dir, []));
+test(
+  "a prewarmed agent is adopted, not reported as a reuse or a rebuild",
+  withTempDir(async (dir) => {
+    const pool = new VibeSessionPool();
+    try {
+      const system = systemMessage("Stay brief.");
+      await pool.prewarm(turnOptions(dir, []));
 
-    await runTurn(pool, turnOptions(dir, [system, userMessage("First question")]));
+      await runTurn(
+        pool,
+        turnOptions(dir, [system, userMessage("First question")]),
+      );
 
-    const decision = pool.getLastDecision(dir);
-    // The agent was open but had never been prompted: there is no conversation
-    // to continue, and no handshake to pay either.
-    assert.equal(decision?.reason, "adopted");
-    assert.equal(decision?.reused, false);
-    assert.match(describeSessionDecision(decision!), /^adopted · /);
-  } finally {
-    await pool.reset();
-  }
-}));
+      const decision = pool.getLastDecision(dir);
+      // The agent was open but had never been prompted: there is no conversation
+      // to continue, and no handshake to pay either.
+      assert.equal(decision?.reason, "adopted");
+      assert.equal(decision?.reused, false);
+      assert.match(describeSessionDecision(decision!), /^adopted · /);
+    } finally {
+      await pool.reset();
+    }
+  }),
+);
 
-test("an edited earlier message rebuilds and says the transcript diverged", withTempDir(async (dir) => {
-  const pool = new VibeSessionPool();
-  try {
-    const spawnLog = join(dir, "spawns.log");
-    const args = [...turnOptions(dir, []).args!, "--spawn-log", spawnLog];
-    const system = systemMessage("Stay brief.");
-    const first: Message[] = [system, userMessage("First question")];
-    const turn1 = await runTurn(pool, turnOptions(dir, first, { args }));
+test(
+  "an edited earlier message rebuilds and says the transcript diverged",
+  withTempDir(async (dir) => {
+    const pool = new VibeSessionPool();
+    try {
+      const spawnLog = join(dir, "spawns.log");
+      const args = [...turnOptions(dir, []).args!, "--spawn-log", spawnLog];
+      const system = systemMessage("Stay brief.");
+      const first: Message[] = [system, userMessage("First question")];
+      const turn1 = await runTurn(pool, turnOptions(dir, first, { args }));
 
-    // Pi's transcript was rewound and rewritten, so the delta no longer extends
-    // what the agent already has and reusing it would answer the wrong history.
-    await runTurn(
-      pool,
-      turnOptions(dir, [system, userMessage("First question, edited"), turn1.answer, userMessage("Second")], {
-        args,
-      }),
-    );
+      // Pi's transcript was rewound and rewritten, so the delta no longer extends
+      // what the agent already has and reusing it would answer the wrong history.
+      await runTurn(
+        pool,
+        turnOptions(
+          dir,
+          [
+            system,
+            userMessage("First question, edited"),
+            turn1.answer,
+            userMessage("Second"),
+          ],
+          {
+            args,
+          },
+        ),
+      );
 
-    const decision = pool.getLastDecision(dir);
-    assert.equal(decision?.reason, "transcript-divergence");
-    assert.match(decision?.detail ?? "", /an earlier message changed/);
-    assert.equal(spawnCount(spawnLog), 2, "the turn reused a session it should have rebuilt");
-  } finally {
-    await pool.reset();
-  }
-}));
+      const decision = pool.getLastDecision(dir);
+      assert.equal(decision?.reason, "transcript-divergence");
+      assert.match(decision?.detail ?? "", /an earlier message changed/);
+      assert.equal(
+        spawnCount(spawnLog),
+        2,
+        "the turn reused a session it should have rebuilt",
+      );
+    } finally {
+      await pool.reset();
+    }
+  }),
+);
 
-test("a changed system prompt continues the warm session and re-states it in the delta", withTempDir(async (dir) => {
-  const pool = new VibeSessionPool();
-  try {
-    const spawnLog = join(dir, "spawns.log");
-    const args = [...turnOptions(dir, []).args!, "--spawn-log", spawnLog];
-    const first: Message[] = [userMessage("First question")];
-    const turn1 = await runTurn(pool, turnOptions(dir, first, { args, systemPrompt: "Stay brief." }));
+test(
+  "a changed system prompt continues the warm session and re-states it in the delta",
+  withTempDir(async (dir) => {
+    const pool = new VibeSessionPool();
+    try {
+      const spawnLog = join(dir, "spawns.log");
+      const args = [...turnOptions(dir, []).args!, "--spawn-log", spawnLog];
+      const first: Message[] = [userMessage("First question")];
+      const turn1 = await runTurn(
+        pool,
+        turnOptions(dir, first, { args, systemPrompt: "Stay brief." }),
+      );
 
-    // Pi rebuilt its system prompt between turns. That used to replay the whole
-    // transcript into a fresh agent; the instructions travel with the delta now.
-    await runTurn(
-      pool,
-      turnOptions(
-        dir,
-        [...first, turn1.answer, userMessage("Second")],
-        { args, systemPrompt: "Stay brief. Cite the files you read." },
-      ),
-    );
-
-    const decision = pool.getLastDecision(dir);
-    assert.equal(decision?.reason, "instructions-updated");
-    assert.equal(decision?.reused, true);
-    assert.doesNotMatch(describeSessionDecision(decision!), /rebuilt/);
-    assert.equal(spawnCount(spawnLog), 1, "the changed system prompt rebuilt the worker");
-
-    // The fake agent writes its report when it exits, so close the worker first.
-    await pool.reset();
-    const report = JSON.parse(readFileSync(join(dir, REPORT), "utf8")) as { prompts: string[] };
-    const prompt = report.prompts.at(-1) ?? "";
-    assert.match(prompt, /<system_instructions_update>/);
-    assert.match(prompt, /Cite the files you read\./);
-    assert.match(prompt, /Second/, "the delta's own message was dropped");
-    assert.doesNotMatch(prompt, /First question/, "the delta replayed history the agent already had");
-  } finally {
-    await pool.reset();
-  }
-}));
-
-test("a retried reply rebuilds and names the reply, not the transcript", withTempDir(async (dir) => {
-  const pool = new VibeSessionPool();
-  try {
-    const system = systemMessage("Stay brief.");
-    const first: Message[] = [system, userMessage("First question")];
-    await runTurn(pool, turnOptions(dir, first));
-
-    // A retry replaced the stored reply: same inputs, different assistant turn.
-    await runTurn(
-      pool,
-      turnOptions(dir, [system, userMessage("First question"), reply("a different reply"), userMessage("Second")]),
-    );
-
-    const decision = pool.getLastDecision(dir);
-    assert.equal(decision?.reason, "transcript-divergence");
-    assert.match(decision?.detail ?? "", /the last reply changed \(edited or retried\)/);
-  } finally {
-    await pool.reset();
-  }
-}));
-
-test("changing Pi's client tools rebuilds, and the reason names no fingerprint", withTempDir(async (dir) => {
-  const pool = new VibeSessionPool();
-  try {
-    const system = systemMessage("Stay brief.");
-    const first: Message[] = [system, userMessage("First question")];
-    const turn1 = await runTurn(pool, turnOptions(dir, first));
-
-    await runTurn(
-      pool,
-      turnOptions(dir, [...first, turn1.answer, userMessage("Second")], {
-        capabilities: { fs: { writeTextFile: true }, terminal: false },
-      }),
-    );
-
-    const decision = pool.getLastDecision(dir);
-    assert.equal(decision?.reason, "capabilities-changed");
-    const line = describeSessionDecision(decision!);
-    assert.match(line, /Pi's client tools changed/);
-    // The capability fingerprint is diagnostic state, not something to print:
-    // it would outlive the branch that owns capability negotiation.
-    assert.doesNotMatch(line, /write|terminal|→/);
-  } finally {
-    await pool.reset();
-  }
-}));
-
-test("a timed-out prompt is why the next turn has to start cold", withTempDir(async (dir) => {
-  const pool = new VibeSessionPool();
-  try {
-    await assert.rejects(
-      pool.runTurn(
-        turnOptions(dir, [systemMessage("Stay brief."), userMessage("Do it")], {
-          args: [FAKE_AGENT, "--behavior", "hang", "--report", join(dir, REPORT)],
-          timeoutMs: 300,
-          abortGraceMs: 50,
+      // Pi rebuilt its system prompt between turns. That used to replay the whole
+      // transcript into a fresh agent; the instructions travel with the delta now.
+      await runTurn(
+        pool,
+        turnOptions(dir, [...first, turn1.answer, userMessage("Second")], {
+          args,
+          systemPrompt: "Stay brief. Cite the files you read.",
         }),
-      ),
-    );
+      );
 
-    const timedOut = pool.getLastDecision(dir);
-    assert.equal(timedOut?.dropped, "timeout");
-    assert.match(describeSessionDecision(timedOut!), /then closed after its prompt timed out/);
+      const decision = pool.getLastDecision(dir);
+      assert.equal(decision?.reason, "instructions-updated");
+      assert.equal(decision?.reused, true);
+      assert.doesNotMatch(describeSessionDecision(decision!), /rebuilt/);
+      assert.equal(
+        spawnCount(spawnLog),
+        1,
+        "the changed system prompt rebuilt the worker",
+      );
 
-    // The closed session cannot be reused, and the rebuild says why it is gone.
-    await runTurn(pool, turnOptions(dir, [userMessage("Try again")]));
-    const rebuilt = pool.getLastDecision(dir);
-    assert.equal(rebuilt?.reason, "cold-start");
-    assert.match(rebuilt?.detail ?? "", /the previous one closed after its prompt timed out/);
-  } finally {
-    await pool.reset();
-  }
-}));
+      // The fake agent writes its report when it exits, so close the worker first.
+      await pool.reset();
+      const report = JSON.parse(readFileSync(join(dir, REPORT), "utf8")) as {
+        prompts: string[];
+      };
+      const prompt = report.prompts.at(-1) ?? "";
+      assert.match(prompt, /<system_instructions_update>/);
+      assert.match(prompt, /Cite the files you read\./);
+      assert.match(prompt, /Second/, "the delta's own message was dropped");
+      assert.doesNotMatch(
+        prompt,
+        /First question/,
+        "the delta replayed history the agent already had",
+      );
+    } finally {
+      await pool.reset();
+    }
+  }),
+);
 
-test("a cancelled turn is reported as the reason its session went away", withTempDir(async (dir) => {
-  const pool = new VibeSessionPool();
-  const abort = new AbortController();
-  try {
-    const turn = pool.runTurn(
-      turnOptions(dir, [userMessage("Slow task")], {
-        args: [FAKE_AGENT, "--behavior", "slow", "--report", join(dir, REPORT)],
-        abortGraceMs: 50,
-        timeoutMs: 2_000,
-        signal: abort.signal,
-        // A text update proves this is a mid-prompt cancel, not a startup cancel.
-        onTextDelta: () => abort.abort(),
-      }),
-    );
-    const result = await turn;
+test(
+  "a retried reply rebuilds and names the reply, not the transcript",
+  withTempDir(async (dir) => {
+    const pool = new VibeSessionPool();
+    try {
+      const system = systemMessage("Stay brief.");
+      const first: Message[] = [system, userMessage("First question")];
+      await runTurn(pool, turnOptions(dir, first));
 
-    assert.equal(result.cancelled, true);
-    assert.equal(pool.getStatus(dir), undefined);
-    assert.equal(pool.getLastDecision(dir)?.dropped, "cancelled");
-  } finally {
-    await pool.reset();
-  }
-}));
+      // A retry replaced the stored reply: same inputs, different assistant turn.
+      await runTurn(
+        pool,
+        turnOptions(dir, [
+          system,
+          userMessage("First question"),
+          reply("a different reply"),
+          userMessage("Second"),
+        ]),
+      );
 
-test("an agent error is not retained in the decision it caused", withTempDir(async (dir) => {
-  const pool = new VibeSessionPool();
-  try {
-    await assert.rejects(
-      pool.runTurn(
-        turnOptions(dir, [userMessage("Do it")], {
+      const decision = pool.getLastDecision(dir);
+      assert.equal(decision?.reason, "transcript-divergence");
+      assert.match(
+        decision?.detail ?? "",
+        /the last reply changed \(edited or retried\)/,
+      );
+    } finally {
+      await pool.reset();
+    }
+  }),
+);
+
+test(
+  "changing Pi's client tools rebuilds, and the reason names no fingerprint",
+  withTempDir(async (dir) => {
+    const pool = new VibeSessionPool();
+    try {
+      const system = systemMessage("Stay brief.");
+      const first: Message[] = [system, userMessage("First question")];
+      const turn1 = await runTurn(pool, turnOptions(dir, first));
+
+      await runTurn(
+        pool,
+        turnOptions(dir, [...first, turn1.answer, userMessage("Second")], {
+          capabilities: { fs: { writeTextFile: true }, terminal: false },
+        }),
+      );
+
+      const decision = pool.getLastDecision(dir);
+      assert.equal(decision?.reason, "capabilities-changed");
+      const line = describeSessionDecision(decision!);
+      assert.match(line, /Pi's client tools changed/);
+      // The capability fingerprint is diagnostic state, not something to print:
+      // it would outlive the branch that owns capability negotiation.
+      assert.doesNotMatch(line, /write|terminal|→/);
+    } finally {
+      await pool.reset();
+    }
+  }),
+);
+
+test(
+  "a timed-out prompt is why the next turn has to start cold",
+  withTempDir(async (dir) => {
+    const pool = new VibeSessionPool();
+    try {
+      await assert.rejects(
+        pool.runTurn(
+          turnOptions(
+            dir,
+            [systemMessage("Stay brief."), userMessage("Do it")],
+            {
+              args: [
+                FAKE_AGENT,
+                "--behavior",
+                "hang",
+                "--report",
+                join(dir, REPORT),
+              ],
+              timeoutMs: 300,
+              abortGraceMs: 50,
+            },
+          ),
+        ),
+      );
+
+      const timedOut = pool.getLastDecision(dir);
+      assert.equal(timedOut?.dropped, "timeout");
+      assert.match(
+        describeSessionDecision(timedOut!),
+        /then closed after its prompt timed out/,
+      );
+
+      // The closed session cannot be reused, and the rebuild says why it is gone.
+      await runTurn(pool, turnOptions(dir, [userMessage("Try again")]));
+      const rebuilt = pool.getLastDecision(dir);
+      assert.equal(rebuilt?.reason, "cold-start");
+      assert.match(
+        rebuilt?.detail ?? "",
+        /the previous one closed after its prompt timed out/,
+      );
+    } finally {
+      await pool.reset();
+    }
+  }),
+);
+
+test(
+  "a cancelled turn is reported as the reason its session went away",
+  withTempDir(async (dir) => {
+    const pool = new VibeSessionPool();
+    const abort = new AbortController();
+    try {
+      const turn = pool.runTurn(
+        turnOptions(dir, [userMessage("Slow task")], {
           args: [
             FAKE_AGENT,
             "--behavior",
-            "exit-mid",
+            "slow",
             "--report",
             join(dir, REPORT),
-            "--error-sentinel",
-            SENTINEL,
           ],
+          abortGraceMs: 50,
+          timeoutMs: 2_000,
+          signal: abort.signal,
+          // A text update proves this is a mid-prompt cancel, not a startup cancel.
+          onTextDelta: () => abort.abort(),
         }),
-      ),
-      (error: unknown) => {
-        // The sentinel really is in the failure the user is shown for the turn.
-        assert.match((error as Error).message, new RegExp(SENTINEL));
-        return true;
-      },
-    );
+      );
+      const result = await turn;
 
-    const decision = pool.getLastDecision(dir);
-    assert.equal(decision?.dropped, "error");
-    // Not retained at all: the decision is a reason, not a copy of the failure.
-    assert.doesNotMatch(JSON.stringify(decision), new RegExp(SENTINEL));
-    assert.match(describeSessionDecision(decision!), /then closed after a turn failed/);
-  } finally {
-    await pool.reset();
-  }
-}));
+      assert.equal(result.cancelled, true);
+      assert.equal(pool.getStatus(dir), undefined);
+      assert.equal(pool.getLastDecision(dir)?.dropped, "cancelled");
+    } finally {
+      await pool.reset();
+    }
+  }),
+);
+
+test(
+  "an agent error is not retained in the decision it caused",
+  withTempDir(async (dir) => {
+    const pool = new VibeSessionPool();
+    try {
+      await assert.rejects(
+        pool.runTurn(
+          turnOptions(dir, [userMessage("Do it")], {
+            args: [
+              FAKE_AGENT,
+              "--behavior",
+              "exit-mid",
+              "--report",
+              join(dir, REPORT),
+              "--error-sentinel",
+              SENTINEL,
+            ],
+          }),
+        ),
+        (error: unknown) => {
+          // The sentinel really is in the failure the user is shown for the turn.
+          assert.match((error as Error).message, new RegExp(SENTINEL));
+          return true;
+        },
+      );
+
+      const decision = pool.getLastDecision(dir);
+      assert.equal(decision?.dropped, "error");
+      // Not retained at all: the decision is a reason, not a copy of the failure.
+      assert.doesNotMatch(JSON.stringify(decision), new RegExp(SENTINEL));
+      assert.match(
+        describeSessionDecision(decision!),
+        /then closed after a turn failed/,
+      );
+    } finally {
+      await pool.reset();
+    }
+  }),
+);
 
 test("describeSessionDecision states the reason, its age, and any close", () => {
   const base = { reused: false, sessionId: "sess-1", dropped: undefined };
   assert.equal(
     describeSessionDecision(
-      { ...base, reason: "reused", reused: true, detail: "the transcript continued the warm session", at: 1_000 },
+      {
+        ...base,
+        reason: "reused",
+        reused: true,
+        detail: "the transcript continued the warm session",
+        at: 1_000,
+      },
       7_200,
     ),
     "reused · the transcript continued the warm session · 6.2s ago",
@@ -372,7 +495,8 @@ test("describeSessionDecision states the reason, its age, and any close", () => 
       {
         ...base,
         reason: "cold-start",
-        detail: "no warm session: the previous one closed after its prompt timed out",
+        detail:
+          "no warm session: the previous one closed after its prompt timed out",
         at: 5_000,
         dropped: "timeout",
       },
@@ -383,14 +507,24 @@ test("describeSessionDecision states the reason, its age, and any close", () => 
   );
   assert.equal(
     describeSessionDecision(
-      { ...base, reason: "adopted", detail: "adopted the prewarmed agent before its first prompt", at: 0 },
+      {
+        ...base,
+        reason: "adopted",
+        detail: "adopted the prewarmed agent before its first prompt",
+        at: 0,
+      },
       0,
     ),
     "adopted · adopted the prewarmed agent before its first prompt · 0ms ago",
   );
   assert.equal(
     describeSessionDecision(
-      { ...base, reason: "abandoned-prompt", detail: "the parked turn was cancelled", at: 0 },
+      {
+        ...base,
+        reason: "abandoned-prompt",
+        detail: "the parked turn was cancelled",
+        at: 0,
+      },
       90_000,
     ),
     "rebuilt · the parked turn was cancelled · 1m30s ago",
@@ -411,43 +545,59 @@ test("describeSessionDecision states the reason, its age, and any close", () => 
 const WINDOWS_SHIM_REASON =
   "needs a shebang shim; Windows cannot spawn a .cmd without a shell";
 
-test("a decision never renders text that came from the conversation or environment", {
-  // Runs everywhere, including Windows, where the two shim tests below cannot:
-  // the guard is structural, so it does not need a spawned agent.
-}, () => {
-  const base = {
-    detail: "the transcript continued the warm session",
-    reused: true,
-    at: 0,
-    sessionId: "session-1",
-  };
-  const reused = describeSessionDecision({ ...base, reason: "reused" }, 0);
-  assert.equal(reused, "reused · the transcript continued the warm session · 0ms ago");
+test(
+  "a decision never renders text that came from the conversation or environment",
+  {
+    // Runs everywhere, including Windows, where the two shim tests below cannot:
+    // the guard is structural, so it does not need a spawned agent.
+  },
+  () => {
+    const base = {
+      detail: "the transcript continued the warm session",
+      reused: true,
+      at: 0,
+      sessionId: "session-1",
+    };
+    const reused = describeSessionDecision({ ...base, reason: "reused" }, 0);
+    assert.equal(
+      reused,
+      "reused · the transcript continued the warm session · 0ms ago",
+    );
 
-  // `/vibe` output ends up pasted into bug reports. A decision record carries a
-  // fixed detail string and flags, so even a record smeared with hostile fields
-  // must render exactly as the clean one.
-  const poisoned = {
-    ...base,
-    reason: "reused",
-    prompt: "PROMPT-TEXT-MUST-NOT-BE-LOGGED",
-    env: { MISTRAL_API_KEY: "sk-live-must-not-be-printed" },
-    error: SENTINEL,
-    transcript: [{ role: "user", content: "Second question" }],
-  } as unknown as Parameters<typeof describeSessionDecision>[0];
-  const rendered = describeSessionDecision(poisoned, 0);
-  assert.equal(rendered, reused);
-  assert.doesNotMatch(rendered, /PROMPT-TEXT-MUST-NOT-BE-LOGGED|sk-live|Second question/);
-  assert.doesNotMatch(rendered, new RegExp(SENTINEL));
+    // `/vibe` output ends up pasted into bug reports. A decision record carries a
+    // fixed detail string and flags, so even a record smeared with hostile fields
+    // must render exactly as the clean one.
+    const poisoned = {
+      ...base,
+      reason: "reused",
+      prompt: "PROMPT-TEXT-MUST-NOT-BE-LOGGED",
+      env: { MISTRAL_API_KEY: "sk-live-must-not-be-printed" },
+      error: SENTINEL,
+      transcript: [{ role: "user", content: "Second question" }],
+    } as unknown as Parameters<typeof describeSessionDecision>[0];
+    const rendered = describeSessionDecision(poisoned, 0);
+    assert.equal(rendered, reused);
+    assert.doesNotMatch(
+      rendered,
+      /PROMPT-TEXT-MUST-NOT-BE-LOGGED|sk-live|Second question/,
+    );
+    assert.doesNotMatch(rendered, new RegExp(SENTINEL));
 
-  // The failure wording names the fixed reason and the drop, never the error.
-  const failed = describeSessionDecision(
-    { ...base, reason: "cold-start", detail: "no warm session for this workspace", reused: false, dropped: "error" },
-    0,
-  );
-  assert.match(failed, /then closed after a turn failed/);
-  assert.doesNotMatch(failed, new RegExp(SENTINEL));
-});
+    // The failure wording names the fixed reason and the drop, never the error.
+    const failed = describeSessionDecision(
+      {
+        ...base,
+        reason: "cold-start",
+        detail: "no warm session for this workspace",
+        reused: false,
+        dropped: "error",
+      },
+      0,
+    );
+    assert.match(failed, /then closed after a turn failed/);
+    assert.doesNotMatch(failed, new RegExp(SENTINEL));
+  },
+);
 
 /** An executable ACP agent the `/vibe` handler can spawn knowing no argv. */
 function writeAgentShim(dir: string, ...extra: string[]): string {
@@ -488,12 +638,18 @@ async function startExtension(
   const branch = options.branch ?? [];
   const allEntries = options.entries ?? branch;
   const sessionId = options.sessionId ?? "test-session";
-  const hooks = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
+  const hooks = new Map<
+    string,
+    (event: unknown, ctx: unknown) => Promise<void>
+  >();
   let provider: VibeProviderHandle | undefined;
   let handler: ((args: string, ctx: unknown) => Promise<void>) | undefined;
 
   const host = {
-    on: ((name: string, fn: (event: unknown, ctx: unknown) => Promise<void>) => {
+    on: ((
+      name: string,
+      fn: (event: unknown, ctx: unknown) => Promise<void>,
+    ) => {
       hooks.set(name, fn);
       return () => undefined;
     }) as unknown as ExtensionAPI["on"],
@@ -502,7 +658,10 @@ async function startExtension(
     }) as unknown as ExtensionAPI["registerProvider"],
     registerTool: (() => undefined) as unknown as ExtensionAPI["registerTool"],
     getActiveTools: (() => []) as unknown as ExtensionAPI["getActiveTools"],
-    registerCommand: ((_name: string, definition: { handler: typeof handler }) => {
+    registerCommand: ((
+      _name: string,
+      definition: { handler: typeof handler },
+    ) => {
       handler = definition.handler;
     }) as unknown as ExtensionAPI["registerCommand"],
     appendEntry: ((customType: string, data?: unknown) => {
@@ -527,7 +686,10 @@ async function startExtension(
       getEntries: () => allEntries,
     },
   };
-  await hooks.get("session_start")?.({ type: "session_start", reason: options.reason ?? "startup" }, ctx);
+  await hooks.get("session_start")?.(
+    { type: "session_start", reason: options.reason ?? "startup" },
+    ctx,
+  );
 
   const model = modelFromDiscovery({
     id: "fake-one",
@@ -541,14 +703,21 @@ async function startExtension(
       provider!.setEnv({ ...env, VIBE_ACP_BIN: bin });
     },
     async stream(messages) {
-      const stream = provider!.streamSimple!(model, { messages } as TranscriptContext);
+      const stream = provider!.streamSimple!(model, {
+        messages,
+      } as TranscriptContext);
       let last: AssistantMessageEvent | undefined;
-      for await (const event of stream) last = event;
+      for await (const event of stream) {
+        last = event;
+      }
       assert.ok(last, "the turn produced no events");
       return last!;
     },
     async modelSelect(providerId) {
-      const selected = providerId === "vibe" ? model : ({ provider: providerId, id: "other" } as any);
+      const selected =
+        providerId === "vibe"
+          ? model
+          : ({ provider: providerId, id: "other" } as any);
       await hooks.get("model_select")?.({ model: selected }, ctx);
     },
     async command(args) {
@@ -557,14 +726,17 @@ async function startExtension(
     },
     /** Fire Pi's `session_tree`, optionally under a different Pi session. */
     async tree(nextSessionId: string = sessionId) {
-      await hooks.get("session_tree")?.({}, {
-        ...ctx,
-        sessionManager: {
-          getSessionId: () => nextSessionId,
-          getBranch: () => branch,
-          getEntries: () => allEntries,
+      await hooks.get("session_tree")?.(
+        {},
+        {
+          ...ctx,
+          sessionManager: {
+            getSessionId: () => nextSessionId,
+            getBranch: () => branch,
+            getEntries: () => allEntries,
+          },
         },
-      });
+      );
     },
     async shutdown() {
       await hooks.get("session_shutdown")?.({}, ctx);
@@ -579,8 +751,12 @@ async function withBin<T>(bin: string, fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } finally {
-    if (previous === undefined) delete process.env.VIBE_ACP_BIN;
-    else process.env.VIBE_ACP_BIN = previous;
+    if (previous === undefined) {
+      delete process.env.VIBE_ACP_BIN;
+    } else {
+      // eslint-disable-next-line require-atomic-updates -- This restores the saved value.
+      process.env.VIBE_ACP_BIN = previous;
+    }
   }
 }
 
@@ -589,7 +765,13 @@ test(
   { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
   withTempDir(async (dir) => {
     const spawnLog = join(dir, "spawns.log");
-    const shim = writeAgentShim(dir, "--behavior", "provider-multi", "--spawn-log", spawnLog);
+    const shim = writeAgentShim(
+      dir,
+      "--behavior",
+      "provider-multi",
+      "--spawn-log",
+      spawnLog,
+    );
 
     await withBin(shim, async () => {
       const app = await startExtension(dir);
@@ -598,15 +780,25 @@ test(
         const messages: Message[] = [userMessage("First question")];
         const first = await app.stream(messages);
         assert.equal(first.type, "done");
-        const answer = (first as Extract<AssistantMessageEvent, { type: "done" }>).message;
+        const answer = (
+          first as Extract<AssistantMessageEvent, { type: "done" }>
+        ).message;
 
         // Same Pi session, new leaf: the transcript check on the next turn decides.
         await app.tree();
-        const second = await app.stream([...messages, answer, userMessage("Second question")]);
+        const second = await app.stream([
+          ...messages,
+          answer,
+          userMessage("Second question"),
+        ]);
         assert.equal(second.type, "done");
         await app.command("");
 
-        assert.equal(spawnCount(spawnLog), 1, "navigating the tree respawned the agent");
+        assert.equal(
+          spawnCount(spawnLog),
+          1,
+          "navigating the tree respawned the agent",
+        );
         assert.match(app.notifications.join("\n"), /last turn: reused/);
       } finally {
         await app.shutdown();
@@ -620,7 +812,13 @@ test(
   { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
   withTempDir(async (dir) => {
     const spawnLog = join(dir, "spawns.log");
-    const shim = writeAgentShim(dir, "--behavior", "provider-multi", "--spawn-log", spawnLog);
+    const shim = writeAgentShim(
+      dir,
+      "--behavior",
+      "provider-multi",
+      "--spawn-log",
+      spawnLog,
+    );
     const secret = "sk-live-must-not-be-printed";
     const prompt = "PROMPT-TEXT-MUST-NOT-BE-LOGGED";
 
@@ -631,15 +829,24 @@ test(
         const messages: Message[] = [userMessage(prompt)];
         const first = await app.stream(messages);
         assert.equal(first.type, "done");
-        const answer = (first as Extract<AssistantMessageEvent, { type: "done" }>).message;
+        const answer = (
+          first as Extract<AssistantMessageEvent, { type: "done" }>
+        ).message;
         await app.stream([...messages, answer, userMessage("Second question")]);
 
         await app.command("");
 
         const report = app.notifications.join("\n");
         assert.match(report, /agent: @mistralai\/mistral-vibe 3\.1\.4-fake/);
-        assert.equal(spawnCount(spawnLog), 1, "/vibe spawned a second agent despite the warm session");
-        assert.match(report, /last turn: reused · the transcript continued the warm session/);
+        assert.equal(
+          spawnCount(spawnLog),
+          1,
+          "/vibe spawned a second agent despite the warm session",
+        );
+        assert.match(
+          report,
+          /last turn: reused · the transcript continued the warm session/,
+        );
         assert.match(report, /warm session: /);
         // `/vibe` output gets pasted into bug reports: no prompts, no keys.
         assert.doesNotMatch(report, new RegExp(prompt));
@@ -667,11 +874,18 @@ test(
         const firstMessages = [userMessage("First question")];
         const first = await firstApp.stream(firstMessages);
         assert.equal(first.type, "done");
-        const answer = (first as Extract<AssistantMessageEvent, { type: "done" }>).message;
+        const answer = (
+          first as Extract<AssistantMessageEvent, { type: "done" }>
+        ).message;
         await firstApp.shutdown();
 
-        const persisted = branch.find((entry) => entry.customType === "vibe-acp-session");
-        assert.ok(persisted, "the completed turn wrote no durable session entry");
+        const persisted = branch.find(
+          (entry) => entry.customType === "vibe-acp-session",
+        );
+        assert.ok(
+          persisted,
+          "the completed turn wrote no durable session entry",
+        );
         assert.doesNotMatch(JSON.stringify(persisted), /First question/);
 
         secondApp = await startExtension(dir, { branch });
@@ -689,7 +903,10 @@ test(
         );
         await secondApp.shutdown();
         const report = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
-        assert.ok(report.loadSession, "the restored turn did not call session/load");
+        assert.ok(
+          report.loadSession,
+          "the restored turn did not call session/load",
+        );
         assert.deepEqual(report.prompts, ["Second question"]);
       } finally {
         await firstApp.shutdown();
@@ -714,7 +931,9 @@ test(
         const firstMessages = [userMessage("First question")];
         const first = await firstApp.stream(firstMessages);
         assert.equal(first.type, "done");
-        const answer = (first as Extract<AssistantMessageEvent, { type: "done" }>).message;
+        const answer = (
+          first as Extract<AssistantMessageEvent, { type: "done" }>
+        ).message;
         await firstApp.shutdown();
         assert.ok(
           branch.some((entry) => entry.customType === "vibe-acp-session"),
@@ -731,8 +950,16 @@ test(
         assert.equal(second.type, "done");
         await forked.shutdown();
         const report = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
-        assert.equal(report.loadSession, null, "the fork appended to its parent's Vibe session");
-        assert.equal(report.prompts.length, 1, "the fork sent more than one prompt");
+        assert.equal(
+          report.loadSession,
+          null,
+          "the fork appended to its parent's Vibe session",
+        );
+        assert.equal(
+          report.prompts.length,
+          1,
+          "the fork sent more than one prompt",
+        );
         assert.match(
           report.prompts[0],
           /First question/,
@@ -766,22 +993,42 @@ test(
         const firstMessages = [userMessage("First question")];
         const first = await parent.stream(firstMessages);
         assert.equal(first.type, "done");
-        const answer = (first as Extract<AssistantMessageEvent, { type: "done" }>).message;
+        const answer = (
+          first as Extract<AssistantMessageEvent, { type: "done" }>
+        ).message;
         await parent.shutdown();
 
         forked = await startExtension(dir, { branch, reason: "fork" });
         await forked.shutdown();
-        const recorded = branch.filter((entry) => entry.customType === "vibe-acp-session").at(-1);
-        assert.deepEqual(recorded?.data, { version: 1, cleared: true }, "the fork left no record that it starts cold");
+        const recorded = branch
+          .filter((entry) => entry.customType === "vibe-acp-session")
+          .at(-1);
+        assert.deepEqual(
+          recorded?.data,
+          { version: 1, cleared: true },
+          "the fork left no record that it starts cold",
+        );
 
         reopened = await startExtension(dir, { branch, reason: "resume" });
         await reopened.useBinary(shim);
-        const turn = await reopened.stream([...firstMessages, answer, userMessage("Second question")]);
+        const turn = await reopened.stream([
+          ...firstMessages,
+          answer,
+          userMessage("Second question"),
+        ]);
         assert.equal(turn.type, "done");
         await reopened.shutdown();
         const report = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
-        assert.equal(report.loadSession, null, "the reopened fork adopted its parent's Vibe session");
-        assert.match(report.prompts[0], /First question/, "the reopened fork did not replay the branch");
+        assert.equal(
+          report.loadSession,
+          null,
+          "the reopened fork adopted its parent's Vibe session",
+        );
+        assert.match(
+          report.prompts[0],
+          /First question/,
+          "the reopened fork did not replay the branch",
+        );
       } finally {
         await parent.shutdown();
         await forked?.shutdown();
@@ -806,9 +1053,13 @@ test(
         const firstMessages = [userMessage("First question")];
         const first = await firstApp.stream(firstMessages);
         assert.equal(first.type, "done");
-        const answer = (first as Extract<AssistantMessageEvent, { type: "done" }>).message;
+        const answer = (
+          first as Extract<AssistantMessageEvent, { type: "done" }>
+        ).message;
         await firstApp.command("reset");
-        const latest = branch.filter((entry) => entry.customType === "vibe-acp-session").at(-1);
+        const latest = branch
+          .filter((entry) => entry.customType === "vibe-acp-session")
+          .at(-1);
         assert.deepEqual(latest?.data, { version: 1, cleared: true });
         await firstApp.shutdown();
 
@@ -821,7 +1072,10 @@ test(
         ]);
         assert.equal(second.type, "done");
         await secondApp.command("");
-        assert.match(secondApp.notifications.join("\n"), /last turn: rebuilt · no warm session/);
+        assert.match(
+          secondApp.notifications.join("\n"),
+          /last turn: rebuilt · no warm session/,
+        );
         await secondApp.shutdown();
         const report = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
         assert.equal(report.loadSession, null);
@@ -839,7 +1093,13 @@ test(
   { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
   withTempDir(async (dir) => {
     const spawnLog = join(dir, "spawns.log");
-    const shim = writeAgentShim(dir, "--behavior", "provider-multi", "--spawn-log", spawnLog);
+    const shim = writeAgentShim(
+      dir,
+      "--behavior",
+      "provider-multi",
+      "--spawn-log",
+      spawnLog,
+    );
 
     await withBin(shim, async () => {
       const app = await startExtension(dir);
@@ -848,7 +1108,9 @@ test(
         const firstMessages = [userMessage("First question")];
         const first = await app.stream(firstMessages);
         assert.equal(first.type, "done");
-        const answer = (first as Extract<AssistantMessageEvent, { type: "done" }>).message;
+        const answer = (
+          first as Extract<AssistantMessageEvent, { type: "done" }>
+        ).message;
 
         await app.modelSelect("other");
         await app.modelSelect("vibe");
@@ -858,10 +1120,17 @@ test(
           userMessage("Second question"),
         ]);
         assert.equal(second.type, "done");
-        assert.equal(spawnCount(spawnLog), 1, "the switch away disposed a worker that changed no persisted config");
+        assert.equal(
+          spawnCount(spawnLog),
+          1,
+          "the switch away disposed a worker that changed no persisted config",
+        );
 
         await app.command("");
-        assert.match(app.notifications.join("\n"), /last turn: reused · the transcript continued the warm session/);
+        assert.match(
+          app.notifications.join("\n"),
+          /last turn: reused · the transcript continued the warm session/,
+        );
       } finally {
         await app.shutdown();
       }
@@ -873,7 +1142,13 @@ test(
   "/vibe reports a failed turn without repeating the agent's error text",
   { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
   withTempDir(async (dir) => {
-    const shim = writeAgentShim(dir, "--behavior", "exit-mid", "--error-sentinel", SENTINEL);
+    const shim = writeAgentShim(
+      dir,
+      "--behavior",
+      "exit-mid",
+      "--error-sentinel",
+      SENTINEL,
+    );
 
     await withBin(shim, async () => {
       const app = await startExtension(dir);
@@ -882,13 +1157,19 @@ test(
         const last = await app.stream([userMessage("Do it")]);
         assert.equal(last.type, "error");
         // The agent's failure text reaches Pi for the turn itself...
-        assert.match((last as { error: { errorMessage: string } }).error.errorMessage, new RegExp(SENTINEL));
+        assert.match(
+          (last as { error: { errorMessage: string } }).error.errorMessage,
+          new RegExp(SENTINEL),
+        );
 
         await app.command("");
 
         const report = app.notifications.join("\n");
         // ...but `/vibe` reports the fixed reason and nothing derived from it.
-        assert.match(report, /last turn: rebuilt · no warm session for this workspace/);
+        assert.match(
+          report,
+          /last turn: rebuilt · no warm session for this workspace/,
+        );
         assert.match(report, /then closed after a turn failed/);
         assert.doesNotMatch(report, new RegExp(SENTINEL));
         assert.doesNotMatch(report, /exploded/);
@@ -907,7 +1188,13 @@ test(
     // that already contains the turns the user discarded. Only the records
     // outside the active branch show that, which is why the check reads them.
     const spawnLog = join(dir, "spawns.log");
-    const shim = writeAgentShim(dir, "--behavior", "provider-multi", "--spawn-log", spawnLog);
+    const shim = writeAgentShim(
+      dir,
+      "--behavior",
+      "provider-multi",
+      "--spawn-log",
+      spawnLog,
+    );
     const branch: Array<Record<string, unknown>> = [];
 
     await withBin(shim, async () => {
@@ -918,7 +1205,9 @@ test(
         const firstInput = [userMessage("First question")];
         const first = await firstApp.stream(firstInput);
         assert.equal(first.type, "done");
-        const firstAnswer = (first as Extract<AssistantMessageEvent, { type: "done" }>).message;
+        const firstAnswer = (
+          first as Extract<AssistantMessageEvent, { type: "done" }>
+        ).message;
         const second = await firstApp.stream([
           ...firstInput,
           firstAnswer,
@@ -927,18 +1216,31 @@ test(
         assert.equal(second.type, "done");
         await firstApp.shutdown();
 
-        const records = branch.filter((entry) => entry.customType === "vibe-acp-session");
-        assert.equal(records.length, 2, "two completed turns wrote fewer than two records");
+        const records = branch.filter(
+          (entry) => entry.customType === "vibe-acp-session",
+        );
+        assert.equal(
+          records.length,
+          2,
+          "two completed turns wrote fewer than two records",
+        );
         // Rewind to the first record: the branch loses the second turn, while the
         // Pi session still holds the record that reached it.
         const truncated = branch.slice(0, branch.indexOf(records[0]!) + 1);
         const spawnedBefore = spawnCount(spawnLog);
 
-        rewound = await startExtension(dir, { branch: truncated, entries: [...branch] });
+        rewound = await startExtension(dir, {
+          branch: truncated,
+          entries: [...branch],
+        });
         await rewound.useBinary(shim);
         // Starting the session must not spawn anything: a prewarm here would be
         // the conversation the refusal just rejected.
-        assert.equal(spawnCount(spawnLog), spawnedBefore, "the rewound branch prewarmed anyway");
+        assert.equal(
+          spawnCount(spawnLog),
+          spawnedBefore,
+          "the rewound branch prewarmed anyway",
+        );
         const third = await rewound.stream([
           ...firstInput,
           firstAnswer,
