@@ -564,6 +564,95 @@ for (const [behavior, secondaryWindow] of [
 }
 
 test(
+  "discovery waits for an unknown model's late context window",
+  withTempDir(async (dir) => {
+    const reportPath = join(dir, "report.json");
+    const models = await discoverVibeModels({
+      cwd: dir,
+      command: process.execPath,
+      args: [
+        FAKE_AGENT,
+        "--behavior",
+        "discovery-window",
+        "--window-delay",
+        "250",
+        "--report",
+        reportPath,
+      ],
+    });
+    assert.deepEqual(
+      models.map(({ contextWindow, id }) => [id, contextWindow]),
+      [
+        ["fake-one", 400_000],
+        ["fake-two", 202_144],
+      ],
+    );
+    const report = JSON.parse(readFileSync(reportPath, "utf8"));
+    assert.deepEqual(report.prompts, []);
+    assert.equal(report.newSessionIds.length, 2);
+  }),
+);
+
+test(
+  "discovery skips the missing initial window wait when the catalog is complete",
+  withTempDir(async (dir) => {
+    const vibeHome = join(dir, "home");
+    mkdirSync(vibeHome);
+    const reportPath = join(dir, "report.json");
+    const abort = new AbortController();
+    // This behavior sends no initial usage update. An unnecessary wait would
+    // be aborted before the 3-second grace expired.
+    const timer = setTimeout(() => abort.abort(), 2_000);
+    try {
+      const models = await discoverVibeModels({
+        cwd: dir,
+        command: process.execPath,
+        args: [
+          FAKE_AGENT,
+          "--report",
+          reportPath,
+          "--model-choices",
+          JSON.stringify([
+            { description: "catalog-one" },
+            { description: "catalog-two" },
+          ]),
+          "--write-model-catalog",
+          JSON.stringify({
+            account: {
+              payload: {
+                models: [
+                  { id: "catalog-one", max_context_length: 1_048_576 },
+                  { id: "fake-two", max_context_length: 262_144 },
+                ],
+              },
+            },
+          }),
+        ],
+        env: { ...process.env, VIBE_HOME: vibeHome },
+        signal: abort.signal,
+        fresh: true,
+      });
+      assert.deepEqual(
+        models.map(({ contextWindow, id }) => [id, contextWindow]),
+        [
+          ["fake-one", 1_048_576],
+          ["fake-two", 262_144],
+        ],
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+    const report = JSON.parse(readFileSync(reportPath, "utf8"));
+    assert.deepEqual(report.prompts, []);
+    assert.equal(
+      report.newSessionIds.length,
+      1,
+      "known windows need no probe session",
+    );
+  }),
+);
+
+test(
   "discovery prefers the catalog's context window to the threshold that ACP reports",
   withTempDir(async (dir) => {
     const vibeHome = join(dir, "home");

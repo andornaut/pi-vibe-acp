@@ -36,6 +36,8 @@ if (spawnLog) {
 const initDelay = Number(flag("--init-delay") ?? 0);
 // Delay each turn's answer, so a caller can observe a declared silence window.
 const turnDelay = Number(flag("--turn-delay") ?? 0);
+// Delay the secondary discovery usage update, to exercise the window grace.
+const windowDelay = Number(flag("--window-delay") ?? 10);
 // Delay the keepalive-permission request, so the test can keep margins wide.
 const permissionDelay = Number(flag("--permission-delay") ?? 120);
 // Cadence and span of the keepalive-updates behavior.
@@ -1217,7 +1219,7 @@ function handle(message) {
             used: 0,
             size: 999_999,
           });
-        }, 10);
+        }, windowDelay);
       }
       return;
     }

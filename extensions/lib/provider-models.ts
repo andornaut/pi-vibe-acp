@@ -47,7 +47,7 @@ const ALL_PI_THINKING_LEVELS: readonly ModelThinkingLevel[] = [
 
 const DEFAULT_CONTEXT_WINDOW = 256_000;
 const DEFAULT_MAX_TOKENS = 32_000;
-const WINDOW_UPDATE_GRACE_MS = 150;
+const WINDOW_UPDATE_GRACE_MS = 3_000;
 const WINDOW_PROBE_TIMEOUT_MS = 3_000;
 const DISCOVERY_CACHE_TTL_MS = 60_000;
 
@@ -294,11 +294,29 @@ export async function discoverVibeModels(
       ? readModelCatalogVision(stagedHome.path)
       : undefined;
     const catalogWindows = readModelCatalogWindows(stagedHome.path);
+    const catalogWindow = (choice: AcpConfigSelectOption): number | undefined =>
+      (choice.description ? catalogWindows(choice.description) : undefined) ??
+      catalogWindows(choice.value);
+    const needsAcpWindow = choices.some(
+      (choice) => catalogWindow(choice) === undefined,
+    );
 
     initialModelId = readSelectedModel(initialOptions);
     const initialThinkingLevels = readThinkingLevels(initialOptions);
+    const initialChoice = choices.find(
+      (choice) => choice.value === initialModelId,
+    );
+    const initialCatalogWindow = initialModelId
+      ? initialChoice
+        ? catalogWindow(initialChoice)
+        : catalogWindows(initialModelId)
+      : undefined;
+    // Catalog-known models need no ACP wait. The initial value also gates probes
+    // for unknown choices, so use the catalog value when available and only ask
+    // ACP when at least one choice has no catalog window.
     const initialWindow = initialModelId
-      ? await readWindow(sessionId)
+      ? (initialCatalogWindow ??
+        (needsAcpWindow ? await readWindow(sessionId) : undefined))
       : undefined;
     const windowsByModel = new Map<string, number>();
     if (initialModelId && initialWindow) {
@@ -326,8 +344,7 @@ export async function discoverVibeModels(
       // The catalog holds the real window. Without it, use the capacity that ACP reports: Vibe's
       // compaction threshold, which is a lower bound.
       let contextWindow =
-        (choice.description ? catalogWindows(choice.description) : undefined) ??
-        catalogWindows(choice.value) ??
+        catalogWindow(choice) ??
         (appliedModel ? windowsByModel.get(appliedModel) : undefined);
       // A model switch changes Vibe's default but does not send a reliably
       // attributable usage update. A new session has its own ID and reports

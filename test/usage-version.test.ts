@@ -82,7 +82,14 @@ test("classifyPromptUsageFormat maps verified Vibe versions and flags anything e
     assert.equal(classifyPromptUsageFormat(version), "cumulative");
     assert.equal(isVerifiedUsageVersion(version), true);
   }
-  for (const version of ["3.2.0", "3.2.1", "3.2.4", "3.2.7"]) {
+  for (const version of [
+    "3.2.0",
+    "3.2.1",
+    "3.2.4",
+    "3.2.7",
+    "3.2.8",
+    "3.2.9",
+  ]) {
     assert.equal(classifyPromptUsageFormat(version), "per_turn_delta");
     assert.equal(isVerifiedUsageVersion(version), true);
   }
