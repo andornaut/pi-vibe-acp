@@ -94,6 +94,6 @@
     "test:live:verify": "node --import ./tests/resolve-hook.mjs tests/live-verify.ts",
     "cache:report": "node scripts/cache-report.mjs",
     "prepublishOnly": "npm run check && npm test",
-    "prepare": "husky"
+    "prepare": "node scripts/prepare.mjs"
   }
 }
