@@ -469,10 +469,11 @@ degradation.
   tools off there is nothing to negotiate and the prewarm is adopted unchanged.
 - Pi replays a failed turn automatically when the error reads as transient,
   also after the prompt was sent. That covers a `vibe-acp` process that crashed
-  or was killed, a broken connection and an inactivity timeout. A replay starts
-  a new agent with the Pi transcript and can repeat files written or commands
-  run by the failed one. An abort, a rejected prompt, a missing sign-in or the
-  wall-clock limit is final because a replay cannot change the answer.
+  or was killed, a broken connection, an inactivity timeout and a turn that was
+  cancelled without a request from Pi. A replay starts a new agent with the Pi
+  transcript and can repeat files written or commands run by the failed one.
+  Your own abort, a rejected prompt, a missing sign-in or the wall-clock limit
+  is final.
 - A finished tool call returns its answer before the agent process has exited
   (measured 1.45s of shutdown). `session_shutdown` waits for any shutdown still
   in flight, so nothing is left behind.

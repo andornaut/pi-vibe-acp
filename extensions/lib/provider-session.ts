@@ -20,6 +20,7 @@ import {
 import {
   AcpAbortError,
   AcpClient,
+  AcpConnectionLostError,
   AcpTimeoutError,
   resolveCommand,
   resolvePromptMaxTimeoutMs,
@@ -2055,6 +2056,10 @@ export class VibeSessionPool {
     // agent's work must not be cancelled by it.
     const onAbort = () => pending.abort.abort();
     options.signal?.addEventListener("abort", onAbort, { once: true });
+    // A signal that aborted before this point never fires the listener.
+    if (options.signal?.aborted) {
+      onAbort();
+    }
     try {
       const raced = await Promise.race([
         pending.settled.then((settled) => ({
@@ -2083,12 +2088,16 @@ export class VibeSessionPool {
       }
       const { settled } = raced;
       if (!settled.ok) {
-        if (settled.error instanceof AcpAbortError) {
-          return { kind: "done", stopReason: "cancelled", cancelled: true };
+        if (!(settled.error instanceof AcpAbortError)) {
+          throw settled.error;
         }
-        throw settled.error;
+        requireCallerAbort(options.signal);
+        return { kind: "done", stopReason: "cancelled", cancelled: true };
       }
       const stopReason = settled.result.stopReason ?? "end_turn";
+      if (stopReason === "cancelled") {
+        requireCallerAbort(options.signal);
+      }
       return {
         kind: "done",
         stopReason,
@@ -2926,6 +2935,18 @@ function describeRebuild(input: {
       ? `no warm session: the previous one closed after ${DROP_LABELS[priorDrop]}`
       : "no warm session for this workspace",
   };
+}
+
+/**
+ * Only the caller's own abort is final. Any other cancellation is an
+ * interruption, reported as a lost connection so that Pi retries the turn.
+ */
+function requireCallerAbort(signal: AbortSignal | undefined): void {
+  if (!signal?.aborted) {
+    throw new AcpConnectionLostError(
+      "the turn was cancelled without a request from Pi",
+    );
+  }
 }
 
 const PARKED_EXPIRY_DETAIL =

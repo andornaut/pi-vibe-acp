@@ -17,6 +17,7 @@ import {
 
 import {
   AcpAbortError,
+  AcpClient,
   AcpConnectionLostError,
   AcpError,
   AcpTimeoutError,
@@ -296,6 +297,122 @@ test(
     }
   }),
 );
+
+for (const { behavior, name, rejectPrompt } of [
+  {
+    name: "a cancelled stop reason",
+    behavior: "cancel-unrequested",
+    rejectPrompt: false,
+  },
+  { name: "an ACP abort error", behavior: "normal", rejectPrompt: true },
+]) {
+  test(`${name} without a caller abort is retryable`, async (t) => {
+    if (rejectPrompt) {
+      t.mock.method(AcpClient.prototype, "prompt", async () => {
+        throw new AcpAbortError("session/prompt");
+      });
+    }
+    await withTempDir(async (dir) => {
+      const pool = new VibeSessionPool();
+      const provider = createVibeProvider({
+        pool,
+        getCwd: () => dir,
+        getSettings: () => ({ permission: "deny" }),
+        args: [FAKE_AGENT, "--behavior", behavior],
+      });
+      provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+
+      try {
+        const failed = failedMessage(
+          await collectEvents(
+            provider.streamSimple!(
+              fakeModel(),
+              transcript([userMessage("Clean up the build")]),
+              { signal: new AbortController().signal },
+            ),
+          ),
+        );
+        assert.equal(failed.stopReason, "error");
+        assert.match(failed.errorMessage!, /^Connection lost: /);
+        assert.equal(
+          isRetryableAssistantError(failed),
+          true,
+          failed.errorMessage,
+        );
+        assert.equal(pool.getStatus(dir), undefined);
+      } finally {
+        await pool.reset();
+      }
+    })();
+  });
+}
+
+for (const { behavior, name, synchronous } of [
+  {
+    name: "that the agent acknowledges",
+    behavior: "hang",
+    synchronous: false,
+  },
+  {
+    name: "that the agent ignores",
+    behavior: "ignore-cancel",
+    synchronous: false,
+  },
+  {
+    name: "before the pool listens for it",
+    behavior: "hang",
+    synchronous: true,
+  },
+]) {
+  test(`a caller abort ${name} is final`, { timeout: 10_000 }, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-vibe-retry-test-"));
+    const pool = new VibeSessionPool();
+    // A hook also runs after a timeout, so a hung turn cannot outlive its test.
+    t.after(async () => {
+      await pool.reset();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const controller = new AbortController();
+    const provider = createVibeProvider({
+      pool,
+      getCwd: () => dir,
+      getSettings: () => ({ permission: "deny" }),
+      args: [FAKE_AGENT, "--behavior", behavior],
+      // An ignored cancel ends at this deadline with an ACP abort error.
+      abortGraceMs: behavior === "hang" ? 5_000 : 50,
+    });
+    provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+    const prompt = AcpClient.prototype.prompt;
+    const abortAfterDispatch = t.mock.method(
+      AcpClient.prototype,
+      "prompt",
+      function (this: AcpClient, ...args: Parameters<typeof prompt>) {
+        const turn = prompt.apply(this, args);
+        // The pool listens for the abort only once this call has returned.
+        if (synchronous) {
+          controller.abort();
+        } else {
+          setImmediate(() => controller.abort());
+        }
+        return turn;
+      },
+    );
+
+    const failed = failedMessage(
+      await collectEvents(
+        provider.streamSimple!(
+          fakeModel(),
+          transcript([userMessage("Clean up the build")]),
+          { signal: controller.signal },
+        ),
+      ),
+    );
+    assert.equal(abortAfterDispatch.mock.callCount(), 1);
+    assert.equal(failed.stopReason, "aborted");
+    assert.equal(isRetryableAssistantError(failed), false);
+    assert.equal(pool.getStatus(dir), undefined);
+  });
+}
 
 test(
   "an inactivity timeout on a dispatched turn is retryable",

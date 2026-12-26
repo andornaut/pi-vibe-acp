@@ -907,6 +907,16 @@ function handlePrompt(message) {
     process.exit(3);
   }
 
+  if (behavior === "cancel-unrequested") {
+    // The turn ends as cancelled although the client sent no session/cancel.
+    update(sessionId, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "half an answer" },
+    });
+    respond(message.id, { stopReason: "cancelled" });
+    return;
+  }
+
   if (behavior === "prompt-error") {
     // The agent rejects the request itself: a JSON-RPC error, not a lost
     // connection, so asking again changes nothing.
