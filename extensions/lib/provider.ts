@@ -102,8 +102,11 @@ export interface CreateVibeProviderOptions {
   getCwd: () => string;
   /** Pi session id fallback for callers that do not pass one in stream options. */
   getSessionId?: () => string | undefined;
-  /** Whether Pi recorded a message, as opposed to an extension adding it to one request. */
-  isRecordedMessage?: (message: Message) => boolean;
+  /** Whether Pi recorded a message in the turn's cwd and Pi session. */
+  isRecordedMessage?: (
+    message: Message,
+    scope: { readonly cwd: string; readonly sessionId: string | undefined },
+  ) => boolean;
   /**
    * Pi's live tool names, for describing a prewarm's capabilities the same way
    * the first turn will. Without it a bridged turn cannot adopt the prewarm.
@@ -714,12 +717,19 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
 
       const turnStartedAt = Date.now();
       try {
+        const cwd = deps.getCwd();
+        const sessionId = options?.sessionId ?? deps.getSessionId?.();
+        const recordedMessageScope = { cwd, sessionId } as const;
+        const recordedMessagePredicate = deps.isRecordedMessage;
+        const isRecordedMessage = recordedMessagePredicate
+          ? (message: Message) =>
+              recordedMessagePredicate(message, recordedMessageScope)
+          : undefined;
         stream.push({ type: "start", partial: output });
 
         const runtime = resolveRuntime(model, options);
         debugLog("turn.start", { model: model.id, thinking: runtime.thinking });
         const { bridgeOnly, env, hasUI, mode, permission, thinking } = runtime;
-        const sessionId = options?.sessionId ?? deps.getSessionId?.();
         for (const control of unsupportedControls(options)) {
           disclose(unsupportedControlDisclosure(control), env, sessionId);
         }
@@ -771,10 +781,10 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         setStatus("vibe · starting");
 
         const result = await deps.pool.runTurn({
-          cwd: deps.getCwd(),
+          cwd,
           sessionId,
           messages: context.messages,
-          isRecordedMessage: deps.isRecordedMessage,
+          isRecordedMessage,
           systemPrompt,
           model: model.id,
           imageInput: model.input.includes("image"),

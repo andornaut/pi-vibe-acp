@@ -64,6 +64,10 @@ const VIBE_MODES = [
 ] as const;
 
 type RecordedMessage = { content: unknown; timestamp: number };
+type RecordedMessageState = {
+  objects: Set<object>;
+  identities: Set<string>;
+};
 
 /** Identity retained by Pi when a custom message becomes a user message. */
 function recordedMessageIdentity(message: RecordedMessage): string {
@@ -152,16 +156,43 @@ export default function (pi: ExtensionAPI) {
   let activeHasUI = false;
   // Object identity covers ordinary user messages. The content fingerprint
   // also covers custom messages Pi converts to new user-message objects.
-  const recordedMessages = new Set<object>();
-  const recordedMessageIdentities = new Set<string>();
+  const recordedMessageStates = new Map<string, RecordedMessageState>();
+  const recordedMessageKey = (
+    cwd: string,
+    sessionId: string | undefined,
+  ): string => JSON.stringify([cwd, sessionId ?? null]);
+  const recordedMessageState = (
+    cwd: string,
+    sessionId: string | undefined,
+  ): RecordedMessageState => {
+    const key = recordedMessageKey(cwd, sessionId);
+    let state = recordedMessageStates.get(key);
+    if (!state) {
+      state = { objects: new Set(), identities: new Set() };
+      recordedMessageStates.set(key, state);
+    }
+    return state;
+  };
+  const clearRecordedMessages = (ctx: ExtensionContext): void => {
+    recordedMessageStates.delete(
+      recordedMessageKey(ctx.cwd, ctx.sessionManager?.getSessionId?.()),
+    );
+  };
 
   const providerDeps: CreateVibeProviderOptions = {
     pool,
     getCwd: () => activeCwd,
     getSessionId: () => activeSessionId,
-    isRecordedMessage: (message) =>
-      recordedMessages.has(message) ||
-      recordedMessageIdentities.has(recordedMessageIdentity(message)),
+    isRecordedMessage: (message, { cwd, sessionId }) => {
+      const state = recordedMessageStates.get(
+        recordedMessageKey(cwd, sessionId),
+      );
+      return Boolean(
+        state &&
+        (state.objects.has(message) ||
+          state.identities.has(recordedMessageIdentity(message))),
+      );
+    },
     // Pi's live tool set, so a prewarm can advertise the capabilities the first
     // turn will negotiate and be adopted instead of replaced.
     getActiveToolNames: () => new Set(pi.getActiveTools?.() ?? []),
@@ -279,16 +310,19 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  pi.on("agent_start", () => {
-    recordedMessages.clear();
-    recordedMessageIdentities.clear();
+  pi.on("agent_start", (_event, ctx) => {
+    clearRecordedMessages(ctx);
   });
 
-  pi.on("message_end", (event) => {
+  pi.on("message_end", (event, ctx) => {
     const message = event.message;
     if (message.role === "user" || message.role === "custom") {
-      recordedMessages.add(message);
-      recordedMessageIdentities.add(recordedMessageIdentity(message));
+      const state = recordedMessageState(
+        ctx.cwd,
+        ctx.sessionManager?.getSessionId?.(),
+      );
+      state.objects.add(message);
+      state.identities.add(recordedMessageIdentity(message));
     }
   });
 
@@ -355,6 +389,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    clearRecordedMessages(ctx);
     activeUi = undefined;
     activeHasUI = false;
     // The session ending, by its own id: `/new` and `/resume` shut one session

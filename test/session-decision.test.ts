@@ -614,14 +614,20 @@ function writeAgentShim(dir: string, ...extra: string[]): string {
 interface ExtensionHarness {
   /** Resolve provider auth against a binary, as the host does on selection. */
   useBinary: (bin: string, env?: Record<string, string>) => Promise<void>;
-  stream: (messages: Message[]) => Promise<AssistantMessageEvent>;
+  stream: (
+    messages: Message[],
+    sessionId?: string,
+  ) => Promise<AssistantMessageEvent>;
   modelSelect: (provider: string) => Promise<void>;
   /** Fire Pi's `session_tree`, optionally under another Pi session id. */
   tree: (nextSessionId?: string) => Promise<void>;
   command: (args: string) => Promise<void>;
   shutdown: () => Promise<void>;
   /** Fire one of Pi's agent events at the extension. */
-  emit: (event: { type: string; message?: unknown }) => Promise<void>;
+  emit: (
+    event: { type: string; message?: unknown },
+    sessionId?: string,
+  ) => Promise<void>;
   notifications: string[];
 }
 
@@ -688,6 +694,14 @@ async function startExtension(
       getEntries: () => allEntries,
     },
   };
+  const contextFor = (nextSessionId: string) => ({
+    ...ctx,
+    sessionManager: {
+      getSessionId: () => nextSessionId,
+      getBranch: () => branch,
+      getEntries: () => allEntries,
+    },
+  });
   await hooks.get("session_start")?.(
     { type: "session_start", reason: options.reason ?? "startup" },
     ctx,
@@ -704,10 +718,12 @@ async function startExtension(
     async useBinary(bin, env = {}) {
       provider!.setEnv({ ...env, VIBE_ACP_BIN: bin });
     },
-    async stream(messages) {
-      const stream = provider!.streamSimple!(model, {
-        messages,
-      } as TranscriptContext);
+    async stream(messages, nextSessionId) {
+      const stream = provider!.streamSimple!(
+        model,
+        { messages } as TranscriptContext,
+        nextSessionId === undefined ? undefined : { sessionId: nextSessionId },
+      );
       let last: AssistantMessageEvent | undefined;
       for await (const event of stream) {
         last = event;
@@ -728,22 +744,15 @@ async function startExtension(
     },
     /** Fire Pi's `session_tree`, optionally under a different Pi session. */
     async tree(nextSessionId: string = sessionId) {
-      await hooks.get("session_tree")?.(
-        {},
-        {
-          ...ctx,
-          sessionManager: {
-            getSessionId: () => nextSessionId,
-            getBranch: () => branch,
-            getEntries: () => allEntries,
-          },
-        },
-      );
+      await hooks.get("session_tree")?.({}, contextFor(nextSessionId));
     },
-    async emit(event) {
+    async emit(event, nextSessionId) {
       const hook = hooks.get(event.type);
       assert.ok(hook, `the extension does not listen to ${event.type}`);
-      await hook(event, ctx);
+      await hook(
+        event,
+        nextSessionId === undefined ? ctx : contextFor(nextSessionId),
+      );
     },
     async shutdown() {
       await hooks.get("session_shutdown")?.({}, ctx);
@@ -772,11 +781,16 @@ async function extensionSteeringPrompts(
   dir: string,
   messages: Message[],
   recorded: unknown[],
+  options: {
+    sessionId?: string;
+    beforeResume?: (app: ExtensionHarness) => Promise<void>;
+  } = {},
 ): Promise<string[]> {
   const reportPath = join(dir, REPORT);
   const shim = writeAgentShim(dir, "--behavior", "client-tools-once");
+  const sessionId = options.sessionId ?? "test-session";
   return withBin(shim, async () => {
-    const app = await startExtension(dir);
+    const app = await startExtension(dir, { sessionId });
     await app.useBinary(shim, { PI_VIBE_ACP_CLIENT_TOOLS: "1" });
     try {
       const system = {
@@ -796,9 +810,9 @@ async function extensionSteeringPrompts(
         content: "do it",
         timestamp: 2,
       };
-      await app.emit({ type: "agent_start" });
-      await app.emit({ type: "message_end", message: opening });
-      const parked = await app.stream([system, opening]);
+      await app.emit({ type: "agent_start" }, sessionId);
+      await app.emit({ type: "message_end", message: opening }, sessionId);
+      const parked = await app.stream([system, opening], sessionId);
       assert.ok(
         parked.type === "done" && parked.reason === "toolUse",
         JSON.stringify(parked),
@@ -818,15 +832,13 @@ async function extensionSteeringPrompts(
       };
       for (const message of recorded) {
         // eslint-disable-next-line no-await-in-loop -- Events retain transcript order.
-        await app.emit({ type: "message_end", message });
+        await app.emit({ type: "message_end", message }, sessionId);
       }
-      const done = await app.stream([
-        system,
-        opening,
-        parked.message,
-        result,
-        ...messages,
-      ]);
+      await options.beforeResume?.(app);
+      const done = await app.stream(
+        [system, opening, parked.message, result, ...messages],
+        sessionId,
+      );
       assert.equal(done.type, "done");
     } finally {
       await app.shutdown();
@@ -866,6 +878,28 @@ test(
     assert.deepEqual(prompts.slice(1), [
       "User:\ntyped steering\n\nUser:\nextension steering",
     ]);
+  }),
+);
+
+test(
+  "session B agent start preserves session A recorded steering",
+  { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
+  withTempDir(async (dir) => {
+    const steering: Message = {
+      role: "user",
+      content: "session A steering",
+      timestamp: 4,
+    };
+    const prompts = await extensionSteeringPrompts(
+      dir,
+      [steering],
+      [steering],
+      {
+        sessionId: "session-a",
+        beforeResume: (app) => app.emit({ type: "agent_start" }, "session-b"),
+      },
+    );
+    assert.deepEqual(prompts.slice(1), ["session A steering"]);
   }),
 );
 
