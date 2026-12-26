@@ -364,7 +364,7 @@ export default function (pi: ExtensionAPI) {
               : undefined,
         });
       } catch (error) {
-        if (error instanceof VibeAcpError) throw new Error(error.message);
+        if (error instanceof VibeAcpError) throw new Error(error.message, { cause: error });
         throw error;
       } finally {
         dialogLifetime.abort();

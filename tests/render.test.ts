@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import extension from "../extensions/index.js";
@@ -10,6 +12,7 @@ import {
   statusSummary,
   type VibeToolDetails,
 } from "../extensions/lib/render.js";
+import { VibeAcpError } from "../extensions/lib/vibe.js";
 
 test("renders the Pi error flag and diagnostic when tool details are missing", () => {
   type Renderer = NonNullable<Parameters<ExtensionAPI["registerTool"]>[0]["renderResult"]>;
@@ -34,6 +37,42 @@ test("renders the Pi error flag and diagnostic when tool details are missing", (
     { isError: true } as Parameters<typeof render>[3],
   ).render(80).map((line) => line.trimEnd());
   assert.deepEqual(output, ["✗ failed", "vibe-acp is not installed"]);
+});
+
+test("the tool reports a Vibe failure and keeps the original error as its cause", async () => {
+  type Definition = Parameters<ExtensionAPI["registerTool"]>[0];
+  let tool: Definition | undefined;
+  const host: Pick<
+    ExtensionAPI,
+    "on" | "registerProvider" | "registerTool" | "registerCommand"
+  > = {
+    on: (() => () => undefined) as ExtensionAPI["on"],
+    registerProvider: (() => undefined) as ExtensionAPI["registerProvider"],
+    registerTool: (definition) => {
+      tool = definition as unknown as Definition;
+    },
+    registerCommand: () => undefined,
+  };
+  extension(host as ExtensionAPI);
+  assert.ok(tool);
+  // The directory check fails before any agent starts.
+  const missing = join(tmpdir(), "pi-vibe-missing-directory");
+  const ctx = { cwd: tmpdir(), hasUI: false };
+  await assert.rejects(
+    tool.execute(
+      "call-1",
+      { prompt: "hello", cwd: missing },
+      undefined,
+      undefined,
+      ctx as Parameters<Definition["execute"]>[4],
+    ),
+    (error: Error) => {
+      assert.match(error.message, /does not exist/);
+      assert.ok(error.cause instanceof VibeAcpError);
+      assert.equal(error.cause.message, error.message);
+      return true;
+    },
+  );
 });
 
 test("formatTokens keeps small counts exact and abbreviates large ones", () => {
