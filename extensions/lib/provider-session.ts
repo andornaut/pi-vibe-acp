@@ -1765,6 +1765,14 @@ export class VibeSessionPool {
     return parks;
   }
 
+  private enqueueParkedCall(session: WarmSession, call: ParkedCall): void {
+    session.parkQueue.push(call);
+    // The wait starts now, not when the batch is handed to Pi: from this
+    // moment the agent is blocked on us, so its silence is not its own.
+    this.holdForParkedCalls(session);
+    for (const wake of session.parkWaiters.splice(0)) wake();
+  }
+
   /**
    * Start the parked-session deadline and stop judging the wait as agent silence.
    *
@@ -1972,11 +1980,7 @@ export class VibeSessionPool {
 
         // Park it: the turning point of this whole design. Vibe waits, this Pi
         // turn ends with a real tool call, and the result arrives on a later one.
-        session.parkQueue.push(decision.call);
-        // The wait starts now, not when the batch is handed to Pi: from this
-        // moment the agent is blocked on us, so its silence is not its own.
-        this.holdForParkedCalls(session);
-        for (const wake of session.parkWaiters.splice(0)) wake();
+        this.enqueueParkedCall(session, decision.call);
         return "deferred";
       },
     });
@@ -2009,9 +2013,7 @@ export class VibeSessionPool {
             arguments: args as JsonObject,
             bridgeCallId: callId,
           };
-          session.parkQueue.push(parked);
-          this.holdForParkedCalls(session);
-          for (const wake of session.parkWaiters.splice(0)) wake();
+          this.enqueueParkedCall(session, parked);
           return true;
         });
         mcpServers = [mcpBridge.descriptor];

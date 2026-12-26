@@ -143,7 +143,7 @@ test("commands are built without letting arguments leak into the shell", () => {
   );
 });
 
-test("a failing command that reports no exit code is still a failure", () => {
+test("a failing command without an exit marker keeps the code unknown", () => {
   assert.deepEqual(readTerminalOutcome(toolResult("id", "hello")), {
     output: "hello",
     truncated: false,
@@ -164,8 +164,8 @@ test("a failing command that reports no exit code is still a failure", () => {
     exitCode: 127,
     signal: null,
   });
-  // Unreadable marker: never pass a failure off as success.
-  assert.equal(readTerminalOutcome(toolResult("id", "boom", true)).exitCode, 1);
+  // Unreadable marker: never invent an exit code for a tool failure.
+  assert.equal(readTerminalOutcome(toolResult("id", "boom", true)).exitCode, null);
 });
 
 test("a malformed write fails instead of claiming success or wiping the file", () => {
@@ -242,12 +242,7 @@ test("terminal state survives create, wait, output, and release", () => {
     deferred: recordingDeferred(),
     terminals,
   });
-  assert.deepEqual(terminals.read(terminalId), {
-    output: "",
-    truncated: false,
-    exitCode: null,
-    signal: null,
-  });
+  assert.equal(terminals.read(terminalId), undefined);
 });
 
 test("the terminal registry evicts old entries instead of growing without bound", () => {
@@ -256,8 +251,45 @@ test("the terminal registry evicts old entries instead of growing without bound"
     terminals.set(`term-${index}`, { output: `o${index}`, truncated: false, exitCode: 0, signal: null });
   }
   // The newest are kept; the earliest are gone rather than held forever.
-  assert.equal(terminals.read("term-99").output, "o99");
-  assert.equal(terminals.read("term-0").exitCode, null);
+  assert.equal(terminals.read("term-99")?.output, "o99");
+  assert.equal(terminals.read("term-0"), undefined);
+});
+
+test("unknown terminal ids fail output and wait lookups", () => {
+  const terminals = new TerminalRegistry();
+  for (const method of [CLIENT_METHODS.terminalWaitForExit, CLIENT_METHODS.terminalOutput]) {
+    const planned = planClientRequest({
+      method,
+      params: { sessionId: "s", terminalId: "missing" },
+      deferred: recordingDeferred(),
+      terminals,
+    });
+    assert.equal(planned.kind, "immediate");
+    if (planned.kind !== "immediate") return;
+    assert.equal(planned.result, undefined);
+    assert.match(planned.error ?? "", /unknown terminal "missing"/);
+  }
+});
+
+test("a rejected command fails the request instead of reporting an exit", () => {
+  const terminals = new TerminalRegistry();
+  const deferred = recordingDeferred();
+  const planned = planClientRequest({
+    method: CLIENT_METHODS.terminalCreate,
+    params: { sessionId: "s", command: "echo", args: ["hi"] },
+    deferred,
+    terminals,
+  });
+  assert.equal(planned.kind, "call");
+  if (planned.kind !== "call") return;
+  settleClientResult({
+    call: planned.call,
+    result: toolResult("x", "permission denied", true),
+    terminals,
+  });
+  assert.deepEqual(deferred.settled, []);
+  assert.deepEqual(deferred.failed, ["permission denied"]);
+  assert.equal(terminals.read(planned.call.terminalId!), undefined);
 });
 
 test("a rejected write is reported as an error, not as a successful write", () => {

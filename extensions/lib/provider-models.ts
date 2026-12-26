@@ -16,7 +16,7 @@ import {
   type AcpConfigOption,
   type AcpConfigSelectOption,
 } from "./protocol.js";
-import { explainTurnError } from "./vibe.js";
+import { explainTurnError, VibeAcpError } from "./turn-error.js";
 import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
 
 export const VIBE_PROVIDER_ID = "vibe";
@@ -246,7 +246,10 @@ export async function discoverVibeModels(
 
     const initialOptions = session.configOptions ?? [];
     const modelOption = initialOptions.find((option) => option.id === "model");
-    const choices = modelOption?.options ?? [];
+    if (!modelOption || !Array.isArray(modelOption.options)) {
+      throw new VibeAcpError("vibe-acp did not advertise model choices");
+    }
+    const choices = modelOption.options;
     if (choices.length === 0) return [];
     // session/new can create or refresh the catalog before returning the choices.
     const catalogVision = stagedHome ? readModelCatalogVision(stagedHome.path) : undefined;

@@ -155,11 +155,17 @@ export function claimSessionLock(vibeSessionId: string): SessionClaim {
     if (!name.endsWith(CLAIM_SUFFIX)) continue;
     const path = join(dir, name);
     const owner = readLock(path);
+    if (owner === null) {
+      // An existing claim this process cannot judge is not proof of ownership.
+      discardMine(dir, mine, me);
+      return { ok: false, reason: "unavailable" };
+    }
+    if (owner === undefined) continue;
     // Our own file is recognised by the record, not the name: a name could
     // coincide with another host's on a shared home, and this must never treat
     // their claim as its own.
-    if (owner !== undefined && sameOwner(owner, me)) continue;
-    if (owner !== undefined && isLive(owner)) {
+    if (sameOwner(owner, me)) continue;
+    if (isLive(owner)) {
       foreign = foreign ?? owner;
       continue;
     }
@@ -238,7 +244,7 @@ export function sweepStaleSessionLocks(): number {
       if (!file.endsWith(CLAIM_SUFFIX)) continue;
       const path = join(dir, file);
       const owner = readLock(path);
-      if (owner && isLive(owner)) continue;
+      if (!owner || isLive(owner)) continue;
       if (remove(path)) {
         removed += 1;
         emptied += 1;
@@ -301,8 +307,8 @@ function isRemote(owner: LockOwner): boolean {
  * Publish a claim file atomically.
  *
  * A temp file hard-linked into place means a reader never sees a half-written
- * record: the link either exists complete or does not exist. That matters here,
- * because an unreadable file would be treated as a dead owner's and removed.
+ * record: the link either exists complete or does not exist. A reader can
+ * therefore distinguish a vanished claim from one it cannot judge.
  */
 function publish(path: string, content: string): "created" | "exists" | "missing" | "error" {
   tempCounter += 1;
@@ -327,6 +333,7 @@ function publish(path: string, content: string): "created" | "exists" | "missing
 /** Remove this process's own claim, and its directory once nothing else is in it. */
 function discardMine(dir: string, mine: string, me: LockOwner): void {
   const owner = readLock(mine);
+  if (owner === null) return;
   if (owner && !sameOwner(owner, me)) return;
   discard(mine);
   try {
@@ -336,11 +343,12 @@ function discardMine(dir: string, mine: string, me: LockOwner): void {
   }
 }
 
-function readLock(path: string): LockOwner | undefined {
+/** Undefined means the file vanished; null means the claim cannot be judged. */
+function readLock(path: string): LockOwner | null | undefined {
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<LockOwner>;
     if (typeof parsed.pid !== "number" || !Number.isInteger(parsed.pid) || parsed.pid <= 0) {
-      return undefined;
+      return null;
     }
     return {
       pid: parsed.pid,
@@ -349,8 +357,8 @@ function readLock(path: string): LockOwner | undefined {
       ...(typeof parsed.ns === "string" ? { ns: parsed.ns } : {}),
       ...(typeof parsed.machine === "string" ? { machine: parsed.machine } : {}),
     };
-  } catch {
-    return undefined;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : null;
   }
 }
 

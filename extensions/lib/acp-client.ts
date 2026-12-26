@@ -928,8 +928,9 @@ function parseAccount(raw: unknown): AcpAccount | undefined {
     ? { kind: planKind, name: planName, title: asString(rawPlan?.title) ?? null }
     : null;
 
-  const rawKey = (obj.api_key ?? obj.apiKey) && typeof (obj.api_key ?? obj.apiKey) === "object"
-    ? ((obj.api_key ?? obj.apiKey) as Record<string, unknown>)
+  const rawKeyValue = obj.api_key ?? obj.apiKey;
+  const rawKey = rawKeyValue && typeof rawKeyValue === "object"
+    ? (rawKeyValue as Record<string, unknown>)
     : undefined;
   const keyPreview = rawKey ? asString(rawKey.preview) : undefined;
   const keyScope = rawKey ? asString(rawKey.scope) : undefined;

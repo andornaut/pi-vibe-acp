@@ -130,12 +130,16 @@ function parsePermissionEnv(raw: string | undefined): VibePermission | undefined
   return VIBE_PERMISSIONS.includes(trimmed) ? trimmed : undefined;
 }
 
+function enabledSetting(explicit: boolean | undefined, raw: string | undefined): boolean {
+  if (typeof explicit === "boolean") return explicit;
+  const normalized = raw?.trim().toLowerCase();
+  if (!normalized) return true;
+  return normalized !== "0" && normalized !== "false" && normalized !== "off" && normalized !== "no";
+}
+
 /** Whether the MCP bridge is on for this turn: explicit setting, then env, default on. */
 export function bridgeEnabled(settings: VibeProviderRuntimeSettings, env: NodeJS.ProcessEnv): boolean {
-  if (typeof settings.bridge === "boolean") return settings.bridge;
-  const raw = readEnvVar(env, "PI_VIBE_ACP_BRIDGE")?.trim().toLowerCase();
-  if (!raw) return true;
-  return raw !== "0" && raw !== "false" && raw !== "off" && raw !== "no";
+  return enabledSetting(settings.bridge, readEnvVar(env, "PI_VIBE_ACP_BRIDGE"));
 }
 
 /** Whether bridge-only mode is requested: explicit setting, then env, default on. */
@@ -143,10 +147,7 @@ export function bridgeOnlyEnabled(
   settings: VibeProviderRuntimeSettings,
   env: NodeJS.ProcessEnv,
 ): boolean {
-  if (typeof settings.bridgeOnly === "boolean") return settings.bridgeOnly;
-  const raw = readEnvVar(env, "PI_VIBE_ACP_BRIDGE_ONLY")?.trim().toLowerCase();
-  if (!raw) return true;
-  return raw !== "0" && raw !== "false" && raw !== "off" && raw !== "no";
+  return enabledSetting(settings.bridgeOnly, readEnvVar(env, "PI_VIBE_ACP_BRIDGE_ONLY"));
 }
 
 function setEnvValue(env: NodeJS.ProcessEnv, name: string, value: string): void {

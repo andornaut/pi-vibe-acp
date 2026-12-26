@@ -223,6 +223,40 @@ test("aborting a parked HTTP call cleans up without escalating", async () => {
   }
 });
 
+test("a mixed batch reports one error per malformed entry", async () => {
+  const bridge = await startPiMcpBridge({ tools: [] });
+  try {
+    const mcp = await openMcp(bridge.descriptor);
+    const response = await mcp.post([
+      { jsonrpc: "2.0", id: 2, method: "ping" },
+      { jsonrpc: "2.0", method: 42 },
+      { jsonrpc: "2.0", method: null },
+    ]);
+    assert.equal(response.status, 200);
+    assert.ok(Array.isArray(response.body));
+    assert.equal(response.body.length, 3);
+    const errors = response.body.filter((entry: any) => entry.error?.code === -32600);
+    assert.equal(errors.length, 2);
+    assert.ok(errors.every((entry: any) => entry.id === null));
+    assert.ok(response.body.some((entry: any) => entry.id === 2 && entry.result));
+
+    const invalid = await mcp.post([
+      { jsonrpc: "2.0", method: 42 },
+      { jsonrpc: "2.0", method: null },
+    ]);
+    assert.equal(invalid.status, 200);
+    assert.equal(invalid.body.length, 2);
+    assert.ok(invalid.body.every((entry: any) => entry.error?.code === -32600 && entry.id === null));
+
+    const empty = await mcp.post([]);
+    assert.equal(empty.status, 200);
+    assert.equal(empty.body.id, null);
+    assert.equal(empty.body.error?.code, -32600);
+  } finally {
+    await bridge.close();
+  }
+});
+
 test("loopback bridge authenticates, lists tools, parks calls, and settles them", async () => {
   const tools = projectBridgeTools([
     { name: "codemode", description: "Run code", parameters: { type: "object", properties: { code: { type: "string" } } } },

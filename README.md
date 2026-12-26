@@ -137,9 +137,11 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   anything it would reject keeps its established text rendering and is disclosed.
 - **Warm ACP sessions**: consecutive turns in the same Pi conversation reuse
   the live `vibe-acp` session and send only the incremental delta, computing
-  per-turn token deltas from Vibe's session-cumulative usage counters. A branch
-  switch, compaction, or `/vibe reset` starts a fresh session cleanly. Switching
-  to another provider or another Vibe model keeps a warm worker alive until its
+  per-turn token deltas from Vibe's session-cumulative usage counters. Ordinary
+  branch navigation keeps the warm worker until the next turn compares the
+  transcript. A divergent branch switch, compaction, or `/vibe reset` starts a
+  fresh session cleanly. Switching to another provider or another Vibe model
+  keeps a warm worker alive until its
   idle reap, so a quick switch back keeps its prompt cache. Returning after the
   worker was closed or reaped loads its persisted Vibe session with
   `session/load` and sends only the delta instead of replaying the transcript.
@@ -560,8 +562,9 @@ in its cumulative usage. It spawns every agent
 through a small stdio proxy that records pids, exits, and each `session/prompt`
 and `session/load` frame, so "the new binary served turn 2", "the prompt
 was sent once", and "session/load really ran" are measured from outside the extension
-rather than read from its own report. The config file is snapshotted first,
-compared byte for byte at the end, and written back if a run leaves it changed.
+rather than read from its own report. The config file is snapshotted first and
+compared byte for byte at the end. A changed file is restored from the snapshot;
+a file created by the run is removed.
 
 `PI_VIBE_ACP_CLIENT_NAME` overrides the ACP client identity (default `pi`),
 which is the knob the metering experiment in [docs/metering.md](docs/metering.md)
@@ -599,9 +602,10 @@ background: spawn, `initialize`, `session/new`, and the first config write cost
 2.5-2.8 s measured on Vibe 3.1.5 and produce no output. Doing that during the
 idle time before your first prompt moves it off the turn. When a prompt arrives
 immediately — `pi -p`, a script — total time is unchanged, because the same work
-just happens concurrently and the turn waits for it. Switching to another
-provider closes the warm agent, which costs 160-280 MB while open — and so does
-leaving it unprompted for fifteen minutes with Vibe still selected.
+just happens concurrently and the turn waits for it. A worker with work in
+flight or prewarming closes on a provider switch; an idle worker stays warm
+until its idle reap. An open worker uses 160-280 MB, and leaving Vibe selected
+without a prompt for fifteen minutes triggers that reap by default.
 
 The offline suite drives a scripted ACP agent that can misbehave on purpose
 (unparsable frames, a dying process, a hung prompt, an unadvertised client

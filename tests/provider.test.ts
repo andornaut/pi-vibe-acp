@@ -495,6 +495,25 @@ test("explicit empty model refresh prunes previously discovered models", withTem
   }
 }));
 
+test("discovery distinguishes missing model choices from an explicitly empty list", withTempDir(async (dir) => {
+  await assert.rejects(
+    () => discoverVibeModels({
+      cwd: dir,
+      command: process.execPath,
+      args: [FAKE_AGENT, "--model-options-mode", "missing"],
+    }),
+    /did not advertise model choices/,
+  );
+
+  const empty = await discoverVibeModels({
+    cwd: dir,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--model-options-mode", "empty"],
+    fresh: true,
+  });
+  assert.deepEqual(empty, []);
+}));
+
 test("discoverVibeModels reuses a recent catalog and refreshes on request", withTempDir(async (dir) => {
   const spawnLog = join(dir, "spawns.log");
   const reportPath = join(dir, "report.json");
