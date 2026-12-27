@@ -281,18 +281,23 @@ test(
     const gate = join(dir, "gate");
     const reportPath = join(dir, "report.json");
     const pool = new VibeSessionPool();
-    const spec = pendingSpec(dir, gate, reportPath, [
-      "--steer-tool-activity",
-      "true",
-    ]);
+    let toolActivityObserved = false;
+    const spec = {
+      ...pendingSpec(dir, gate, reportPath, ["--steer-tool-activity", "true"]),
+      onToolActivity: () => {
+        toolActivityObserved = true;
+      },
+    };
     try {
       const pending = pool.runTurn({
         ...spec,
         messages: [userMessage("start")],
       });
+      // The gate file can be observed before the client processes the update.
+      // Wait for the pool callback so this tests refusal after action evidence.
       await waitFor(
-        () => existsSync(`${gate}.received`),
-        "the tool-active prompt to pend",
+        () => toolActivityObserved && existsSync(`${gate}.received`),
+        "the native tool update to reach the pool",
       );
       pool.notifySteerRequested(dir, SESSION_ID);
       writeFileSync(gate, "");
