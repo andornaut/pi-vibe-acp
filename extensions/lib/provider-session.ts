@@ -265,6 +265,8 @@ export interface VibeProviderTurnResult {
   sessionId: string;
   stopReason: string;
   cancelled: boolean;
+  /** True when new host input interrupted this prompt for a canonical reprompt. */
+  steerCancelled?: boolean;
   reusedSession: boolean;
   text: string;
   thinking: string;
@@ -357,6 +359,7 @@ export interface SessionDecision {
 }
 
 interface ActiveTurnCallbacks {
+  signal: AbortSignal | undefined;
   onUpdate: (update: AcpSessionUpdate) => void;
   onRetry: (retry: AcpSessionRetrying) => void;
   onPermission: (
@@ -425,7 +428,7 @@ interface WarmSession {
    * turn: a park ends that turn while Vibe is still working, and the tool result
    * arrives on a later one.
    */
-  pending?: { abort: AbortController; settled: Promise<SettledPrompt> };
+  pending?: PendingPrompt;
   /** When the agent last reported anything, so silence can be named. */
   lastUpdateAt: number;
   /** What it was last doing, for the same reason. */
@@ -457,6 +460,26 @@ class VibeAttestationError extends VibeAcpError {}
 
 type SettledPrompt =
   { ok: true; result: AcpPromptResult } | { ok: false; error: unknown };
+
+interface PromptLifecycle {
+  /** Set by AcpClient before promise reactions, with a pool-handler fallback. */
+  settled: boolean;
+  /** Whether the client sent session/cancel for this prompt. */
+  cancelRequested: boolean;
+}
+
+interface PendingPrompt {
+  abort: AbortController;
+  settled: Promise<SettledPrompt>;
+  lifecycle: PromptLifecycle;
+  steerRequested: boolean;
+  /** Set only when the notification microtask actually aborts this prompt. */
+  steerAbortStarted: boolean;
+  /** ACP evidence that a tool, native action, or delegated action started. */
+  actionObserved: boolean;
+  /** Permission requests currently awaiting a policy or person. */
+  permissionPending: number;
+}
 
 /** How long a turn waits for sibling parks before handing them to Pi together. */
 const PARK_COLLECT_MS = 120;
@@ -505,9 +528,10 @@ function sessionKey(cwd: string, sessionId?: string): string {
   return sessionId === undefined ? cwd : JSON.stringify([cwd, sessionId]);
 }
 
-/** How a turn ended: an answer, or actions handed to Pi. */
+/** How a turn ended: an answer, a steer interruption, or actions handed to Pi. */
 type TurnBoundary =
   | { kind: "done"; stopReason: string; cancelled: boolean; usage?: AcpUsage }
+  | { kind: "steered"; usage?: AcpUsage }
   | { kind: "parked"; parks: ParkedCall[] };
 
 /**
@@ -589,6 +613,62 @@ export class VibeSessionPool {
     for (const [key, session] of this.sessions) {
       this.armIdleReap(key, session);
     }
+  }
+
+  /**
+   * Request interruption of a matching active prompt so the host can deliver
+   * its queued input. No message content crosses this API. Refusal leaves the
+   * host's normal next-boundary delivery path unchanged.
+   *
+   * ACP requires tool calls to be reported before execution. The conservative
+   * predicate therefore requires an unsettled prompt, no caller abort, no park,
+   * no permission wait, and no tool, native-action, or delegated-action evidence.
+   * Real-agent ordering still needs verification before production rollout.
+   */
+  notifySteerRequested(cwd: string, sessionId?: string): void {
+    const session = this.sessions.get(sessionKey(cwd, sessionId));
+    const pending = session?.pending;
+    const active = session?.active;
+    if (
+      !session ||
+      !active ||
+      !pending ||
+      pending.lifecycle.settled ||
+      pending.steerRequested ||
+      pending.abort.signal.aborted ||
+      active.signal?.aborted ||
+      pending.actionObserved ||
+      pending.permissionPending > 0 ||
+      session.parkQueue.length > 0 ||
+      session.parks.size > 0
+    ) {
+      return;
+    }
+    pending.steerRequested = true;
+    // Give a park, action update, caller abort, or settlement already arriving
+    // in this turn a chance to win before session/cancel goes on the wire.
+    queueMicrotask(() => {
+      if (
+        this.sessions.get(session.key) !== session ||
+        session.pending !== pending ||
+        session.active !== active ||
+        !pending.steerRequested ||
+        pending.lifecycle.settled ||
+        pending.abort.signal.aborted ||
+        active.signal?.aborted ||
+        pending.actionObserved ||
+        pending.permissionPending > 0 ||
+        session.parkQueue.length > 0 ||
+        session.parks.size > 0
+      ) {
+        if (session.pending === pending && !pending.abort.signal.aborted) {
+          pending.steerRequested = false;
+        }
+        return;
+      }
+      pending.steerAbortStarted = true;
+      pending.abort.abort();
+    });
   }
 
   getStatus(cwd: string, sessionId?: string): WarmSessionInfo | undefined {
@@ -1541,13 +1621,19 @@ export class VibeSessionPool {
     // own tools instead (as vibe-acp 3.1.5 does).
 
     session.active = {
+      signal: options.signal,
       onUpdate: (update) => {
+        const kind = update.sessionUpdate;
+        if (kind === "tool_call" || kind === "tool_call_update") {
+          if (session.pending) {
+            session.pending.actionObserved = true;
+          }
+        }
         if (isVibeCompactionUpdate(update)) {
           compactionIntercepted = true;
           session.pending?.abort.abort();
           return;
         }
-        const kind = update.sessionUpdate;
         if (kind === "usage_update") {
           // Occupancy is a gauge, not a counter: it can shrink after compaction.
           // Vibe reports zero when it has no measurement.
@@ -1630,6 +1716,10 @@ export class VibeSessionPool {
         const resume = confirm
           ? session.client.pausePromptInactivity(session.sessionId)
           : undefined;
+        const pending = session.pending;
+        if (pending) {
+          pending.permissionPending += 1;
+        }
         try {
           return await decidePermission(
             request,
@@ -1639,6 +1729,9 @@ export class VibeSessionPool {
             options.signal,
           );
         } finally {
+          if (pending) {
+            pending.permissionPending -= 1;
+          }
           resume?.();
         }
       },
@@ -1776,7 +1869,7 @@ export class VibeSessionPool {
         if (compactionIntercepted) {
           throw new VibeAcpError(VIBE_COMPACTION_OVERFLOW_MESSAGE);
         }
-        if (boundary.kind === "done") {
+        if (boundary.kind === "done" || boundary.kind === "steered") {
           // The request is finished, so the next turn is a new prompt rather than
           // a resume of this one.
           // eslint-disable-next-line require-atomic-updates -- Turns of one session run in a queue.
@@ -1784,7 +1877,7 @@ export class VibeSessionPool {
         }
 
         const boundaryUsage =
-          boundary.kind === "done" ? boundary.usage : undefined;
+          boundary.kind === "parked" ? undefined : boundary.usage;
         // A prompt result covers one prompt while the counters seen during it are
         // session-cumulative. Reconcile each prompt against its own baseline.
         const reconciled = reconcileTurnUsage(
@@ -1797,7 +1890,11 @@ export class VibeSessionPool {
         // eslint-disable-next-line require-atomic-updates -- Turns of one session run in a queue.
         session.cumulativeUsage = latestUsage;
 
-        if (boundary.kind === "parked" || boundary.cancelled) {
+        if (
+          boundary.kind === "parked" ||
+          boundary.kind === "steered" ||
+          boundary.cancelled
+        ) {
           break;
         }
         const unsent = session.unsentUserMessages.splice(0);
@@ -1850,10 +1947,11 @@ export class VibeSessionPool {
         };
       }
 
-      const cancelled = boundary.cancelled;
-      if (cancelled) {
-        // An aborted turn leaves Vibe's internal conversation state uncertain;
-        // drop the warm session so the next turn starts cleanly.
+      const steerCancelled = boundary.kind === "steered";
+      const cancelled = boundary.kind === "done" && boundary.cancelled;
+      if (cancelled || steerCancelled) {
+        // An aborted or steer-interrupted turn leaves Vibe's internal conversation
+        // state uncertain; drop the warm session so the next turn starts cleanly.
         await this.dropSession(key, session);
         dropNote = "cancelled";
       }
@@ -1863,8 +1961,10 @@ export class VibeSessionPool {
 
       return {
         sessionId: session.sessionId,
-        stopReason: boundary.stopReason,
+        stopReason:
+          boundary.kind === "steered" ? "end_turn" : boundary.stopReason,
         cancelled,
+        ...(steerCancelled ? { steerCancelled: true } : {}),
         reusedSession,
         text,
         thinking,
@@ -1873,7 +1973,11 @@ export class VibeSessionPool {
         cumulativeUsage: latestUsage,
         applied: { ...session.applied },
         commitSync: (assistantMessage) => {
-          if (cancelled || this.sessions.get(key) !== session) {
+          if (
+            cancelled ||
+            steerCancelled ||
+            this.sessions.get(key) !== session
+          ) {
             return;
           }
           session.sync = {
@@ -2027,19 +2131,45 @@ export class VibeSessionPool {
       { type: "text", text: promptText },
       ...images,
     ];
+    const lifecycle: PromptLifecycle = {
+      settled: false,
+      cancelRequested: false,
+    };
+    let resolveSettled!: (outcome: SettledPrompt) => void;
+    const settled = new Promise<SettledPrompt>((resolve) => {
+      resolveSettled = resolve;
+    });
     session.pending = {
       abort,
-      settled: session.client
-        .prompt(session.sessionId, content, {
-          signal: abort.signal,
-          timeoutMs,
-          maxTimeoutMs,
-        })
-        .then(
-          (result) => ({ ok: true as const, result }),
-          (error: unknown) => ({ ok: false as const, error }),
-        ),
+      settled,
+      lifecycle,
+      steerRequested: false,
+      steerAbortStarted: false,
+      actionObserved: false,
+      permissionPending: 0,
     };
+    void session.client
+      .prompt(session.sessionId, content, {
+        signal: abort.signal,
+        timeoutMs,
+        maxTimeoutMs,
+        onSettled: (cancelRequested) => {
+          lifecycle.settled = true;
+          lifecycle.cancelRequested = cancelRequested;
+        },
+      })
+      .then(
+        (result) => {
+          const outcome = { ok: true as const, result };
+          lifecycle.settled = true;
+          resolveSettled(outcome);
+        },
+        (error: unknown) => {
+          const outcome = { ok: false as const, error };
+          lifecycle.settled = true;
+          resolveSettled(outcome);
+        },
+      );
   }
 
   /**
@@ -2130,6 +2260,66 @@ export class VibeSessionPool {
         }),
       ]);
 
+      // A notification is only an origin hint. The settled ACP result and the
+      // client's cancel marker decide whether it actually caused the ending.
+      if (pending.steerRequested) {
+        const settled =
+          raced.kind === "settled" ? raced.settled : await pending.settled;
+        if (session.parkedExpiry) {
+          throw session.parkedExpiry;
+        }
+        if (options.signal?.aborted) {
+          return {
+            kind: "done",
+            stopReason: "cancelled",
+            cancelled: true,
+            usage: settled.ok ? (settled.result.usage ?? undefined) : undefined,
+          };
+        }
+        if (!settled.ok) {
+          if (!(settled.error instanceof AcpAbortError)) {
+            throw settled.error;
+          }
+          if (
+            pending.steerAbortStarted &&
+            pending.lifecycle.cancelRequested &&
+            !pending.actionObserved
+          ) {
+            return { kind: "steered" };
+          }
+          requireCallerAbort(options.signal);
+          return { kind: "done", stopReason: "cancelled", cancelled: true };
+        }
+        const stopReason = settled.result.stopReason ?? "end_turn";
+        if (stopReason === "cancelled") {
+          if (
+            pending.steerAbortStarted &&
+            pending.lifecycle.cancelRequested &&
+            !pending.actionObserved
+          ) {
+            return {
+              kind: "steered",
+              usage: settled.result.usage ?? undefined,
+            };
+          }
+          requireCallerAbort(options.signal);
+          return {
+            kind: "done",
+            stopReason,
+            cancelled: true,
+            usage: settled.result.usage ?? undefined,
+          };
+        }
+        // Completion won the race. Do not turn it into a steer or drop a healthy
+        // warm session; the host can deliver its queued input at this boundary.
+        return {
+          kind: "done",
+          stopReason,
+          cancelled: false,
+          usage: settled.result.usage ?? undefined,
+        };
+      }
+
       if (raced.kind === "parked") {
         // Sibling calls from one model step arrive back to back; collect them
         // into a single set of Pi tool calls instead of several rounds. Keep
@@ -2183,6 +2373,12 @@ export class VibeSessionPool {
   }
 
   private enqueueParkedCall(session: WarmSession, call: ParkedCall): void {
+    if (session.pending) {
+      session.pending.actionObserved = true;
+      if (!session.pending.abort.signal.aborted) {
+        session.pending.steerRequested = false;
+      }
+    }
     session.parkQueue.push(call);
     // The wait starts now, not when the batch is handed to Pi: from this
     // moment the agent is blocked on us, so its silence is not its own.
@@ -2355,6 +2551,14 @@ export class VibeSessionPool {
         }
         if (sessionRef && sessionId === sessionRef.sessionId) {
           if (
+            update.sessionUpdate === "tool_call" ||
+            update.sessionUpdate === "tool_call_update"
+          ) {
+            if (sessionRef.pending) {
+              sessionRef.pending.actionObserved = true;
+            }
+          }
+          if (
             (update.sessionUpdate === "tool_call" ||
               update.sessionUpdate === "tool_call_update") &&
             update.toolCallId
@@ -2401,6 +2605,12 @@ export class VibeSessionPool {
         }
       },
       onPermissionRequest: async (request) => {
+        if (
+          sessionRef?.pending &&
+          request?.sessionId === sessionRef.sessionId
+        ) {
+          sessionRef.pending.actionObserved = true;
+        }
         const bridgeOutcome = sessionRef
           ? approveBridgeTool(sessionRef, request)
           : undefined;
@@ -2420,6 +2630,9 @@ export class VibeSessionPool {
         if (!session || payload.sessionId !== session.sessionId) {
           deferred.fail(`${method} does not belong to this session`);
           return "deferred";
+        }
+        if (session.pending) {
+          session.pending.actionObserved = true;
         }
         if (!isClientMethodAdvertised(method, session.bridgeKey)) {
           deferred.fail(`${method} was not advertised by this client`);
@@ -2476,6 +2689,7 @@ export class VibeSessionPool {
           if (!session || !session.pending) {
             return false;
           }
+          session.pending.actionObserved = true;
           const parked: McpParkedCall = {
             id: `vibemcp-${randomBytes(8).toString("hex")}`,
             tool: toolName,
@@ -2650,6 +2864,9 @@ async function closeSession(session: WarmSession): Promise<void> {
   session.pending = undefined;
   session.bufferedUpdates.length = 0;
   session.terminals.clear();
+  for (const park of takeParks(session)) {
+    failParkedCall(session, park, "Pi session closed while action was parked");
+  }
   session.bridge?.failAll("Pi session closed while action was parked");
   if (session.closeSupported) {
     await session.client.closeSession(session.sessionId).catch(() => undefined);
@@ -3146,12 +3363,23 @@ export function fingerprintMessages(messages: readonly Message[]): string {
   return hash.digest("hex");
 }
 
+/** Empty assistant entries record an interrupted host turn; they add no model content. */
+function renderableConversationMessages(
+  messages: readonly Message[],
+): Array<Exclude<Message, { role: "system" }>> {
+  return messages.filter(
+    (message): message is Exclude<Message, { role: "system" }> =>
+      message.role !== "system" &&
+      (message.role !== "assistant" || extractMessageText(message).length > 0),
+  );
+}
+
 /** Render a full cold-start prompt from Pi's system prompt and conversation transcript. */
 export function renderColdPrompt(
   systemPrompt: string | undefined,
   messages: readonly Message[],
 ): string {
-  const conversation = messages.filter((message) => message.role !== "system");
+  const conversation = renderableConversationMessages(messages);
   const sections: string[] = [];
 
   const trimmedSystem = systemPrompt?.trim();
@@ -3212,7 +3440,7 @@ export function renderInstructionsUpdatePrompt(
 
 /** Render only the new messages appended since the last synced turn. */
 export function renderDeltaPrompt(messages: readonly Message[]): string {
-  const conversation = messages.filter((message) => message.role !== "system");
+  const conversation = renderableConversationMessages(messages);
   if (conversation.length === 1 && conversation[0].role === "user") {
     const text = extractMessageText(conversation[0]);
     return text || "Continue.";

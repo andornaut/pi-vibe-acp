@@ -1000,6 +1000,20 @@ test("prompt renderers format cold transcripts and keep single-user deltas clean
   const delta = renderDeltaPrompt([userMessage("Follow up")]);
   assert.equal(delta, "Follow up");
 
+  const interrupted = assistantReply("");
+  assert.equal(
+    renderDeltaPrompt([interrupted, userMessage("canonical")]),
+    "canonical",
+  );
+  assert.doesNotMatch(
+    renderColdPrompt(undefined, [
+      userMessage("start"),
+      interrupted,
+      userMessage("canonical"),
+    ]),
+    /Assistant:/,
+  );
+
   // Command/skill quoting happens in runTurn with the session's live names.
   assert.equal(
     renderDeltaPrompt([userMessage("/compact is broken")]),
@@ -4532,12 +4546,14 @@ test(
     });
     const restarted = new VibeSessionPool();
     try {
-      const { input, prompts, spec } = await parkedTurn(
+      const { input, prompts, report, spec } = await parkedTurn(
         dir,
         "client-tools-once",
         pool,
       );
       const steered = [...input, userMessage("also clean up zed")];
+      pool.notifySteerRequested(dir);
+      // A parked turn keeps ownership of delivery; notification is a no-op.
       let streamed = "";
       const resumed = await pool.runTurn({
         ...spec,
@@ -4566,6 +4582,7 @@ test(
       await pool.reset();
       assert.equal(prompts().length, 2);
       assert.equal(prompts()[1], "also clean up zed");
+      assert.equal(report().cancelCount, 0, "a parked turn was cancelled");
 
       // A new process restores from the persisted record; nothing is owed.
       const persisted = parsePersistedVibeSession(records.at(-1));

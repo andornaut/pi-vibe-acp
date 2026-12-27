@@ -88,6 +88,7 @@ export interface FakeReport {
   modes: string[];
   permissionOutcomes: string[];
   cancelReceived: boolean;
+  cancelCount: number;
   closeSession: boolean;
   /** Session ids the client opened, in order. */
   newSessionIds: string[];

@@ -36,6 +36,11 @@ if (spawnLog) {
 const initDelay = Number(flag("--init-delay") ?? 0);
 // Delay each turn's answer, so a caller can observe a declared silence window.
 const turnDelay = Number(flag("--turn-delay") ?? 0);
+// Hold the first prompt until this gate exists, to reproduce live steering.
+const promptGate = flag("--prompt-gate");
+const steerToolActivity = flag("--steer-tool-activity") === "true";
+const steerPermission = flag("--steer-permission") === "true";
+const steerPartial = flag("--steer-partial") === "true";
 // Delay the secondary discovery usage update, to exercise the window grace.
 const windowDelay = Number(flag("--window-delay") ?? 10);
 // Delay the keepalive-permission request, so the test can keep margins wide.
@@ -109,6 +114,7 @@ const report = {
   modes: [],
   permissionOutcomes: [],
   cancelReceived: false,
+  cancelCount: 0,
   closeSession: false,
   /** Session ids the client opened, in order. */
   newSessionIds: [],
@@ -237,6 +243,14 @@ let permissionSequence = 0;
 let pendingPermission = null;
 let slowTimer = null;
 let turnCount = 0;
+function clearSlowTimer() {
+  if (!slowTimer) {
+    return;
+  }
+  clearTimeout(slowTimer);
+  clearInterval(slowTimer);
+  slowTimer = null;
+}
 const outboundRequests = new Map();
 /** Responses we are still waiting for, keyed by request id. */
 const pendingClientRequests = new Map();
@@ -351,6 +365,7 @@ function requestPermission(sessionId, promptId) {
       // Vibe 3.1.5 sends only a reference; the title arrives in session/update.
       toolCall: {
         toolCallId: behavior === "ask-unknown-tool" ? "unknown-tool" : "tool-1",
+        ...(steerPermission ? { title: "bash: write a file" } : {}),
       },
       options,
     },
@@ -756,6 +771,67 @@ function handlePrompt(message) {
     respond(message.id, {
       stopReason: "end_turn",
       usage: { inputTokens: 12, outputTokens: 6, totalTokens: 18 },
+    });
+    return;
+  }
+
+  if (behavior === "provider-steering-pending" && turnCount === 1) {
+    if (!promptGate) {
+      respondError(message.id, -32602, "--prompt-gate is required");
+      return;
+    }
+    if (steerToolActivity) {
+      update(sessionId, {
+        sessionUpdate: "tool_call",
+        toolCallId: "native-tool-1",
+        title: "bash: write a file",
+        kind: "execute",
+        status: "pending",
+      });
+    }
+    if (steerPartial) {
+      update(sessionId, {
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "partial thought" },
+      });
+      update(sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "partial text" },
+      });
+    }
+    pendingPromptId = message.id;
+    pendingPromptSession = sessionId;
+    if (steerPermission) {
+      requestPermission(sessionId, message.id);
+    }
+    writeFileSync(`${promptGate}.received`, "");
+    slowTimer = setInterval(() => {
+      if (!existsSync(promptGate)) {
+        return;
+      }
+      clearSlowTimer();
+      pendingPromptId = null;
+      pendingPromptSession = null;
+      update(sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "first" },
+      });
+      respond(message.id, {
+        stopReason: "end_turn",
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+      });
+    }, 10);
+    return;
+  }
+
+  if (behavior === "provider-steering-pending") {
+    update(sessionId, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: `answer ${turnCount}` },
+    });
+    respond(message.id, {
+      stopReason: "end_turn",
+      usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
     });
     return;
   }
@@ -1436,14 +1512,15 @@ function handle(message) {
 
     case "session/cancel":
       report.cancelReceived = true;
+      report.cancelCount += 1;
+      if (reportPath) {
+        writeFileSync(`${reportPath}.cancel-count`, String(report.cancelCount));
+      }
       // A wedged agent that ignores cancellation; the client must not hang on it.
       if (behavior === "ignore-cancel" || behavior === "keepalive-abort") {
         return;
       }
-      if (slowTimer) {
-        clearTimeout(slowTimer);
-        slowTimer = null;
-      }
+      clearSlowTimer();
       if (pendingPromptId !== null) {
         const id = pendingPromptId;
         const sessionId = pendingPromptSession;
@@ -1460,6 +1537,7 @@ function handle(message) {
       return;
 
     case "session/close":
+      clearSlowTimer();
       if (behavior === "no-close") {
         respondError(message.id, -32601, "session/close unsupported");
         return;

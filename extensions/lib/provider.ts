@@ -891,6 +891,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         // only a turn that never produced one needs the fallback.
         if (
           !result.cancelled &&
+          !result.steerCancelled &&
           !output.content.some((block) => block.type === "text")
         ) {
           const idx = ensureText();
@@ -923,7 +924,9 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
 
         output.stopReason =
           result.stopReason === "max_tokens" ? "length" : "stop";
-        result.commitSync(output);
+        if (!result.steerCancelled) {
+          result.commitSync(output);
+        }
         stream.push({
           type: "done",
           reason: output.stopReason,

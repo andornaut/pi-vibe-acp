@@ -414,6 +414,64 @@ for (const { behavior, name, rejectPrompt } of [
   });
 }
 
+test("a steer notification after spontaneous cancellation keeps the retry budget", async (t) => {
+  await withTempDir(async (dir) => {
+    const reportPath = join(dir, "report.json");
+    const pool = new VibeSessionPool();
+    const provider = createVibeProvider({
+      pool,
+      getCwd: () => dir,
+      getSettings: () => ({ permission: "deny" }),
+      args: [
+        FAKE_AGENT,
+        "--behavior",
+        "cancel-unrequested",
+        "--report",
+        reportPath,
+      ],
+    });
+    provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+    const originalPrompt = AcpClient.prototype.prompt;
+    let intercept = true;
+    t.mock.method(
+      AcpClient.prototype,
+      "prompt",
+      function (this: AcpClient, ...args: Parameters<typeof originalPrompt>) {
+        const result = originalPrompt.apply(this, args);
+        if (!intercept) {
+          return result;
+        }
+        intercept = false;
+        return result.then((value) => {
+          pool.notifySteerRequested(dir);
+          return value;
+        });
+      },
+    );
+    try {
+      const failed = failedMessage(
+        await collectEvents(
+          provider.streamSimple!(
+            fakeModel(),
+            transcript([userMessage("Clean up the build")]),
+          ),
+        ),
+      );
+      assert.equal(failed.stopReason, "error");
+      assert.equal(isRetryableAssistantError(failed), true);
+      assert.equal(pool.getStatus(dir), undefined);
+    } finally {
+      await pool.reset();
+    }
+    const report = JSON.parse(readFileSync(reportPath, "utf8")) as {
+      cancelReceived: boolean;
+      cancelCount: number;
+    };
+    assert.equal(report.cancelReceived, false);
+    assert.equal(report.cancelCount, 0);
+  })();
+});
+
 for (const { behavior, name, synchronous } of [
   {
     name: "that the agent acknowledges",

@@ -223,11 +223,17 @@ interface PendingRequest {
   armActivityTimer?: () => void;
   /** Nesting depth of callers holding the inactivity deadline paused. */
   activityPauses?: number;
+  /** Called synchronously when this request settles, before its promise reactions. */
+  onSettled?: (cancelRequested: boolean) => void;
+  /** Whether the caller's abort signal requested cancellation. */
+  cancelRequested?: boolean;
 }
 
 interface RequestOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** Called synchronously when this request settles, before its promise reactions. */
+  onSettled?: (cancelRequested: boolean) => void;
   /** Hard upper bound when `resetOnActivity` keeps extending `timeoutMs`. */
   maxTimeoutMs?: number;
   /** Notification sent to the agent when `signal` aborts (e.g. session/cancel). */
@@ -533,6 +539,8 @@ export class AcpClient {
       signal?: AbortSignal;
       timeoutMs?: number;
       maxTimeoutMs?: number;
+      /** Called synchronously when this prompt settles, before its promise reactions. */
+      onSettled?: (cancelRequested: boolean) => void;
     } = {},
   ): Promise<AcpPromptResult> {
     const maxTimeoutMs =
@@ -552,6 +560,7 @@ export class AcpClient {
         signal: options.signal,
         timeoutMs: options.timeoutMs,
         maxTimeoutMs,
+        onSettled: options.onSettled,
         cancelMethod: AGENT_METHODS.cancel,
         cancelParams: { sessionId },
         resetOnActivity: true,
@@ -653,6 +662,7 @@ export class AcpClient {
         resolve: resolve as (value: unknown) => void,
         reject,
         activitySessionId: options.activitySessionId,
+        onSettled: options.onSettled,
       };
 
       const settle = (fn: () => void) => {
@@ -707,6 +717,7 @@ export class AcpClient {
 
       if (options.signal) {
         const onAbort = () => {
+          pending.cancelRequested = true;
           // Without a cancel notification the agent cannot acknowledge anything,
           // so a grace window would only delay the caller.
           if (!options.cancelMethod) {
@@ -1057,6 +1068,8 @@ export class AcpClient {
   }
 
   private clearPending(id: JsonRpcId, pending: PendingRequest): void {
+    const onSettled = pending.onSettled;
+    const cancelRequested = pending.cancelRequested === true;
     this.pending.delete(id);
     if (pending.timer) {
       clearTimeout(pending.timer);
@@ -1075,6 +1088,16 @@ export class AcpClient {
     pending.resetTimer = undefined;
     pending.armActivityTimer = undefined;
     pending.activityPauses = undefined;
+    pending.onSettled = undefined;
+    pending.cancelRequested = undefined;
+    if (onSettled) {
+      try {
+        onSettled(cancelRequested);
+      } catch {
+        // Observability must not prevent the request's own resolution.
+        debugLog("acp.settled-callback.failed", { method: pending.method });
+      }
+    }
   }
 
   private settleAll(error: Error): void {

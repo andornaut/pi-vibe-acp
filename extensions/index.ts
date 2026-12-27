@@ -314,6 +314,13 @@ export default function (pi: ExtensionAPI) {
     clearRecordedMessages(ctx);
   });
 
+  pi.on("input", (event, ctx) => {
+    if (event.streamingBehavior === "steer") {
+      // Pi keeps the canonical content and delivers it on the next request.
+      pool.notifySteerRequested(ctx.cwd, ctx.sessionManager?.getSessionId?.());
+    }
+  });
+
   pi.on("message_end", (event, ctx) => {
     const message = event.message;
     if (message.role === "user" || message.role === "custom") {

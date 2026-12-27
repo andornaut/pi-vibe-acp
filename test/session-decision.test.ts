@@ -3,6 +3,8 @@ import "./vibe-home.js";
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -18,7 +20,14 @@ import type {
   Message,
   TranscriptContext,
 } from "@earendil-works/pi-ai";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+  createAgentSession,
+  DefaultResourceLoader,
+  type ExtensionAPI,
+  ModelRuntime,
+  SessionManager,
+  SettingsManager,
+} from "@earendil-works/pi-coding-agent";
 
 import extension from "../extensions/index.js";
 import type { VibeProviderHandle } from "../extensions/lib/provider.js";
@@ -28,9 +37,11 @@ import {
   type VibeProviderTurnOptions,
   VibeSessionPool,
 } from "../extensions/lib/provider-session.js";
-import { FAKE_AGENT } from "./helpers.js";
+import { FAKE_AGENT, waitFor } from "./helpers.js";
 
 const REPORT = "report.json";
+const STEER_IMAGE =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 /** Planted in an agent failure: output shown to a user must never carry it. */
 const SENTINEL = "SENTINEL-AGENT-ERROR-MUST-NOT-BE-SHOWN";
 
@@ -625,7 +636,12 @@ interface ExtensionHarness {
   shutdown: () => Promise<void>;
   /** Fire one of Pi's agent events at the extension. */
   emit: (
-    event: { type: string; message?: unknown },
+    event: {
+      type: string;
+      message?: unknown;
+      text?: string;
+      streamingBehavior?: string;
+    },
     sessionId?: string,
   ) => Promise<void>;
   notifications: string[];
@@ -937,6 +953,387 @@ test(
     };
     const prompts = await extensionSteeringPrompts(dir, [note], []);
     assert.deepEqual(prompts.slice(1), []);
+  }),
+);
+
+test(
+  "a steer input interrupts a pending prompt and the host reprompts canonically",
+  { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
+  withTempDir(async (dir) => {
+    const gate = join(dir, "steering-gate");
+    const shim = writeAgentShim(
+      dir,
+      "--behavior",
+      "provider-steering-pending",
+      "--prompt-gate",
+      gate,
+    );
+
+    await withBin(shim, async () => {
+      const branch: Array<Record<string, unknown>> = [];
+      const app = await startExtension(dir, { branch });
+      await app.useBinary(shim);
+      const system = systemMessage("Stay brief.");
+      const opening = userMessage("start");
+      const steering = userMessage("steer while busy");
+      let streaming: Promise<AssistantMessageEvent> | undefined;
+      try {
+        await app.emit({ type: "agent_start" });
+        await app.emit({ type: "message_end", message: opening });
+        streaming = app.stream([system, opening]);
+        await waitFor(
+          () => existsSync(`${gate}.received`),
+          "the first ACP prompt to pend",
+        );
+        await app.emit({
+          type: "input",
+          text: "steer while busy",
+          streamingBehavior: "steer",
+        });
+        const first = await streaming;
+        assert.ok(first.type === "done");
+        assert.equal(first.reason, "stop");
+        assert.equal(first.message.stopReason, "stop");
+        assert.ok(
+          !first.message.content.some(
+            (block) =>
+              block.type === "text" &&
+              block.text.includes("(Vibe returned no text)"),
+          ),
+          "steer cancellation invented an empty-answer fallback",
+        );
+        assert.equal(
+          first.message.content.some((block) => block.type === "toolCall"),
+          false,
+          "the interrupted result contained a tool call",
+        );
+        assert.equal(
+          first.message.content.some(
+            (block) => block.type === "text" && block.text.trim().length > 0,
+          ),
+          false,
+          "the empty interrupted result gained visible answer text",
+        );
+
+        const firstReport = JSON.parse(
+          readFileSync(join(dir, REPORT), "utf8"),
+        ) as {
+          prompts: string[];
+          cancelReceived: boolean;
+          overlaps: number;
+          newSessionIds: string[];
+          closedSessionIds: string[];
+        };
+        assert.equal(firstReport.cancelReceived, true);
+        assert.equal(firstReport.overlaps, 0);
+        assert.equal(firstReport.prompts.length, 1);
+        assert.ok(!firstReport.prompts[0]!.includes("steer while busy"));
+        assert.equal(firstReport.newSessionIds.length, 1);
+        assert.ok(
+          firstReport.closedSessionIds.includes(firstReport.newSessionIds[0]!),
+        );
+        assert.equal(
+          branch.filter((entry) => entry.customType === "vibe-acp-session")
+            .length,
+          0,
+          "the interrupted turn committed a sync point",
+        );
+
+        // The fixture gates the first prompt of each agent process. Release it
+        // before the canonical reprompt so only the interrupted prompt is held.
+        // This manual stream checks provider mapping only. The real AgentSession
+        // case below covers host queueing and canonical delivery.
+        writeFileSync(gate, "");
+        const second = await app.stream([
+          system,
+          opening,
+          first.message,
+          steering,
+        ]);
+        assert.equal(second.type, "done");
+      } finally {
+        writeFileSync(gate, "");
+        await app.shutdown();
+        await streaming?.catch(() => undefined);
+      }
+
+      const secondReport = JSON.parse(
+        readFileSync(join(dir, REPORT), "utf8"),
+      ) as { prompts: string[]; overlaps: number; newSessionIds: string[] };
+      assert.equal(secondReport.overlaps, 0);
+      assert.equal(secondReport.prompts.length, 1);
+      assert.equal(
+        secondReport.prompts[0]!.split("steer while busy").length - 1,
+        1,
+        "the canonical message was not delivered exactly once",
+      );
+      assert.equal(secondReport.newSessionIds.length, 1);
+      assert.equal(
+        branch.filter((entry) => entry.customType === "vibe-acp-session")
+          .length,
+        1,
+        "the canonical reprompt did not commit its sync point",
+      );
+    });
+  }),
+);
+
+test(
+  "followUp input does not interrupt the active prompt",
+  { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
+  withTempDir(async (dir) => {
+    const gate = join(dir, "steering-gate");
+    const shim = writeAgentShim(
+      dir,
+      "--behavior",
+      "provider-steering-pending",
+      "--prompt-gate",
+      gate,
+    );
+    await withBin(shim, async () => {
+      const app = await startExtension(dir);
+      await app.useBinary(shim);
+      const opening = userMessage("start");
+      try {
+        await app.emit({ type: "agent_start" });
+        await app.emit({ type: "message_end", message: opening });
+        const streaming = app.stream([systemMessage("Stay brief."), opening]);
+        await waitFor(
+          () => existsSync(`${gate}.received`),
+          "the first ACP prompt to pend",
+        );
+        await app.emit({
+          type: "input",
+          text: "later",
+          streamingBehavior: "followUp",
+        });
+        writeFileSync(gate, "");
+        const done = await streaming;
+        assert.equal(done.type, "done");
+      } finally {
+        writeFileSync(gate, "");
+        await app.shutdown();
+      }
+      const report = JSON.parse(readFileSync(join(dir, REPORT), "utf8")) as {
+        cancelReceived: boolean;
+        prompts: string[];
+      };
+      assert.equal(report.cancelReceived, false);
+      assert.equal(report.prompts.length, 1);
+    });
+  }),
+);
+
+test(
+  "the real AgentSession steers once through its canonical queue",
+  {
+    timeout: 20_000,
+    skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false,
+  },
+  withTempDir(async (dir) => {
+    const gate = join(dir, "steering-gate");
+    const shim = writeAgentShim(
+      dir,
+      "--behavior",
+      "provider-steering-pending",
+      "--prompt-gate",
+      gate,
+      "--image-capability",
+      "true",
+    );
+    const previousBin = process.env.VIBE_ACP_BIN;
+    process.env.VIBE_ACP_BIN = shim;
+    let secondReport:
+      | {
+          prompts: string[];
+          promptContents: Array<
+            Array<{ type: string; data?: string; mimeType?: string }>
+          >;
+          overlaps: number;
+          newSessionIds: string[];
+        }
+      | undefined;
+    try {
+      const agentDir = join(dir, "agent");
+      mkdirSync(agentDir, { recursive: true });
+      const settingsManager = SettingsManager.inMemory();
+      const modelRuntime = await ModelRuntime.create({
+        authPath: join(agentDir, "auth.json"),
+        modelsPath: join(agentDir, "models.json"),
+        refreshOnCreate: false,
+      });
+      const resourceLoader = new DefaultResourceLoader({
+        cwd: dir,
+        agentDir,
+        settingsManager,
+        extensionFactories: [extension],
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        noContextFiles: true,
+      });
+      await resourceLoader.reload();
+      const { session } = await createAgentSession({
+        cwd: dir,
+        agentDir,
+        model: modelFromDiscovery({
+          id: "fake-one",
+          name: "Fake One",
+          thinkingLevels: ["off", "low", "high"],
+          imageInput: true,
+        }),
+        thinkingLevel: "off",
+        modelRuntime,
+        resourceLoader,
+        tools: [],
+        sessionManager: SessionManager.inMemory(dir),
+        settingsManager,
+      });
+      let running: Promise<void> | undefined;
+      let disposed = false;
+      const shutdown = async () => {
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+        try {
+          await session.extensionRunner.emit({
+            type: "session_shutdown",
+            reason: "quit",
+          });
+        } finally {
+          session.dispose();
+        }
+      };
+      try {
+        const assistantMessages: AssistantMessage[] = [];
+        let retryStarts = 0;
+        session.subscribe((event) => {
+          if (event.type === "auto_retry_start") {
+            retryStarts += 1;
+          }
+          if (
+            event.type === "message_end" &&
+            event.message.role === "assistant"
+          ) {
+            assistantMessages.push(event.message);
+          }
+        });
+        await session.bindExtensions({});
+        running = session.prompt("start");
+        await waitFor(
+          () => existsSync(`${gate}.received`),
+          "the real AgentSession prompt to pend",
+        );
+        await session.steer("steer while busy", [
+          { type: "image", data: STEER_IMAGE, mimeType: "image/png" },
+        ]);
+        await waitFor(
+          () => assistantMessages.length >= 1,
+          "the interrupted assistant message",
+        );
+        const firstReport = JSON.parse(
+          readFileSync(join(dir, REPORT), "utf8"),
+        ) as {
+          cancelReceived: boolean;
+          cancelCount: number;
+          prompts: string[];
+        };
+        assert.equal(firstReport.cancelReceived, true);
+        assert.equal(firstReport.cancelCount, 1);
+        assert.equal(firstReport.prompts.length, 1);
+        assert.ok(!firstReport.prompts[0]!.includes("steer while busy"));
+        writeFileSync(gate, "");
+        await running;
+        assert.equal(assistantMessages.length, 2);
+        assert.equal(retryStarts, 0, "a steer consumed the host retry budget");
+        const [interrupted, canonical] = assistantMessages;
+        assert.ok(interrupted && canonical);
+        // Host persistence retains the empty terminal entry. It must not gain
+        // visible answer text, a fallback, or a tool call.
+        assert.equal(
+          interrupted.content.some((block) => block.type === "toolCall"),
+          false,
+        );
+        assert.equal(
+          interrupted.content.some(
+            (block) => block.type === "text" && block.text.trim().length > 0,
+          ),
+          false,
+        );
+        assert.equal(
+          canonical.content.some(
+            (block) =>
+              block.type === "text" &&
+              block.text.includes("(Vibe returned no text)"),
+          ),
+          false,
+        );
+        assert.equal(
+          canonical.content.some(
+            (block) => block.type === "text" && block.text.trim().length > 0,
+          ),
+          true,
+        );
+        const messages = session.state.messages as Message[];
+        const textOf = (message: Message): string =>
+          typeof message.content === "string"
+            ? message.content
+            : message.content
+                .map((block) => (block.type === "text" ? block.text : ""))
+                .join("\n");
+        const conversation = messages.filter(
+          (message) => message.role === "user" || message.role === "assistant",
+        );
+        assert.deepEqual(
+          conversation.map((message) => message.role),
+          ["user", "assistant", "user", "assistant"],
+        );
+        assert.equal(textOf(conversation[2]!).trim(), "steer while busy");
+        assert.equal(
+          conversation.filter(
+            (message) =>
+              message.role === "user" &&
+              textOf(message).includes("steer while busy"),
+          ).length,
+          1,
+          "the host did not deliver the canonical steer exactly once",
+        );
+      } finally {
+        writeFileSync(gate, "");
+        await running?.catch(() => undefined);
+        await shutdown();
+      }
+      secondReport = JSON.parse(readFileSync(join(dir, REPORT), "utf8")) as {
+        prompts: string[];
+        promptContents: Array<
+          Array<{ type: string; data?: string; mimeType?: string }>
+        >;
+        overlaps: number;
+        newSessionIds: string[];
+      };
+    } finally {
+      if (previousBin === undefined) {
+        delete process.env.VIBE_ACP_BIN;
+      } else {
+        // eslint-disable-next-line require-atomic-updates -- This restores the saved value.
+        process.env.VIBE_ACP_BIN = previousBin;
+      }
+    }
+    assert.ok(secondReport);
+    assert.equal(secondReport.overlaps, 0);
+    assert.equal(secondReport.prompts.length, 1);
+    assert.doesNotMatch(secondReport.prompts[0]!, /\nAssistant:\n/);
+    assert.equal(
+      secondReport.prompts[0]!.split("steer while busy").length - 1,
+      1,
+      "the real host reprompt did not contain the canonical steer once",
+    );
+    assert.equal(secondReport.newSessionIds.length, 1);
+    assert.deepEqual(
+      secondReport.promptContents[0]?.filter((block) => block.type === "image"),
+      [{ type: "image", data: STEER_IMAGE, mimeType: "image/png" }],
+    );
   }),
 );
 
