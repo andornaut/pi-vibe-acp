@@ -1385,6 +1385,63 @@ test(
 );
 
 test(
+  "/vibe reads and writes every provider setting through arguments without a UI",
+  withTempDir(async (dir) => {
+    const app = await startExtension(dir);
+    const read = async (args: string): Promise<string> => {
+      app.notifications.length = 0;
+      await app.command(args);
+      assert.equal(app.notifications.length, 1);
+      return app.notifications[0]!;
+    };
+    try {
+      assert.equal(await read("mode"), "vibe mode: default (Vibe's config)");
+      assert.equal(
+        await read("permission"),
+        "vibe permission: default (deny in bridge-only mode or without a UI, else ask)",
+      );
+
+      await app.command("mode accept-edits");
+      await app.command("permission approve");
+      await app.command("bridge off");
+      await app.command("bridge-only off");
+
+      assert.equal(await read("mode"), "vibe mode: accept-edits");
+      assert.equal(await read("permission"), "vibe permission: approve");
+      assert.equal(
+        await read("bridge"),
+        "vibe bridge: off (Pi tools over loopback MCP)",
+      );
+      assert.equal(
+        await read("bridge-only"),
+        "vibe bridge-only: off (default on; rebuilds the warm session on the next turn)",
+      );
+
+      await app.command("mode default");
+      await app.command("permission default");
+      await app.command("bridge on");
+      await app.command("bridge-only on");
+
+      assert.equal(await read("mode"), "vibe mode: default (Vibe's config)");
+      assert.equal(
+        await read("permission"),
+        "vibe permission: default (deny in bridge-only mode or without a UI, else ask)",
+      );
+      assert.equal(
+        await read("bridge"),
+        "vibe bridge: on (Pi tools over loopback MCP)",
+      );
+      assert.equal(
+        await read("bridge-only"),
+        "vibe bridge-only: on (default on; rebuilds the warm session on the next turn)",
+      );
+    } finally {
+      await app.shutdown();
+    }
+  }),
+);
+
+test(
   "/vibe names why the last turn reused its session without quoting prompts or env",
   { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
   withTempDir(async (dir) => {
