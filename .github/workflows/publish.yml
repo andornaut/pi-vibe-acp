@@ -18,9 +18,27 @@ jobs:
     name: Test
     uses: ./.github/workflows/test.yml
 
+  release:
+    name: Release
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Publish release
+        uses: softprops/action-gh-release@v3.1.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          make_latest: "true"
+
   publish:
     name: Publish
-    needs: test
+    needs: release
     runs-on: ubuntu-latest
     # A job still going at ten minutes has hung rather than failed; the default cap is six hours.
     timeout-minutes: 10
